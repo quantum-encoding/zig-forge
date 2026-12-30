@@ -25,11 +25,25 @@ pub const Signer = struct {
     }
 };
 
-pub const RoleKeys = struct { signers: []const Signer, threshold: usize };
+/// The public half of a key, for a root that names a key which is somewhere else.
+pub const Public = struct {
+    id: []const u8,
+    object: json.Value,
+
+    pub fn fromBytes(arena: Allocator, key: [32]u8) Error!Public {
+        _ = Ed25519.PublicKey.fromBytes(key) catch return error.SigningFailed;
+        const k = try keys.ed25519Object(arena, key);
+        return .{ .id = k.id, .object = k.value };
+    }
+};
+
+/// `absent` belong to the role and do not sign here. No key is in both.
+pub const RoleKeys = struct { signers: []const Signer, threshold: usize, absent: []const Public = &.{} };
 
 pub const RootInput = struct {
     version: i64,
     expires: i64,
+    repository: ?[]const u8 = null,
     root: RoleKeys,
     timestamp: RoleKeys,
     snapshot: RoleKeys,
@@ -57,13 +71,32 @@ pub fn sign(a: Allocator, signed: json.Value, signers: []const Signer) Error![]u
         for (signers[0..i]) |e| {
             if (std.mem.eql(u8, e.id, s.id)) break;
         } else {
-            const sig = s.pair.sign(canonical, null) catch return error.SigningFailed;
-            var o: json.ObjectMap = .empty;
-            try put(a, &o, "keyid", .{ .string = s.id });
-            try put(a, &o, "sig", .{ .string = try a.dupe(u8, &std.fmt.bytesToHex(sig.toBytes(), .lower)) });
-            try sigs.array.append(.{ .object = o });
+            try sigs.array.append(try signature(a, canonical, s));
         }
     }
+    return document(a, signed, sigs);
+}
+
+/// A signed document with one more signature, by a key that may be on another machine than the others.
+pub fn cosign(a: Allocator, bytes: []const u8, by: Signer) Error![]u8 {
+    const doc = try json.object(try json.parse(a, bytes));
+    const signed = try json.get(doc, "signed");
+    var sigs: json.Value = .{ .array = .init(a) };
+    for (try json.getArray(doc, "signatures")) |s|
+        if (!std.mem.eql(u8, try json.getString(try json.object(s), "keyid"), by.id)) try sigs.array.append(s);
+    try sigs.array.append(try signature(a, try json.canonical(a, signed), by));
+    return document(a, signed, sigs);
+}
+
+fn signature(a: Allocator, canonical: []const u8, by: Signer) Error!json.Value {
+    const sig = by.pair.sign(canonical, null) catch return error.SigningFailed;
+    var o: json.ObjectMap = .empty;
+    try put(a, &o, "keyid", .{ .string = by.id });
+    try put(a, &o, "sig", .{ .string = try a.dupe(u8, &std.fmt.bytesToHex(sig.toBytes(), .lower)) });
+    return .{ .object = o };
+}
+
+fn document(a: Allocator, signed: json.Value, sigs: json.Value) Error![]u8 {
     var doc: json.ObjectMap = .empty;
     try put(a, &doc, "signatures", sigs);
     try put(a, &doc, "signed", signed);
@@ -74,6 +107,7 @@ pub fn sign(a: Allocator, signed: json.Value, signers: []const Signer) Error![]u
 pub fn root(a: Allocator, in: RootInput, also: []const Signer) Error![]u8 {
     var o = try head(a, "root", in.version, in.expires);
     try put(a, &o, "consistent_snapshot", .{ .bool = true });
+    if (in.repository) |name| try put(a, &o, tuf.repository_field, .{ .string = name });
     var all: json.ObjectMap = .empty;
     var roles: json.ObjectMap = .empty;
     inline for (.{ "root", "timestamp", "snapshot", "targets" }) |name| {
@@ -82,6 +116,10 @@ pub fn root(a: Allocator, in: RootInput, also: []const Signer) Error![]u8 {
         for (r.signers) |s| {
             try put(a, &all, s.id, s.object);
             try ids.array.append(.{ .string = s.id });
+        }
+        for (r.absent) |k| {
+            try put(a, &all, k.id, k.object);
+            try ids.array.append(.{ .string = k.id });
         }
         var role: json.ObjectMap = .empty;
         try put(a, &role, "keyids", ids);

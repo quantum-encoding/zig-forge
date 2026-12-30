@@ -124,7 +124,8 @@ fn run(app: *App, init: std.process.Init) !void {
     if (what == .init) {
         const root = Io.Dir.cwd().readFileAlloc(app.io, rest[0], app.arena, .limited(zpkg.limits.max_root)) catch |e| return app.fail("{s}: {t}", .{ rest[0], e });
         // Nothing is there yet that gc could delete.
-        return c.setUp(root) catch |e| if (e == error.NoSpaceLeft) app.fail("the disk is full", .{}) else e;
+        c.setUp(root) catch |e| return if (e == error.NoSpaceLeft) app.fail("the disk is full", .{}) else e;
+        return app.out.print("repository: {s}\n", .{try c.repository() orelse "without a name"});
     }
     _ = try c.loadState(); // so that nobody makes a lock where there is no zpkg
     const reads = what == .list or what == .search or what == .verify or what == .status;
@@ -191,6 +192,9 @@ fn run(app: *App, init: std.process.Init) !void {
         },
         .status => {
             const s = try c.loadState();
+            if (c.repository()) |name| {
+                try app.out.print("repository: {s}\n", .{name orelse "without a name"});
+            } else |e| try app.out.print("repository: {t}\n", .{e});
             try app.out.print("generation {d}", .{s.live().number});
             if (s.good.number != 0 and s.good.number != s.live().number) try app.out.print(", before it {d}", .{s.good.number});
             try app.out.writeAll("\n");
@@ -313,6 +317,7 @@ fn explain(app: *App, e: anyerror) void {
         error.ClockWentBack => app.fail("the clock is behind the last update; set it first", .{}),
         error.Expired => app.fail("the repository's metadata has expired", .{}),
         error.Rollback => app.fail("the repository offers older metadata than seen before", .{}),
+        error.OtherRepository => app.fail("the repository's new root is for another repository", .{}),
         error.Unsigned => app.fail("metadata without enough valid signatures", .{}),
         error.HashMismatch => app.fail("a file is not the one that was signed", .{}),
         error.FetchFailed => if (app.detail) |d| app.fail("download failed: {t}", .{d}) else app.fail("download failed", .{}),

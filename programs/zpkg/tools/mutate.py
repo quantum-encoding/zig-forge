@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The later stages cost more, and only run on a mutant that the earlier ones left alive.
@@ -35,20 +36,31 @@ TUF_FILES = {"tuf.zig", "keys.zig", "json.zig", "time.zig"}
 # A mutant may ask for memory without end, and take the machine with it.
 MEMORY = 6 << 30
 SECONDS = 900
+# macOS has no such limit to set: there each program is looked at once a second.
+WATCHED = sys.platform == "darwin"
 
 
 def ran(command, cwd, env):
     """Exit code, or None if it had to be stopped, and output. What it started ends with it."""
     p = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                         preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_DATA, (MEMORY, MEMORY)))
-    code = None
-    try:
-        out, _ = p.communicate(timeout=SECONDS)
-        code = p.returncode
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL)
-        out, _ = p.communicate()
-    return code, out.decode(errors="replace")
+                         preexec_fn=None if WATCHED else lambda: resource.setrlimit(resource.RLIMIT_DATA, (MEMORY, MEMORY)))
+    end = time.monotonic() + SECONDS
+    while True:
+        try:
+            out, _ = p.communicate(timeout=1 if WATCHED else SECONDS)
+            return p.returncode, out.decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            if time.monotonic() < end and not (WATCHED and held(p.pid) > MEMORY):
+                continue
+            os.killpg(p.pid, signal.SIGKILL)
+            out, _ = p.communicate()
+            return None, out.decode(errors="replace")
+
+
+def held(group):
+    """Bytes in memory of the largest program in the process group."""
+    out = subprocess.run(["ps", "-A", "-o", "pgid=,rss="], stdout=subprocess.PIPE, check=True).stdout.decode()
+    return max((int(rss) << 10 for g, rss in map(str.split, out.splitlines()) if int(g) == group), default=0)
 
 
 # Changes nothing, so it has to survive.
@@ -106,7 +118,7 @@ def main():
                 failed = failed_quick(out) if stage == "quick" else sorted(set(re.findall(r"\w+\.test\.(.+?)' (?:failed|leaked|terminated|crashed|timed)", out)))
             log += out
             if code is None:
-                return f"UNCLEAR: still running after {SECONDS} s", [], log
+                return f"UNCLEAR: stopped, after {SECONDS} s or for its memory", [], log
             if code:
                 return ("red" if failed else "UNCLEAR: it failed and named no test"), failed, log
         return "SURVIVED", [], log

@@ -9,7 +9,7 @@ outside this repository. Why it is built this way, and against whom: [DECISIONS.
 | Program | For |
 |---|---|
 | `zpkg` | The machine: `init`, `update`, `install`, `remove`, `upgrade`, `rollback`, `list`, `search`, `verify`, `status`, `confirm`, `activate`, `gc` |
-| `zpkg-repo` | The publisher: `keygen`, `pack`, `root`, `publish`, `timestamp`, `check` |
+| `zpkg-repo` | The publisher: `keygen`, `pack`, `root`, `publish`, `timestamp`, `check`, `status`; `public`, `propose`, `sign` for keys kept apart |
 | `zpkg-init` | The first process on Zigix: links the running generation and restarts a machine whose update nobody confirms (Linux targets only) |
 | `tuf-client` | The TUF conformance suite's client, for tests |
 
@@ -22,12 +22,43 @@ allocator, filesystem, fetcher and time. `src/boot.zig` and `src/ext4.zig` run i
 zig build                                   # zig-out/bin
 zpkg-repo keygen keys/root.key              # likewise targets, snapshot, timestamp
 zpkg-repo pack DIR out --name hello --version 1.0.0 --arch x86_64
-zpkg-repo root repo --keys keys
+touch keys/THROWAWAY && python3 -I tools/throwaway-root.py zpkg-repo repo keys -- --name test   # real roots: below
 zpkg-repo publish repo --keys keys out/hello-1.0.0-x86_64.zpk
 
 zpkg init 1.root.json                       # once: the root this machine trusts
 zpkg --repo https://example.org/repo install hello
 zpkg upgrade; zpkg rollback
+```
+
+**The targets key on a machine of its own.** The server has the snapshot and timestamp keys, the signer has the targets key,
+its own copy of the root, and the list it signed last. It believes nothing the server says:
+
+```sh
+zpkg-repo propose repo list out/hello-2.0.0-x86_64.zpk                     # server: no key
+zpkg-repo sign list signed --keys keys --root root.json --last last \
+    hello-2.0.0-x86_64.zpk                                                 # signer: shows what is new
+zpkg-repo publish repo --keys online --targets signed                      # server
+```
+
+`sign` shows the new packages and signs only with `--yes` and the digest it has shown. It refuses a list in which something signed before is missing or different, in which there is
+anything but packages, or with a new package of which the signer has no copy. **Get that copy, or its digest, from
+somewhere other than the server**: `pack` makes the same bytes from the same files. Keep `signed`: it is the next `--last`.
+A list is good for 90 days; `zpkg-repo status` fails from 21 days before that on. Run it after each `timestamp`, which also
+renews the snapshot. 
+**The root.** `zpkg-repo public` writes the half of a key that may leave its machine. `root` makes a draft from those, `sign-root`
+adds one signature on each root key's own machine, `publish --root` takes the result. `--halves` are the signer's own `.pub`
+files, never the server's: a draft with other root or targets keys is refused. A next root has the keys and the threshold of
+the one before unless told otherwise, and `sign-root` shows each difference. After a change of the targets key, the next `sign`
+needs `--last-root`, the root that the last list was signed under, and a copy of every package: the old key may have signed for
+somebody else. `status` says what the new keys have not signed yet; `timestamp` mends that for the online keys. If the old key
+was stolen together with the online keys, replace all three, and go on from a clean copy of the repository: machines may
+have seen higher version numbers, which only new snapshot and timestamp keys make them forget.
+
+```sh
+zpkg-repo root repo draft --keys halves --name stable --threshold 2        # server: no secret
+zpkg-repo sign-root draft one --key root-a.key --halves mine --first --other testing.json   # shows it; again with --yes DIGEST
+zpkg-repo sign-root one two --key root-b.key --halves mine --first --other testing.json     # on another machine
+zpkg-repo publish repo --root two                                          # server
 ```
 
 Installed programs are under `/run/zpkg/current`. A package made with `--system` takes effect at the next
@@ -58,6 +89,10 @@ Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 | `zig build walk -- 240`, eight at once | 46,256 lives of a machine, clean (26 Dec) | Random operations on a simulated disk with power cuts, full disks and failed writes |
 | `tools/differential.py JUDGE SECONDS` | Nothing taken that the other refuses; numbers in AUDIT.md | python-tuf, securesystemslib, CPython's tarfile, e2fsprogs |
 | `tools/slow-server.py ZPKG WORKDIR` | Three requests, each over after 59 s | The single-threaded build for Zigix |
+
+On 30 Dec 2026, after the signer's own machine and the drafted root: on Linux `zig build test` 202 of 202, `end-to-end.py`
+164 of 164 as a user, `slow-server.py` 59 s each; on macOS 190 of 198, the 8 for Linux skipped, 139 of 139 without GNU tar and
+the full disk, and conformance 119 of 119. `leftovers-real.py`, whose repository is made another way, has not run since.
 
 The power-cut tests in `zig build test` cut a simulated disk.
 
