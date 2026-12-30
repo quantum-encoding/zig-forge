@@ -22,3 +22,4 @@ addEventListener('load', () => {
 });
 import('./data.json', { with: { type: 'json' } }).then((m) => say('json', m.default.word), () => say('json', 'refused'));
 import('./notes.txt', { with: { type: 'text' } }).then((m) => say('text', m.default.trim()), () => say('text', 'refused'));
+import('./word.js', { with: { type: 'text' } }).then((m) => say('code', m.default.trim()), () => say('code', 'refused'));

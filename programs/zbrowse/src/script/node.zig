@@ -133,7 +133,11 @@ pub fn remove(w: *World, id: NodeId) Error!void {
     if (observer.isWatched(w)) try observer.children(w, n.parent, &.{}, &.{id}, n.prev, n.next);
     const was = w.doc.isInDocument(id);
     try leave(w, id);
-    if (w.more_documents) w.doc.get(id).owner = try documentOf(w, id);
+    if (w.more_documents) {
+        // This may make a node, and that moves the others.
+        const o = try documentOf(w, id);
+        w.doc.get(id).owner = o;
+    }
     w.doc.detach(id);
     w.version += 1;
     if (was and w.doc.controls.count() > 0) try forms.regroup(w, id);
@@ -521,7 +525,8 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
         if (observer.isWatched(w)) try observer.leaving(w, parent, gone);
         const was = d.isInDocument(old);
         try leave(w, old);
-        d.get(old).owner = try documentOf(w, old);
+        const o = try documentOf(w, old);
+        d.get(old).owner = o;
         d.detach(old);
         w.version += 1;
         if (was) try custom.removed(w, old);
@@ -893,8 +898,9 @@ pub fn split(w: *World, id: NodeId, at: u32) Error!NodeId {
     const new = try w.pin(try grow(w, w.doc.createData(.text, s[cut..])));
     const head = try w.a.dupe(u8, w.doc.get(id).data[0..cut]);
     defer w.a.free(head);
+    const o = try documentOf(w, id);
+    w.doc.get(new).owner = o;
     const n = w.doc.get(id);
-    w.doc.get(new).owner = try documentOf(w, id);
     if (n.parent != none) {
         try place(w, n.parent, new, n.next);
         try range.cut(w, id, at, new);

@@ -2056,3 +2056,12 @@ test "JSON and text modules: one object for each file, and what is refused" {
     };
     try testing.expect(std.mem.indexOf(u8, s, "error|") == null);
 }
+
+test "what follows # in the page's address says nothing about its modules" {
+    for ([_][]const u8{ "http://localhost:3000/app#json", "http://localhost:3000/app#text" }) |u| {
+        const l = try Live.from(testing.allocator, "<!doctype html>" ++ to_console ++ "<script type=module>log('ran')</script>", u, .this_computer);
+        defer l.close();
+        try l.finish();
+        try testing.expect(std.mem.indexOf(u8, try l.plain(), "ran|") != null);
+    }
+}

@@ -324,6 +324,101 @@ test "patterns of fields are tried with limits when the page is drawn" {
     try testing.expect(from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds() < 8000);
 }
 
+/// Load the page `make` builds, then end `script`, which is one call for very much, by the limit on time.
+fn expectStopped(html: []const u8, make: []const u8, script: []const u8) !void {
+    const page = try std.mem.concat(testing.allocator, u8, &.{ "<!doctype html><body>", html, "<script>", make, "; console.log('made')</script><script>function go() { ", script, " }</script>" });
+    defer testing.allocator.free(page);
+    const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = page, .source = .this_computer, .task_ms = 60_000 });
+    defer l.close();
+    try testing.expectEqualStrings("made|", try l.plain());
+    l.engine.task_ms = 300;
+    l.engine.total_limit = null;
+    const from = std.Io.Clock.awake.now(testing.io);
+    l.engine.task({}, struct {
+        fn f(_: void, w: *@import("world.zig").World) bind.Error!void {
+            _ = try w.runSource("go()", "", 1, "");
+        }
+    }.f);
+    const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
+    errdefer std.debug.print("{s}\n{d} ms\n", .{ script, ms });
+    try testing.expect(l.engine.ended == .time);
+    try testing.expect(ms < 3000);
+}
+
+test "walks from each of many to what is far above them end by the limit on time" {
+    const deep = "let e = document.createElement('select'), list = e; for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('option')); e.append(f)";
+    for ([_][]const u8{ "list.selectedIndex", "list.length", "list.options[9e4]", "list.item(9e4)", "list.namedItem('x')", "list.value = 'x'", "list.selectedIndex = 9e4", "list.value" }) |x| try expectStopped("", deep, x);
+    try expectStopped("", "let e = document.body.appendChild(document.createElement('form')); for (let i = 0; i < 4e3; i++) e = e.appendChild(document.createElement('div')); const f = document.createDocumentFragment(); for (let i = 0; i < 1e5; i++) f.append(document.createElement('input')); e.append(f)", "document.querySelector('form:invalid')");
+}
+
+test "states that style rules ask for outside of a script have limits of their own" {
+    const deep: [200_000]u8 = @splat('(');
+    const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = "<!doctype html><input id=i value=x pattern=\"" ++ deep ++ "\"><script>1</script>", .source = .this_computer });
+    defer l.close();
+    const t = try std.Thread.spawn(.{ .stack_size = 16 << 20 }, struct {
+        fn f(x: *Live) void {
+            const rt = x.engine.world.rt;
+            // The stack of the thread before this one was somewhere else.
+            rt.native_limit = 0;
+            const d = &x.engine.page.doc;
+            const d_id = for (d.nodes.items, 0..) |*n, i| {
+                if (n.kind == .element and n.tag == .input) break i;
+            } else unreachable;
+            _ = d.asks.?.f(d.asks.?.ctx, @intCast(d_id), .invalid);
+        }
+    }.f, .{l});
+    t.join();
+    try testing.expectEqual(@as(u32, 0), l.engine.world.rt.entry_depth);
+}
+
+test "walks that charge in the middle of a style rule are counted once" {
+    try expect(
+        \\<style>input:invalid { color: red }</style><body><div><div><input type=radio name=a required id=r></div></div><script>
+        \\for (let i = 0; i < 9; i++) { document.body.isConnected; console.log(r.matches('input:invalid'), document.querySelectorAll('div input:invalid').length) }</script>
+    , "true 1|true 1|true 1|true 1|true 1|true 1|true 1|true 1|true 1|");
+}
+
+test "the document of a node taken out of a template that has moved" {
+    try expect(
+        \\<body><script>
+        \\let one = document.implementation.createHTMLDocument(''); let t = one.createElement('template'); t.innerHTML = '<i><b></b></i><u></u>'; const x = t.content.firstChild, y = t.content.lastChild;
+        \\document.adoptNode(t); one = null; gc(); x.remove(); gc(); const z = Array.from({ length: 9 }, () => document.createElement('p')); gc();
+        \\console.log(x.ownerDocument.nodeType, x.ownerDocument === t.content.ownerDocument); y.replaceWith('a'); gc(); console.log(y.ownerDocument === t.content.ownerDocument);
+        \\const s = t.content.lastChild; const u = s.splitText(1); gc(); console.log(u.ownerDocument === t.content.ownerDocument)</script>
+    , "9 true|true|true|");
+}
+
+test "reactions run when an assignment by name throws" {
+    const custom = @import("custom.zig");
+    const h = try Hostile.open("<body><x-a id=a></x-a><script>customElements.define('x-a', class extends HTMLElement { static observedAttributes = ['title']; attributeChangedCallback() { console.log('told') } })</script>", false);
+    try h.live.finish();
+    const X = struct {
+        fn none(_: *js.Runtime, _: *js.Object, _: js.Key) bind.Error!?js.Prop {
+            return null;
+        }
+        fn keys(_: *js.Runtime, _: *js.Object, _: *std.ArrayList(js.Key)) bind.Error!void {}
+        fn set(rt: *js.Runtime, _: *js.Object, _: js.Key, _: js.Value) bind.Error!?bool {
+            const w = bind.ofRuntime(rt);
+            const id = for (w.doc.nodes.items, 0..) |*n, i| {
+                if (n.kind == .element and std.mem.eql(u8, n.data, "x-a")) break i;
+            } else unreachable;
+            try @import("element.zig").setAttr(w, @intCast(id), .none, "title", "x");
+            return rt.throwType("no", .{});
+        }
+    };
+    const rt = h.live.engine.world.rt;
+    rt.enter();
+    const e = comptime custom.reactingExotic(.{ .get_own = X.none, .set = X.set, .keys = X.keys });
+    const got = e.set.?(rt, rt.realm.global, .{ .index = 0 }, .undefined);
+    _ = rt.catchValue() catch {};
+    rt.leave();
+    const s = try testing.allocator.dupe(u8, try h.live.plain());
+    defer testing.allocator.free(s);
+    try h.close();
+    try testing.expectError(error.Throw, got);
+    try testing.expectEqualStrings("told|", s);
+}
+
 /// Every node that is there is linked the same way from all sides, and nothing is under itself.
 fn checkTree(d: *const dom.Document) !void {
     for (d.nodes.items, 0..) |*n, i| {

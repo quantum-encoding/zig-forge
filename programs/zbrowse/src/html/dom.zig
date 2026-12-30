@@ -4,6 +4,7 @@
 //! its node, and the number of a freed node is used again.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 pub const NodeId = u32;
@@ -270,7 +271,9 @@ pub const Direction = enum { none, forward, backward };
 /// States of elements that style rules ask for and the tree does not hold.
 pub const State = enum { valid, invalid, @"in-range", @"out-of-range", @"read-only", @"read-write", @"placeholder-shown", modal, defined, target };
 
-pub const Asks = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool };
+pub const Asks = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque, id: NodeId, s: State) bool,
+    /// Called with true before many questions that come outside of a script, and with false after.
+    around: *const fn (ctx: *anyopaque, on: bool) void };
 
 pub const xlink_uri = "http://www.w3.org/1999/xlink";
 
@@ -296,6 +299,7 @@ pub const Document = struct {
     nodes: std.ArrayList(Node) = .empty,
     quirks: Quirks = .no,
     max_nodes: u32 = 1_000_000,
+    spare: if (builtin.is_test) []Node else void = if (builtin.is_test) &.{} else {},
     /// The first of the mistakes found, at most `max_problems`.
     problems: std.ArrayList(Problem) = .empty,
     /// Where scripts' text and attributes live; null for a document without scripts.
@@ -344,6 +348,7 @@ pub const Document = struct {
         if (d.alive >= d.max_nodes) return error.TooManyNodes;
         if (n.tag == .base and n.kind == .element) d.has_base = true;
         d.alive += 1;
+        if (builtin.is_test) try d.move();
         if (d.free != none) {
             const id = d.free;
             const slot = d.get(id);
@@ -356,6 +361,24 @@ pub const Document = struct {
         const id: NodeId = @intCast(d.nodes.items.len);
         try d.nodes.append(d.arena, n);
         return id;
+    }
+
+    /// In tests every new node moves the others, as growth may at any time, so that a pointer kept
+    /// from before shows at once: what it reads is no node, and what it writes is found here.
+    fn move(d: *Document) Error!void {
+        const old = d.nodes.allocatedSlice();
+        if (old.len == 0 or old.len > 1024) return;
+        d.checkSpare();
+        const to = if (d.spare.len >= old.len) d.spare else try d.arena.alloc(Node, old.len);
+        @memcpy(to[0..d.nodes.items.len], d.nodes.items);
+        @memset(std.mem.sliceAsBytes(old), 0xAA);
+        d.nodes.items = to[0..d.nodes.items.len];
+        d.nodes.capacity = to.len;
+        d.spare = old;
+    }
+
+    fn checkSpare(d: *const Document) void {
+        if (!std.mem.allEqual(u8, std.mem.sliceAsBytes(d.spare), 0xAA)) @panic("a node was written through a pointer from before another was made");
     }
 
     // ---- what scripts change --------------------------------------------------------------------
@@ -594,6 +617,7 @@ pub const Document = struct {
     /// Free everything that came from `heap`, which is about to go. The tree is not usable after.
     pub fn releaseHeap(d: *Document) void {
         const h = d.heap orelse return;
+        if (builtin.is_test) d.checkSpare();
         for (d.nodes.items, 0..) |*n, i| if (n.kind != .free) d.destroy(@intCast(i));
         d.controls.deinit(h);
         d.controls = .empty;
@@ -674,7 +698,7 @@ pub const Document = struct {
             if (d.isHtml(at, .fieldset) and d.attr(at, "disabled") != null) {
                 // What is in the first legend stays usable.
                 var legend = d.get(at).first;
-                while (legend != none and !d.isHtml(legend, .legend)) legend = d.get(legend).next;
+                while (legend != none and !d.isHtml(legend, .legend)) : (d.walked()) legend = d.get(legend).next;
                 if (legend == none or legend != below) return true;
             }
             below = at;

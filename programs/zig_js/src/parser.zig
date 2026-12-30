@@ -2320,6 +2320,7 @@ pub const Parser = struct {
     fn request(p: *Parser, spec: *String) Error!u32 {
         const kind = if (try p.eatKw(.with)) try p.attributes() else null;
         for (p.program.requests.items, 0..) |r, i| {
+            try p.rt.tick(1);
             if ((r.kind == null) != (kind == null)) continue;
             if (kind) |k| if (!try string.eql(p.rt, r.kind.?, k)) continue;
             if (try string.eql(p.rt, r.spec, spec)) return @intCast(i);

@@ -176,10 +176,8 @@ pub const View = struct {
         };
         v.seen = null;
         // Style rules ask what controls hold, and with that the engine: its patterns, its limits.
-        const rt = v.world.rt;
-        if (rt.entry_depth == 0) if (v.world.start) |f| f(v.world);
-        rt.enter();
-        defer rt.leave();
+        v.world.enter();
+        defer v.world.rt.leave();
         try v.scan();
         try v.page.layout(v.options);
         v.layouts += 1;
