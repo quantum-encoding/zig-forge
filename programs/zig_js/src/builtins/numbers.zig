@@ -203,7 +203,7 @@ pub const bigint_methods = [_]Def{
 
 // Math ------------------------------------------------------------------------------------
 
-const Unary = enum(u32) { abs, acos, acosh, asin, asinh, atan, atanh, cbrt, ceil, clz32, cos, cosh, exp, expm1, floor, fround, log, log10, log1p, log2, round, sign, sin, sinh, sqrt, tan, tanh, trunc };
+const Unary = enum(u32) { abs, acos, acosh, asin, asinh, atan, atanh, cbrt, ceil, clz32, cos, cosh, exp, expm1, f16round, floor, fround, log, log10, log1p, log2, round, sign, sin, sinh, sqrt, tan, tanh, trunc };
 
 fn unary(rt: *Runtime, c: *const Call) Error!Value {
     const x = try rt.toNumber(c.arg(0));
@@ -223,6 +223,7 @@ fn unary(rt: *Runtime, c: *const Call) Error!Value {
         .exp => @exp(x),
         .expm1 => if (x == 0) x else std.math.expm1(x),
         .floor => @floor(x),
+        .f16round => @as(f16, @floatCast(x)),
         .fround => @as(f32, @floatCast(x)),
         .log => @log(x),
         .log10 => @log10(x),

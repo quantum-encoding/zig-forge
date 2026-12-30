@@ -292,7 +292,7 @@ test "regular expressions with sets, strings in them, modifiers and names used t
         \\all(/[\p{L}--[a-z]]/gv, 'aBcD\u00e9'); all(/[\w&&\d]/gv, 'a1_2'); all(/[[a-z]--[aeiou]]/gv, 'hello'); all(/[^\d\s]/gv, '1 a2 b');
         \\all(/^[\q{abc|d|}x]$/v, 'abc'); log(/^[\q{abc|d|}x]$/v.test(''), /^[\q{abc}]$/v.test('ab')); all(/[\q{a|ab|abc}]/gv, 'abcab');
         \\all(/[[a-c]\-\&]/gv, 'ab-&-z'); all(/[^\P{Lu}]/giv, 'aB1'); all(/\P{Lu}/giv, 'aB1'); all(/[\w--k]/giv, 'k\u212aKs\u017f');
-        \\const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}'; log(/^\p{RGI_Emoji}$/v.test(family), /^\p{Emoji_Keycap_Sequence}$/v.test('1\ufe0f\u20e3'), /^\p{RGI_Emoji_Flag_Sequence}$/v.test('\u{1f1e6}\u{1f1ff}'), /^[\p{RGI_Emoji}--\q{${family}}]$/v.test('x'));
+        \\const family = '\u{1f468}\u200d\u{1f469}\u200d\u{1f467}'; log(/^\p{RGI_Emoji}$/v.test(family), /^\p{Emoji_Keycap_Sequence}$/v.test('1\ufe0f\u20e3'), /^\p{RGI_Emoji_Flag_Sequence}$/v.test('\u{1f1e6}\u{1f1ff}'), new RegExp('^[\\p{RGI_Emoji}--\\q{' + family + '}]$', 'v').test(family));
         \\const bad = ['[a--b&&c]', '[a-z--b]', '[ab--c]', '[^\\q{ab}]', '[(]', '[a&&&b]', '[--a]', '\\P{RGI_Emoji}', '[&&]', '[a!!b]', '[a-]'];
         \\log(bad.filter((s) => { try { new RegExp(s, 'v'); return true } catch (e) { return !(e instanceof SyntaxError) } }).length);
         \\const v = /a/gv; log(v.flags, v.unicodeSets, v.unicode); try { new RegExp('a', 'uv') } catch (e) { log(e.name) }
@@ -302,6 +302,20 @@ test "regular expressions with sets, strings in them, modifiers and names used t
         \\log('2026-07'.replace(d, '$<m>.$<y>'), /(?:(?<q>')|(?<q>"))x\k<q>/.exec(`'x"x"`)[0]); try { new RegExp('(?:(?<a>x)|y)(?<a>z)') } catch (e) { log(e.name) }
         \\out.join('|')
     , "BD\u{e9}|12|hll|ab|abc|true,false|abcab|ab-&-|aB|1|s\u{17f}|true,true,true,false|0|gv,true,false|SyntaxError|true,false,false,true,true,false,true|2026,07,y,m,3,7|07.2026|\"x\"|SyntaxError");
+}
+
+test "bytes as base64 and hex, and numbers of two bytes" {
+    // The first seven are the test vectors of RFC 4648 section 10.
+    try expectString(
+        \\const out = [], log = (...x) => out.push(x.join()), bytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+        \\log(['', 'f', 'fo', 'foo', 'foob', 'fooba', 'foobar'].map((s) => bytes(s).toBase64())); log(bytes('foobar').toHex(), Uint8Array.fromHex('666F6f').length);
+        \\log(new Uint8Array([251, 255]).toBase64({ alphabet: 'base64url', omitPadding: true }), Uint8Array.fromBase64('-_8', { alphabet: 'base64url' }), Uint8Array.fromBase64(' Zm9 v\nYg = = '));
+        \\for (const [s, how] of [['Zg', 'strict'], ['Zh==', 'strict'], ['Z', 'loose'], ['Zg=', 'loose'], ['Zm9v=', 'loose'], ['-_8', 'loose']]) try { log(Uint8Array.fromBase64(s, { lastChunkHandling: how })) } catch (e) { log(e.name) }
+        \\log(Uint8Array.fromBase64('Zm9vZg', { lastChunkHandling: 'stop-before-partial' }));
+        \\const a = new Uint8Array(4), r = a.setFromBase64('Zm9vYmFy'); log(a, r.read, r.written); try { a.setFromHex('0102zz') } catch (e) { log(e.name, a) }
+        \\const f = new Float16Array([1.1, 65520, 1e-8, -0, NaN]); log(f, Object.is(f[3], -0), Math.f16round(1.1), new DataView(f.buffer).getFloat16(0, true));
+        \\out.join('|')
+    , ",Zg==,Zm8=,Zm9v,Zm9vYg==,Zm9vYmE=,Zm9vYmFy|666f6f626172,3|-_8,251,255,102,111,111,98|SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|102,111,111|102,111,111,0,4,3|SyntaxError,1,2,111,0|1.099609375,Infinity,0,0,NaN,true,1.099609375,1.099609375");
 }
 
 test "promises that are settled from outside" {

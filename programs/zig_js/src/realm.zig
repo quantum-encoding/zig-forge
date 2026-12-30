@@ -86,7 +86,7 @@ pub const Realm = struct {
     cell: heap.Cell,
     slots: std.EnumArray(Slot, ?*Object) = .initFill(null),
     /// Constructor and prototype of each typed array kind.
-    typed: [11][2]?*Object = @splat(.{ null, null }),
+    typed: [12][2]?*Object = @splat(.{ null, null }),
     global: *Object,
     /// What `this` is at the top level; the same object unless a host says otherwise.
     global_this: *Object,

@@ -185,7 +185,7 @@ fn makeView(rt: *Runtime, proto: *Object, buffer: *Object, offset: usize, len: ?
     return Object.create(rt, proto, .{ .typed_array = t });
 }
 
-fn allocView(rt: *Runtime, proto: *Object, n: u64, kind: Kind) Error!*Object {
+pub fn allocView(rt: *Runtime, proto: *Object, n: u64, kind: Kind) Error!*Object {
     if (n > 0xffffffff) return rt.throwRange("Invalid typed array length: {d}", .{n});
     const b = try newBuffer(rt, rt.realm.get(.array_buffer_prototype), n * kind.size(), false);
     return makeView(rt, proto, b, 0, @intCast(n), kind);
@@ -796,7 +796,7 @@ fn viewAccess(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 pub const view_methods = blk: {
-    const kinds = .{ .{ "Int8", Kind.i8 }, .{ "Uint8", Kind.u8 }, .{ "Int16", Kind.i16 }, .{ "Uint16", Kind.u16 }, .{ "Int32", Kind.i32 }, .{ "Uint32", Kind.u32 }, .{ "Float32", Kind.f32 }, .{ "Float64", Kind.f64 }, .{ "BigInt64", Kind.i64 }, .{ "BigUint64", Kind.u64 } };
+    const kinds = .{ .{ "Int8", Kind.i8 }, .{ "Uint8", Kind.u8 }, .{ "Int16", Kind.i16 }, .{ "Uint16", Kind.u16 }, .{ "Int32", Kind.i32 }, .{ "Uint32", Kind.u32 }, .{ "Float16", Kind.f16 }, .{ "Float32", Kind.f32 }, .{ "Float64", Kind.f64 }, .{ "BigInt64", Kind.i64 }, .{ "BigUint64", Kind.u64 } };
     var t: [kinds.len * 2 + 3]Def = undefined;
     for (kinds, 0..) |k, i| {
         const m = @as(u32, @intFromEnum(k[1])) << 1;
@@ -819,7 +819,7 @@ fn atomicTarget(rt: *Runtime, c: *const Call, waitable: bool, must_share: bool) 
     if (x != .object or x.object.data != .typed_array) return rt.throwType("[object Object] is not an integer typed array.", .{});
     const t = x.object.data.typed_array;
     const ok = if (waitable) t.kind == .i32 or t.kind == .i64 else switch (t.kind) {
-        .f32, .f64, .u8c => false,
+        .f16, .f32, .f64, .u8c => false,
         else => true,
     };
     if (!ok) return rt.throwType("[object Array] is not an integer typed array.", .{});

@@ -15,6 +15,7 @@ const iterators = @import("iterators.zig");
 const regexp = @import("regexp.zig");
 const json = @import("json.zig");
 const date = @import("date.zig");
+const base64 = @import("base64.zig");
 const binary = @import("binary.zig");
 const Kind = @import("typed_array.zig").Kind;
 const scope = @import("../scope.zig");
@@ -307,6 +308,10 @@ fn binaryTypes(rt: *Runtime, r: *Realm) Error!void {
         const c = try class(rt, k.name(), binary.constructor, 3, @intFromEnum(k), p);
         c.proto = tc;
         r.typed[@intFromEnum(k)] = .{ c, p };
+        if (k == .u8) {
+            try methods(rt, c, &base64.statics);
+            try methods(rt, p, &base64.methods);
+        }
         for ([_]*Object{ c, p }) |o| try o.put(rt, try keyOf(rt, "BYTES_PER_ELEMENT"), .num(k.size()), .none);
     }
 

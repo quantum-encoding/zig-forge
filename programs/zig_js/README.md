@@ -78,9 +78,11 @@ gives `en-US`, never an error. See [its limits](docs/INTL.md).
 ## Not supported
 
 - Proper tail calls.
-- Of what came after ES2023: `Array.fromAsync`, `Uint8Array.fromBase64`, `Float16Array`, `using`, Temporal. There are
-  `Iterator` and its helpers, the Set methods, `groupBy`, `Promise.withResolvers` and
-  `Promise.try`, `getOrInsert`, `ArrayBuffer.prototype.transfer`, `RegExp.escape` and
+- Of what came after ES2023: `Array.fromAsync`, `using`, `JSON.rawJSON`, `Math.sumPrecise`,
+  `Atomics.pause` and `waitAsync`, `Iterator.concat`, Temporal. The rest is there: `Iterator` and its
+  helpers, the Set methods, `groupBy`, `Promise.withResolvers` and `Promise.try`, `getOrInsert`,
+  buffers that change their size, `transfer`, `Float16Array`, `Uint8Array` to and from base64 and
+  hex, regular expressions with the `v` flag, modifiers and names used twice, `RegExp.escape` and
   `Error.isError`.
 - Languages other than English in `Intl`, and `Intl.DurationFormat`.
 - Blocking `Atomics.wait` and agents: a runtime is single-threaded.

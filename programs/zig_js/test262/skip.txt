@@ -21,7 +21,6 @@ Array.fromAsync ES2026
 Atomics.pause ES2025
 Atomics.waitAsync ES2024
 explicit-resource-management ES2026
-Float16Array ES2025
 iterator-chunking proposal
 iterator-includes proposal
 iterator-sequencing ES2026
@@ -29,6 +28,5 @@ joint-iteration proposal
 json-parse-with-source ES2026
 Math.sumPrecise ES2026
 Temporal ES2026
-uint8array-base64 ES2026
 # In ES2023, not implemented:
 tail-call-optimization proper tail calls; no mainstream engine but JavaScriptCore has them
