@@ -694,7 +694,9 @@ pub const Document = struct {
         return at == root;
     }
 
+    /// False for `none`, as callers ask about parents and siblings that may not be there.
     pub fn isHtml(d: *const Document, id: NodeId, tag: Tag) bool {
+        if (id == none) return false;
         const n = d.get(id);
         return n.kind == .element and n.ns == .html and n.tag == tag;
     }

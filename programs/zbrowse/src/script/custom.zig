@@ -17,7 +17,7 @@ const Error = bind.Error;
 const NodeId = dom.NodeId;
 const none = dom.none;
 
-const Callback = enum { connectedCallback, disconnectedCallback, attributeChangedCallback };
+const Callback = enum { connectedCallback, disconnectedCallback, adoptedCallback, attributeChangedCallback };
 
 pub const Definition = struct {
     name: []const u8,
@@ -185,6 +185,30 @@ pub fn removed(w: *World, top: NodeId) Error!void {
     }
 }
 
+/// The tree under `top` went from one document to another. It has been put in its place already.
+pub fn adopted(w: *World, top: NodeId, from: NodeId, to: NodeId) Error!void {
+    if (w.custom.list.items.len == 0 or from == to) return;
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    _ = try w.pin(top);
+    for ([_]NodeId{ from, to }) |x| _ = try w.pin(x);
+    try gather(w, top, top);
+    const n = w.pins.items.len;
+    const roots = w.rt.heap.mark();
+    defer w.rt.heap.release(roots);
+    const args = [_]Value{ try w.value(from), try w.value(to) };
+    for (args) |v| try w.rt.rootValue(v);
+    for (m + 3..n) |i| {
+        const id = w.pins.items[i];
+        if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| if (x.custom != null) try call(w, id, .adoptedCallback, &args);
+    }
+}
+
+/// A copy of nodes, for the page itself, is complete.
+pub fn copied(w: *World, top: NodeId) Error!void {
+    if (w.custom.list.items.len > 0) try upgradeUnder(w, top);
+}
+
 /// Whether changes of this attribute are told to the element.
 pub fn observes(w: *World, id: NodeId, name: []const u8) bool {
     if (w.custom.list.items.len == 0 or id >= w.wraps.items.len) return false;
@@ -228,6 +252,7 @@ fn upgradeUnder(w: *World, top: NodeId) Error!void {
 pub fn construct(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const target = c.new_target orelse return rt.throwType("Failed to construct 'HTMLElement': Please use the 'new' operator", .{});
+    if (target == c.func) return rt.throwType("Illegal constructor", .{});
     const d = for (w.custom.list.items) |x| {
         if (x.constructor == target) break x;
     } else return rt.throwType("Illegal constructor", .{});
@@ -268,7 +293,7 @@ fn define(rt: *Runtime, c: *const Call) Error!Value {
     try bind.need(rt, c, 2);
     const t = try bind.text(rt, c.args[0]);
     defer t.deinit();
-    const f = c.args[1];
+    const f = c.arg(1);
     if (f != .object or !f.object.flags.constructor) return rt.throwType("parameter 2 is not a constructor", .{});
     if (!isName(t.s)) return exception.throw(w, .SyntaxError, "'{s}' is not a valid custom element name", .{t.s[0..@min(t.s.len, 100)]});
     if (r.find(t.s) != null) return exception.throw(w, .NotSupportedError, "The name '{s}' has already been used with this registry", .{t.s});
@@ -331,6 +356,7 @@ fn ask(rt: *Runtime, c: *const Call) Error!Value {
     try bind.need(rt, c, 1);
     switch (what) {
         .getName => {
+            if (!c.args[0].isCallable()) return rt.throwType("parameter 1 is not a constructor", .{});
             for (r.list.items) |d| if (c.args[0] == .object and d.constructor == c.args[0].object) return bind.string(rt, d.name);
             return .null;
         },

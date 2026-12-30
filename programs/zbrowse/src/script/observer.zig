@@ -179,7 +179,7 @@ pub const Watch = struct {
     /// The page as resize and intersection observers last saw it.
     seen: ?Seen = null,
 
-    const Seen = struct { version: u64, arrivals: u64, scroll: [2]f32, options: page_mod.Options };
+    const Seen = struct { version: u64, arrivals: u64, scroll: [2]f32, moves: u64, options: page_mod.Options };
 
     pub fn trace(t: *Watch, h: *js.Heap) void {
         for (t.list.items) |o| if (o.records.items.len > 0) h.visit(&o.object.cell);
@@ -192,7 +192,7 @@ pub const Watch = struct {
     }
 
     fn now(w: *const World, v: *const View) Seen {
-        return .{ .version = w.version, .arrivals = v.arrivals, .scroll = w.scroll, .options = v.options };
+        return .{ .version = w.version, .arrivals = v.arrivals, .scroll = w.scroll, .moves = v.moves, .options = v.options };
     }
 
     /// Whether there may be sizes and places to tell of.

@@ -18,6 +18,7 @@ const data_url = @import("../data_url.zig");
 const decode = @import("../image/decode.zig");
 const page_mod = @import("../page.zig");
 const bind = @import("bind.zig");
+const blob = @import("blob.zig");
 const events = @import("events.zig");
 const World = @import("world.zig").World;
 const Page = page_mod.Page;
@@ -49,6 +50,19 @@ pub const View = struct {
     boxes: std.ArrayList(box.BoxId) = .empty,
     /// The same boxes before transforms.
     flat: std.ArrayList(Rect) = .empty,
+    /// The boxes that can be scrolled, as of the last measuring. The first stands for the window.
+    areas: std.ArrayList(Area) = .empty,
+    area_of: std.AutoHashMapUnmanaged(NodeId, u32) = .empty,
+    /// How far scripts and users have scrolled each.
+    scrolls: std.AutoHashMapUnmanaged(NodeId, Scrolled) = .empty,
+    /// Elements whose `scroll` event is still to come.
+    untold: std.ArrayList(dom.Ref) = .empty,
+    /// Goes up when something in the page is scrolled.
+    moves: u64 = 0,
+    /// The window's offsets and `moves` as of the last measuring.
+    measured: struct { [2]f32, u64 } = .{ .{ 0, 0 }, 0 },
+    /// Some box keeps its place in the window while the page is scrolled.
+    holds: bool = false,
     /// The sheet of each `style` element.
     inline_sheets: std.AutoHashMapUnmanaged(NodeId, Inline) = .empty,
     /// What an address in the page led to, so that each is resolved and asked for once.
@@ -65,6 +79,29 @@ pub const View = struct {
     /// Sheets of the page still on their way, as of the last scan.
     awaited: usize = 0,
 
+    const Scrolled = struct { node: dom.Ref, at: [2]f32 };
+
+    pub const Area = struct {
+        node: NodeId,
+        /// The padding box, before transforms and scrolling.
+        box: Rect,
+        /// Where its content ends.
+        end: [2]f32,
+        at: [2]f32,
+        /// `overflow: clip` cannot be scrolled, not even by a script.
+        scrolls: bool,
+
+        pub fn most(a: *const Area) [2]f32 {
+            if (!a.scrolls) return .{ 0, 0 };
+            return .{ @max(0, a.end[0] - a.box.x - a.box.w), @max(0, a.end[1] - a.box.y - a.box.h) };
+        }
+
+        fn reach(a: *Area, r: Rect) void {
+            if (r.w <= 0 and r.h <= 0) return;
+            a.end = .{ @max(a.end[0], r.x + r.w), @max(a.end[1], r.y + r.h) };
+        }
+    };
+
     const Inline = struct { gen: u32, slot: usize, text: []u8, used: bool };
 
     pub fn init(world: *World, page: *Page, options: page_mod.Options) View {
@@ -75,6 +112,12 @@ pub const View = struct {
         v.rects.deinit(v.gpa);
         v.boxes.deinit(v.gpa);
         v.flat.deinit(v.gpa);
+        v.areas.deinit(v.gpa);
+        v.area_of.deinit(v.gpa);
+        v.scrolls.deinit(v.gpa);
+        v.untold.deinit(v.gpa);
+        v.page.offsets.deinit(v.gpa);
+        v.page.offsets = .empty;
         var it = v.inline_sheets.valueIterator();
         while (it.next()) |x| {
             v.page.sheets.items[x.slot].text = "";
@@ -125,7 +168,11 @@ pub const View = struct {
     /// The page as it is now, laid out.
     pub fn fresh(v: *View) !*Page {
         const now = [2]u64{ v.world.version, v.arrivals };
-        if (v.seen) |s| if (s[0] == now[0] and s[1] == now[1]) return v.page;
+        if (v.seen) |s| if (s[0] == now[0] and s[1] == now[1]) {
+            const same = std.meta.eql(v.measured[0], v.world.scroll);
+            if (v.measured[1] != v.moves or v.holds and !same) try v.measure();
+            return v.page;
+        };
         v.seen = null;
         try v.scan();
         try v.page.layout(v.options);
@@ -190,7 +237,7 @@ pub const View = struct {
 
     /// Whether the picture came whole; null while it is on its way.
     fn arrivalOf(v: *const View, key: []const u8) ?bool {
-        return if (data_url.is(key)) v.page.images.get(key).? != null else v.came.get(key);
+        return if (data_url.is(key) or blob.isObjectUrl(key)) v.page.images.get(key).? != null else v.came.get(key);
     }
 
     /// Send `load` or `error` to an element whose file has come, once for each address.
@@ -337,8 +384,16 @@ pub const View = struct {
     fn newPicture(v: *View, src: []const u8) !?[]const u8 {
         const p = v.page;
         const a = p.arena.allocator();
-        if (p.images.getKey(src)) |k| if (data_url.is(src)) return k;
+        if (p.images.getKey(src)) |k| if (data_url.is(src) or blob.isObjectUrl(src)) return k;
         if (p.images.count() >= page_mod.limits.max_images) return null;
+        if (blob.isObjectUrl(src)) {
+            const key = try a.dupe(u8, src);
+            try p.images.put(a, key, null);
+            const b = blob.ofUrl(v.world, src) orelse return key;
+            const img = decode.decode(p.gpa, b.bytes) catch return key;
+            p.images.getPtr(key).?.* = img;
+            return key;
+        }
         if (data_url.is(src)) {
             const key = try a.dupe(u8, src);
             try p.images.put(a, key, null);
@@ -363,11 +418,64 @@ pub const View = struct {
         try v.rects.resize(v.gpa, n);
         try v.boxes.resize(v.gpa, n);
         try v.flat.resize(v.gpa, n);
-        @memset(v.rects.items, .{});
-        @memset(v.flat.items, .{});
-        @memset(v.boxes.items, box.none);
-        if (v.page.tree.root != box.none) v.walk(v.page.tree.root, 0, 0, effects.identity, 0);
+        // Twice when content has shrunk under a box that was scrolled further than is left.
+        for (0..2) |_| {
+            @memset(v.rects.items, .{});
+            @memset(v.flat.items, .{});
+            @memset(v.boxes.items, box.none);
+            v.areas.clearRetainingCapacity();
+            v.area_of.clearRetainingCapacity();
+            v.page.offsets.clearRetainingCapacity();
+            v.holds = false;
+            const o = v.options;
+            try v.areas.append(v.gpa, .{ .node = dom.none, .box = .{ .w = o.width, .h = o.height }, .end = .{ 0, 0 }, .at = v.world.scroll, .scrolls = true });
+            if (v.page.tree.root != box.none) {
+                const s = v.world.scroll;
+                const page_: Place = .{};
+                try v.walk(v.page.tree.root, 0, 0, .{ .flow = page_, .placed = page_, .window = .{ .m = .{ 1, 0, 0, 1, s[0], s[1] }, .fixed = true } }, 0);
+            }
+            var again = false;
+            for (v.areas.items[1..]) |*a| {
+                const most = a.most();
+                const to = [2]f32{ @min(a.at[0], most[0]), @min(a.at[1], most[1]) };
+                if (std.meta.eql(to, a.at)) continue;
+                try v.keepScroll(a.node, to);
+                again = true;
+            }
+            if (!again) break;
+        }
+        v.measured = .{ v.world.scroll, v.moves };
     }
+
+    fn keepScroll(v: *View, id: NodeId, to: [2]f32) !void {
+        const r = v.page.doc.ref(id);
+        try v.scrolls.put(v.gpa, id, .{ .node = r, .at = to });
+        v.moves += 1;
+        for (v.untold.items) |x| if (std.meta.eql(x, r)) return;
+        try v.untold.append(v.gpa, r);
+    }
+
+    /// The box of `id` as something to scroll, or null. The window is not among them.
+    pub fn areaOf(v: *View, id: NodeId) !?*const Area {
+        _ = try v.fresh();
+        return &v.areas.items[v.area_of.get(id) orelse return null];
+    }
+
+    /// Null keeps a side where it is.
+    pub fn scrollBox(v: *View, id: NodeId, x: ?f64, y: ?f64) !void {
+        const a = try v.areaOf(id) orelse return;
+        var to = a.at;
+        for ([2]?f64{ x, y }, a.most(), &to) |want, most, *t| if (want) |k| {
+            t.* = @floatCast(std.math.clamp(if (std.math.isFinite(k)) k else 0, 0, most));
+        };
+        if (!std.meta.eql(to, a.at)) try v.keepScroll(id, to);
+    }
+
+    /// Where boxes stand: the way from the page as laid out to the page as seen, and the area whose
+    /// scrolling moves them.
+    const Place = struct { m: effects.Matrix = effects.identity, area: u32 = 0, fixed: bool = false };
+    /// By how a box is positioned: by its parent, by the nearest positioned box, by the window.
+    const Around = struct { flow: Place, placed: Place, window: Place };
 
     fn put(v: *View, node: NodeId, m: effects.Matrix, r: Rect) void {
         join(&v.flat.items[node], r);
@@ -384,24 +492,65 @@ pub const View = struct {
         o.* = .{ .x = x, .y = y, .w = @max(o.x + o.w, r.x + r.w) - x, .h = @max(o.y + o.h, r.y + r.h) - y };
     }
 
-    fn walk(v: *View, id: box.BoxId, x: f32, y: f32, outer: effects.Matrix, depth: usize) void {
+    fn walk(v: *View, id: box.BoxId, x: f32, y: f32, around: Around, depth: usize) std.mem.Allocator.Error!void {
         const t = &v.page.tree;
         const b = t.get(id);
         // Boxes nest no deeper than `box.limits.max_depth` elements, each with a few of its own.
         if (depth > 1500) return;
-        const m = if (!b.anonymous and b.kind != .@"inline" and b.style.transform != null) effects.multiply(outer, b.style.transform.?.matrix(x, y, b.w, b.h)) else outer;
-        if (b.kind != .@"inline" and b.laid_out and b.node != dom.none and !b.anonymous and !b.pseudo) {
-            v.put(b.node, m, .{ .x = x, .y = y, .w = b.w, .h = b.h });
+        const own = !b.anonymous and b.kind != .@"inline";
+        const s = b.style;
+        var p = if (!own) around.flow else switch (s.position) {
+            .absolute => around.placed,
+            .fixed => around.window,
+            else => around.flow,
+        };
+        const r: Rect = .{ .x = x, .y = y, .w = b.w, .h = b.h };
+        if (own and s.position == .fixed) v.holds = true;
+        if (own and s.position == .sticky and b.parent != box.none and !p.fixed) {
+            const up = t.get(b.parent);
+            const a = &v.areas.items[p.area];
+            const top = a.box.y + a.at[1];
+            const held: list.Sticky = .{
+                .top = s.inset[0].get(up.h),
+                .bottom = s.inset[2].get(up.h),
+                .box = .{ .x = x, .y = y, .w = b.w, .h = b.h },
+                .within = .{ .x = x - b.x, .y = y - b.y + up.border[0] + up.padding[0], .w = up.w, .h = up.h - up.border[0] - up.border[2] - up.padding[0] - up.padding[2] },
+            };
+            p.m = effects.multiply(p.m, .{ 1, 0, 0, 1, 0, held.shift(top, top + a.box.h) });
+            v.holds = true;
+        }
+        const m = if (own and s.transform != null) effects.multiply(p.m, s.transform.?.matrix(x, y, b.w, b.h)) else p.m;
+        const shown = own and b.laid_out;
+        if (shown and b.node != dom.none and !b.pseudo) {
+            v.put(b.node, m, r);
             v.boxes.items[b.node] = id;
         }
+        if (own) v.areas.items[p.area].reach(r);
+
+        var inner: Place = .{ .m = m, .area = p.area, .fixed = p.fixed };
+        if (shown and s.clips() and b.node != dom.none and !b.pseudo and !v.page.doc.isHtml(b.node, .html) and !v.page.doc.isHtml(b.node, .body)) {
+            const pad: Rect = .{ .x = x + b.border[3], .y = y + b.border[0], .w = @max(0, b.w - b.border[1] - b.border[3]), .h = @max(0, b.h - b.border[0] - b.border[2]) };
+            const at = if (v.scrolls.get(b.node)) |k| (if (v.page.doc.deref(k.node) == b.node) k.at else [2]f32{ 0, 0 }) else [2]f32{ 0, 0 };
+            inner = .{ .m = effects.multiply(m, .{ 1, 0, 0, 1, -at[0], -at[1] }), .area = @intCast(v.areas.items.len) };
+            const scrollable = s.overflow_x != .clip and s.overflow_y != .clip;
+            try v.areas.append(v.gpa, .{ .node = b.node, .box = pad, .end = .{ pad.x + pad.w, @max(pad.y + pad.h, y + b.scroll_h - b.border[2]) }, .at = at, .scrolls = scrollable });
+            if (scrollable) try v.area_of.put(v.gpa, b.node, inner.area);
+            if (at[0] != 0 or at[1] != 0) try v.page.offsets.put(v.gpa, b.node, at);
+        }
+        const in: Around = .{
+            .flow = inner,
+            .placed = if (own and s.isPositioned()) inner else around.placed,
+            .window = if (own and s.transform != null) inner else around.window,
+        };
         for (t.linesOf(id)) |*l| for (t.fragsOf(l)) |f| if (f.kind != .atomic) {
+            if (inner.area != 0) v.areas.items[inner.area].reach(.{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h });
             // Text counts towards the inline elements around it.
             var at = if (f.kind == .text) t.get(f.box).parent else f.box;
             while (at != box.none and t.get(at).kind == .@"inline") : (at = t.get(at).parent) {
-                if (t.get(at).node != dom.none and !t.get(at).pseudo) v.put(t.get(at).node, m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h });
+                if (t.get(at).node != dom.none and !t.get(at).pseudo) v.put(t.get(at).node, inner.m, .{ .x = x + f.x, .y = y + f.y, .w = f.w, .h = f.h });
             }
         };
-        v.children(b.first, id, x, y, m, depth);
+        try v.children(b.first, id, x, y, in, depth);
     }
 
     fn moved(m: effects.Matrix, r: Rect) Rect {
@@ -410,18 +559,20 @@ pub const View = struct {
         return .{ .x = o.x, .y = o.y, .w = o.w, .h = o.h };
     }
 
-    fn children(v: *View, first: box.BoxId, frame: box.BoxId, x: f32, y: f32, outer: effects.Matrix, depth: usize) void {
+    fn children(v: *View, first: box.BoxId, frame: box.BoxId, x: f32, y: f32, around: Around, depth: usize) std.mem.Allocator.Error!void {
         const t = &v.page.tree;
         var c = first;
         while (c != box.none) : (c = t.get(c).next) {
             const n = t.get(c);
             if (n.kind == .text or n.kind == .br) continue;
             if (n.kind == .@"inline") {
-                if (depth < 1500) v.children(n.first, frame, x, y, outer, depth + 1);
+                var in = around;
+                if (n.style.isPositioned()) in.placed = around.flow;
+                if (depth < 1500) try v.children(n.first, frame, x, y, in, depth + 1);
                 continue;
             }
             const o = list.offsetOf(n, t.get(frame));
-            v.walk(c, x + n.x + o[0], y + n.y + o[1], outer, depth + 1);
+            try v.walk(c, x + n.x + o[0], y + n.y + o[1], around, depth + 1);
         }
     }
 
@@ -448,14 +599,13 @@ pub const View = struct {
         const p = try v.fresh();
         const d = &p.doc;
         const l = &p.display;
-        const at: render.View = .{ .scale = 1, .x = v.world.scroll[0], .y = v.world.scroll[1], .area = .{ .x = 0, .y = 0, .w = 0, .h = 0 } };
-        const offsets: render.ScrollOffsets = .empty;
+        const at: render.View = .{ .scale = 1, .x = v.world.scroll[0], .y = v.world.scroll[1], .area = .{ .x = 0, .y = 0, .w = @intFromFloat(@round(v.options.width)), .h = @intFromFloat(@round(v.options.height)) } };
         var n = l.items.len;
         while (n > 0) {
             n -= 1;
             const i = &l.items[n];
             if (i.node == dom.none or i.kind == .push or i.kind == .pop or i.kind == .shadow) continue;
-            const q = render.fromView(l, i, at, &offsets, x, y) orelse continue;
+            const q = render.fromView(l, i, at, &p.offsets, x, y) orelse continue;
             if (!i.rect.contains(q[0], q[1])) continue;
             var id = i.node;
             while (id != dom.none and d.get(id).kind != .element) id = d.get(id).parent;

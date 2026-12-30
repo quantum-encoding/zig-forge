@@ -125,11 +125,10 @@ pub const Live = struct {
                 const first = while (id != core.dom.none) : (id = d.nextInTree(id, core.dom.Document.root)) {
                     if (std.mem.indexOfScalar(core.dom.NodeId, found, id) != null) break id;
                 } else return "no element matches";
-                const r = v.rects[first];
+                e.reveal(first);
+                const r = try e.view.rect(first);
                 if (r.w < 1 or r.h < 1) return "the element takes no room";
-                const o = e.view.options;
                 const s = &e.world.scroll;
-                if (r.y < s[1] or r.y + r.h > s[1] + o.height) _ = e.give(.{ .scroll = .{ .x = s[0], .y = @max(0, r.y + r.h / 2 - o.height / 2) } });
                 const x = r.x + r.w / 2 - s[0];
                 const y = r.y + r.h / 2 - s[1];
                 _ = e.give(.{ .move = .{ .x = x, .y = y } });

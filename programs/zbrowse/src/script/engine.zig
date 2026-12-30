@@ -287,14 +287,36 @@ pub const Engine = struct {
         if (w.scrolled) {
             w.scrolled = false;
             const ev = try events.create(w, .Event, "scroll", .{ .bubbles = true });
-            _ = try events.dispatch(w, ev, (try w.wrap(dom.Document.root)).base.object);
+            const o = (try w.wrap(dom.Document.root)).base.object;
+            _ = try events.dispatch(w, ev, o);
+            _ = try events.dispatch(w, try events.create(w, .Event, "scrollend", .{ .bubbles = true }), o);
         }
+        if (w.view) |v| if (v.untold.items.len > 0) {
+            // What the listeners scroll in turn is told with the next frame.
+            var list = v.untold;
+            v.untold = .empty;
+            defer list.deinit(v.gpa);
+            for ([_][]const u8{ "scroll", "scrollend" }) |name| for (list.items) |r| {
+                const id = w.doc.deref(r);
+                if (id == dom.none) continue;
+                _ = try events.dispatch(w, try events.create(w, .Event, name, .{}), (try w.wrap(id)).base.object);
+            };
+        };
         try w.loop.frame(w);
         try observer.update(w);
     }
 
+    /// Scroll so that an element can be seen.
+    pub fn reveal(e: *Engine, id: dom.NodeId) void {
+        e.task(id, struct {
+            fn f(x: dom.NodeId, w: *World) bind.Error!void {
+                try @import("geometry.zig").reveal(w, x);
+            }
+        }.f);
+    }
+
     pub fn wantsFrame(e: *const Engine) bool {
-        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or e.world.watch.wants(&e.world));
+        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or e.view.untold.items.len > 0 or e.world.watch.wants(&e.world));
     }
 
     /// Milliseconds until `turn` has something to do; null when nothing is waiting.

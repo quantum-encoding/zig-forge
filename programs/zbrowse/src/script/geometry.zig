@@ -1,7 +1,5 @@
 //! Where things are and what they look like: CSSOM View and `getComputedStyle`. Asking lays the
 //! page out if it has changed since the last time, and only then.
-//!
-//! Only the window scrolls. A box with more in it than fits has its scroll offsets at 0.
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
@@ -105,6 +103,7 @@ fn metric(rt: *Runtime, c: *const Call) Error!Value {
     const m: Metric = @enumFromInt(c.native().magic);
     const root = isRoot(w, id);
     const b = try v.boxOf(id);
+    const area = try v.areaOf(id);
     const flat = v.flatOf(id);
     const o = v.options;
     const x: f32 = switch (m) {
@@ -125,10 +124,10 @@ fn metric(rt: *Runtime, c: *const Call) Error!Value {
         .clientHeight => if (root) o.height else if (b) |k| k.h - k.border[0] - k.border[2] else 0,
         .clientTop => if (b) |k| k.border[0] else 0,
         .clientLeft => if (b) |k| k.border[3] else 0,
-        .scrollWidth => if (root) @max(o.width, v.page.display.width) else if (b) |k| @max(k.w - k.border[1] - k.border[3], k.scroll_w) else 0,
-        .scrollHeight => if (root) @max(o.height, v.page.display.height) else if (b) |k| @max(k.h - k.border[0] - k.border[2], k.scroll_h) else 0,
-        .scrollTop => if (root) w.scroll[1] else 0,
-        .scrollLeft => if (root) w.scroll[0] else 0,
+        .scrollWidth => if (root) @max(o.width, v.page.display.width) else if (area) |a| a.box.w + a.most()[0] else if (b) |k| @max(k.w, k.scroll_w) - k.border[1] - k.border[3] else 0,
+        .scrollHeight => if (root) @max(o.height, v.page.display.height) else if (area) |a| a.box.h + a.most()[1] else if (b) |k| @max(k.h, k.scroll_h) - k.border[0] - k.border[2] else 0,
+        .scrollTop => return bind.number(if (root) w.scroll[1] else if (area) |a| a.at[1] else 0),
+        .scrollLeft => return bind.number(if (root) w.scroll[0] else if (area) |a| a.at[0] else 0),
     };
     return bind.number(@as(f64, @round(x)));
 }
@@ -137,7 +136,7 @@ fn setScroll(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
     const x = try rt.toNumber(c.arg(0));
-    if (isRoot(w, id)) if (c.native().magic == @intFromEnum(Metric.scrollTop)) try scrollTo(w, null, x) else try scrollTo(w, x, null);
+    if (c.native().magic == @intFromEnum(Metric.scrollTop)) try scrollOne(w, id, null, x) else try scrollOne(w, id, x, null);
     return .undefined;
 }
 
@@ -181,11 +180,18 @@ pub fn scrollTo(w: *World, x: ?f64, y: ?f64) Error!void {
     try w.host.post(w.host.ctx, .{ .scroll = .{ .x = w.scroll[0], .y = w.scroll[1] } });
 }
 
-/// `scroll(x, y)`, `scrollTo({ top })`, `scrollBy(…)`, of the window and of the root element.
+/// The window for the root element and for `none`, else the element's own box.
+fn scrollOne(w: *World, id: NodeId, x: ?f64, y: ?f64) Error!void {
+    if (id == dom.none or isRoot(w, id)) return scrollTo(w, x, y);
+    if (w.view) |v| try v.scrollBox(id, x, y);
+}
+
+/// `scroll(x, y)`, `scrollTo({ top })`, `scrollBy(…)`, of the window and of elements. Smooth ones
+/// arrive at once.
 fn scroll(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const by = c.native().magic & 1 == 1;
-    if (c.native().magic & 2 == 2) if (!isRoot(w, try element.this(rt, c))) return .undefined;
+    const id = if (c.native().magic & 2 == 2) try element.this(rt, c) else dom.none;
     var to: [2]?f64 = .{ null, null };
     if (c.args.len >= 2) {
         to = .{ try rt.toNumber(c.args[0]), try rt.toNumber(c.args[1]) };
@@ -193,43 +199,74 @@ fn scroll(rt: *Runtime, c: *const Call) Error!Value {
         const m = try bind.member(rt, c.arg(0), n);
         if (m != .undefined) t.* = try rt.toNumber(m);
     }
-    if (by) for (&to, w.scroll) |*t, at| if (t.*) |*x| {
-        x.* += at;
-    };
-    try scrollTo(w, to[0], to[1]);
+    if (by) {
+        const area = if (id == dom.none or isRoot(w, id)) null else if (w.view) |v| try v.areaOf(id) else null;
+        for (&to, if (area) |a| a.at else w.scroll) |*t, at| if (t.*) |*x| {
+            x.* += at;
+        };
+    }
+    try scrollOne(w, id, to[0], to[1]);
     return .undefined;
 }
+
+const Edge2 = enum { start, center, end, nearest };
 
 fn scrollIntoView(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    const v = w.view orelse return .undefined;
-    const r = try v.rect(id);
-    if (!v.isShown(id)) return .undefined;
-    const how = try bind.member(rt, c.arg(0), "block");
-    const t = try bind.text(rt, if (how == .undefined) try bind.name_(rt, if (c.arg(0) == .bool and !c.arg(0).bool) "end" else "start") else how);
-    defer t.deinit();
-    const high = v.options.height;
-    const top = w.scroll[1];
-    const y: ?f64 = if (std.mem.eql(u8, t.s, "end"))
-        r.y + r.h - high
-    else if (std.mem.eql(u8, t.s, "center"))
-        r.y + r.h / 2 - high / 2
-    else if (std.mem.eql(u8, t.s, "nearest"))
-        (if (r.y < top) r.y else if (r.y + r.h > top + high) r.y + r.h - high else null)
-    else
-        r.y;
-    try scrollTo(w, null, y);
+    var to = [2]Edge2{ .nearest, if (c.arg(0) == .bool and !c.arg(0).bool) .end else .start };
+    for ([_][]const u8{ "inline", "block" }, &to) |name, *t| {
+        const m = try bind.member(rt, c.arg(0), name);
+        if (m == .undefined) continue;
+        const s = try bind.text(rt, m);
+        defer s.deinit();
+        t.* = std.meta.stringToEnum(Edge2, s.s) orelse return rt.throwType("'{s}' is not a place to scroll to", .{s.s[0..@min(s.s.len, 100)]});
+    }
+    try bring(w, id, to);
     return .undefined;
+}
+
+/// How far to move so that `lo` to `lo + size` stands as asked in a part `whole` long.
+fn off(how: Edge2, lo: f32, size: f32, whole: f32) f32 {
+    const end = lo + size - whole;
+    return switch (how) {
+        .start => lo,
+        .end => end,
+        .center => lo + size / 2 - whole / 2,
+        // Neither edge in sight, or both: it stays.
+        .nearest => if (lo >= 0 and end <= 0 or lo <= 0 and end >= 0) 0 else if (@abs(lo) < @abs(end)) lo else end,
+    };
+}
+
+/// Scroll the boxes around the element, from the inside out, and then the window.
+fn bring(w: *World, id: NodeId, how: [2]Edge2) Error!void {
+    const v = w.view orelse return;
+    _ = try v.fresh();
+    if (!v.isShown(id)) return;
+    var in_window = false;
+    var up = id;
+    while (up != dom.none and w.doc.get(up).kind == .element) : (up = w.doc.get(up).parent) {
+        try w.rt.tick(1);
+        if (try v.styleOf(up)) |s| if (s.position == .fixed) {
+            in_window = true;
+        };
+        if (up == id) continue;
+        const a = (try v.areaOf(up) orelse continue).*;
+        const r = try v.rect(id);
+        const o = try v.rect(up);
+        const b = (try v.boxOf(up)) orelse continue;
+        const by = [2]f32{ off(how[0], r.x - o.x - b.border[3], r.w, a.box.w), off(how[1], r.y - o.y - b.border[0], r.h, a.box.h) };
+        try v.scrollBox(up, a.at[0] + by[0], a.at[1] + by[1]);
+    }
+    if (in_window) return;
+    const r = try v.rect(id);
+    const o = v.options;
+    try scrollTo(w, w.scroll[0] + off(how[0], r.x - w.scroll[0], r.w, o.width), w.scroll[1] + off(how[1], r.y - w.scroll[1], r.h, o.height));
 }
 
 /// Scroll no further than it takes to see the element.
 pub fn reveal(w: *World, id: NodeId) Error!void {
-    const v = w.view orelse return;
-    const r = try v.rect(id);
-    if (!v.isShown(id)) return;
-    const high = v.options.height;
-    if (r.y < w.scroll[1]) try scrollTo(w, null, r.y) else if (r.y + r.h > w.scroll[1] + high) try scrollTo(w, null, r.y + r.h - high);
+    return bring(w, id, .{ .nearest, .nearest });
 }
 
 const Pane = enum { innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio, scrollX, scrollY, pageXOffset, pageYOffset, screenX, screenY };

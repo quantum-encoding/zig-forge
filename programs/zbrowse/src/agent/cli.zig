@@ -154,7 +154,7 @@ const Run = struct {
         errdefer s.deinit(r.gpa);
         var painter: core.render.Renderer = .{ .gpa = r.gpa, .fonts = r.fonts, .pictures = p.pictures() };
         defer painter.deinit();
-        painter.draw(s, &p.display, .{ .scale = k, .x = area.x, .y = area.y, .area = s.bounds(), .invert = p.invert, .paper = Color.hex(if (p.options.dark) 0x1c1b22 else 0xffffff) }, &.empty, &.{});
+        painter.draw(s, &p.display, .{ .scale = k, .x = area.x, .y = area.y, .area = s.bounds(), .invert = p.invert, .paper = Color.hex(if (p.options.dark) 0x1c1b22 else 0xffffff) }, &p.offsets, &.{});
         if (!v.ok) r.stamp(s, v.reason);
         return s;
     }

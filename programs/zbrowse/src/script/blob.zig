@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const charset = @import("../charset.zig");
 const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
+const policy = @import("policy.zig");
 const exception = @import("exception.zig");
 const forms = @import("forms.zig");
 const pairs = @import("pairs.zig");
@@ -105,6 +106,38 @@ pub fn create(w: *World, proto: ?*js.Object, bytes: []const u8, kind: []const u8
     if (name) |n| b.name = try a.dupe(u8, n);
     b.modified = @floor(w.host.epoch + w.host.now(w.host.ctx));
     return b;
+}
+
+/// `URL.createObjectURL` and `URL.revokeObjectURL`.
+pub fn objectUrl(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    if (c.native().magic == 1) {
+        const t = try bind.text(rt, c.args[0]);
+        defer t.deinit();
+        if (w.object_urls.fetchOrderedRemove(t.s)) |x| w.a.free(x.key);
+        return .undefined;
+    }
+    const b = bind.cast(Blob, c.args[0]) orelse return rt.throwType("parameter 1 is not of type 'Blob'", .{});
+    if (w.object_urls.count() >= policy.limits.object_urls) return rt.throwRange("The page has too many object URLs", .{});
+    const id = try uuid(w);
+    const origin = try w.page_url.originString(w.a);
+    defer w.a.free(origin);
+    const s = try std.fmt.allocPrint(w.a, "blob:{s}/{s}", .{ origin, id });
+    errdefer w.a.free(s);
+    try w.object_urls.put(w.a, s, b.object);
+    return bind.string(rt, s);
+}
+
+/// What an object URL of this page stands for.
+pub fn ofUrl(w: *const World, url: []const u8) ?*const Blob {
+    if (!isObjectUrl(url)) return null;
+    const o = w.object_urls.get(url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len]) orelse return null;
+    return bind.cast(Blob, .{ .object = o });
+}
+
+pub fn isObjectUrl(url: []const u8) bool {
+    return std.mem.startsWith(u8, url, "blob:");
 }
 
 fn construct(rt: *Runtime, c: *const Call) Error!Value {
@@ -537,13 +570,18 @@ fn getRandomValues(rt: *Runtime, c: *const Call) Error!Value {
 
 fn randomUUID(rt: *Runtime, c: *const Call) Error!Value {
     const x = try bind.self(Crypto, rt, c);
+    return bind.string(rt, &try uuid(x.world));
+}
+
+/// RFC 9562 version 4.
+fn uuid(w: *World) Error![36]u8 {
     var b: [16]u8 = undefined;
-    x.world.host.random(x.world.host.ctx, &b);
+    w.host.random(w.host.ctx, &b);
     b[6] = b[6] & 0x0f | 0x40;
     b[8] = b[8] & 0x3f | 0x80;
-    const s = try std.fmt.allocPrint(x.world.a, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] });
-    defer x.world.a.free(s);
-    return bind.string(rt, s);
+    var out: [36]u8 = undefined;
+    _ = std.fmt.bufPrint(&out, "{x}-{x}-{x}-{x}-{x}", .{ b[0..4], b[4..6], b[6..8], b[8..10], b[10..16] }) catch return error.OutOfMemory;
+    return out;
 }
 
 /// `window.crypto`. It has no `subtle`.

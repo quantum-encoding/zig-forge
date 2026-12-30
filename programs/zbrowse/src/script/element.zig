@@ -722,8 +722,16 @@ fn createIn(rt: *Runtime, c: *const Call, w: *World, doc: NodeId) Error!Value {
         .importNode, .adoptNode => {
             const x = try node.argument(rt, c.args[0]);
             if (w.doc.get(x).kind == .document) return exception.throw(w, .NotSupportedError, "A document cannot be imported or adopted", .{});
-            if (what == .importNode) return w.value(try node.clone(w, w.doc, x, rt.toBoolean(c.arg(1))));
+            if (what == .importNode) {
+                const new = try node.clone(w, w.doc, x, rt.toBoolean(c.arg(1)));
+                w.doc.get(new).owner = doc;
+                if (doc == dom.Document.root) try @import("custom.zig").copied(w, new);
+                return w.value(new);
+            }
+            const from = try node.documentOf(w, x);
             try node.remove(w, x);
+            w.doc.get(x).owner = doc;
+            try @import("custom.zig").adopted(w, x, from, doc);
             return c.args[0];
         },
         .getElementById => {

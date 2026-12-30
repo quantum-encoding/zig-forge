@@ -17,6 +17,8 @@ const Kind = union(enum) {
     text,
     /// Null where the attribute is missing.
     nullable,
+    /// Null where the attribute is missing, and any text where it is not.
+    maybe,
     flag,
     /// With what a missing or malformed attribute counts as.
     long: i32,
@@ -30,6 +32,21 @@ const Kind = union(enum) {
 
 const Row = struct { on: bind.Id, name: []const u8, kind: Kind = .text, attr: ?[]const u8 = null };
 
+/// WAI-ARIA's `ARIAMixin`, of all elements: `ariaColCount` stands for `aria-colcount`.
+const aria = blk: {
+    const names = [_][]const u8{ "Atomic", "AutoComplete", "BrailleLabel", "BrailleRoleDescription", "Busy", "Checked", "ColCount", "ColIndex", "ColIndexText", "ColSpan", "Current", "Description", "Disabled", "Expanded", "HasPopup", "Hidden", "Invalid", "KeyShortcuts", "Label", "Level", "Live", "Modal", "MultiLine", "MultiSelectable", "Orientation", "Placeholder", "PosInSet", "Pressed", "ReadOnly", "Relevant", "Required", "RoleDescription", "RowCount", "RowIndex", "RowIndexText", "RowSpan", "Selected", "SetSize", "Sort", "ValueMax", "ValueMin", "ValueNow", "ValueText" };
+    @setEvalBranchQuota(20_000);
+    var out: [names.len + 1]Row = undefined;
+    out[0] = .{ .on = .Element, .name = "role", .kind = .maybe };
+    for (names, out[1..]) |n, *x| {
+        var small: [n.len]u8 = undefined;
+        for (n, &small) |c, *to| to.* = std.ascii.toLower(c);
+        x.* = .{ .on = .Element, .name = "aria" ++ n, .kind = .maybe, .attr = "aria-" ++ small };
+    }
+    const found = out;
+    break :blk found;
+};
+
 const cross_origin: Kind = .nullable;
 const input_types: Kind = .{ .one_of = .{ .of = &.{ "text", "hidden", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button" } } };
 const button_types: Kind = .{ .one_of = .{ .of = &.{ "submit", "reset", "button" } } };
@@ -37,7 +54,7 @@ const methods_: Kind = .{ .one_of = .{ .of = &.{ "get", "post", "dialog" } } };
 const enctypes: Kind = .{ .one_of = .{ .of = &.{ "application/x-www-form-urlencoded", "multipart/form-data", "text/plain" } } };
 const lazy: Kind = .{ .one_of = .{ .of = &.{ "eager", "lazy" } } };
 
-const rows = [_]Row{
+const rows = aria ++ [_]Row{
     .{ .on = .HTMLElement, .name = "title" },
     .{ .on = .HTMLElement, .name = "lang" },
     .{ .on = .HTMLElement, .name = "dir", .kind = .{ .one_of = .{ .of = &.{ "", "ltr", "rtl", "auto" } } } },
@@ -303,6 +320,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
     switch (rows[i].kind) {
         .text => return bind.string(rt, v orelse ""),
         .nullable => return if (v) |s| bind.string(rt, if (std.ascii.eqlIgnoreCase(s, "use-credentials")) s else "anonymous") else .null,
+        .maybe => return if (v) |s| bind.string(rt, s) else .null,
         .flag => return bind.boolean(v != null),
         .url => return if (v) |s| urlValue(w, s) else bind.string(rt, ""),
         .long => |d| return bind.number(if (v) |s| integer(s) orelse d else d),
@@ -331,7 +349,7 @@ fn set(rt: *Runtime, c: *const Call) Error!Value {
     var buf: [64]u8 = undefined;
     switch (rows[i].kind) {
         .flag => return done(if (rt.toBoolean(v)) element.setAttr(w, id, .none, name, "") else element.removeAttr(w, id, .none, name)),
-        .nullable => if (v.isNullish()) return done(element.removeAttr(w, id, .none, name)),
+        .nullable, .maybe => if (v.isNullish()) return done(element.removeAttr(w, id, .none, name)),
         .long, .positive => {
             const n = try rt.toInt32(v);
             return done(element.setAttr(w, id, .none, name, std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable)); // zig-lens-ignore: CATCH-UNREACHABLE an i32 has at most 11 characters

@@ -163,6 +163,9 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
         if (n.parent != none) try observer.children(w, n.parent, &.{}, added.items, n.prev, n.next);
     };
     const parts = d.get(node).kind == .fragment;
+    // Only custom elements hear of a change of document.
+    const adopts = w.more_documents and w.custom.list.items.len > 0 and !parts;
+    const from = if (adopts) try documentOf(w, node) else none;
     const first = if (parts) d.get(node).first else node;
     const last = if (parts) d.get(node).last else node;
     var count: u32 = 0;
@@ -184,8 +187,9 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     w.version += 1;
     try range.arrived(w, parent, first, count);
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
-    if (!d.isConnected(parent)) return if (moved) custom.removed(w, node);
     if (moved) try custom.removed(w, node);
+    if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));
+    if (!d.isConnected(parent)) return;
     // A script may take out again what was put in, and `last` with it.
     if (w.custom.list.items.len > 0 and first != none) try custom.inserted(w, first, last);
     if (w.loose_scripts and d.isConnected(parent) and (first == none or d.get(first).parent == parent and d.get(last).parent == parent)) try runScripts(w, parent, first, last);
@@ -608,6 +612,8 @@ fn cloneNode(rt: *Runtime, c: *const Call) Error!Value {
     const new = try clone(w, w.doc, id, rt.toBoolean(c.arg(0)));
     if (w.doc.get(id).kind == .document) w.more_documents = true;
     w.doc.get(new).owner = owner;
+    // What is in a template belongs to a document of its own, where nothing is upgraded.
+    if (owner == dom.Document.root and w.doc.get(try root(w, id)).host == none) try custom.copied(w, new);
     return w.value(new);
 }
 
@@ -970,7 +976,7 @@ pub const interfaces = [_]bind.Interface{
     .{
         .id = .Element,
         .parent = .Node,
-        .attributes = &(attr.element_attributes ++ collection.parent_attributes ++ collection.sibling_attributes ++ element.attributes ++ geometry.attributes),
+        .attributes = &(attr.element_attributes ++ collection.parent_attributes ++ collection.sibling_attributes ++ element.attributes ++ geometry.attributes ++ @import("reflect.zig").of(.Element)[0..].*),
         .methods = &(attr.element_methods ++ parent_methods ++ child_methods ++ select.parent_methods ++ select.element_methods ++ collection.search_methods ++ element.methods ++ geometry.methods ++ animation.element_methods),
     },
 };

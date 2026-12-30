@@ -1419,3 +1419,56 @@ test "a timer's handler that is neither a function nor a string is made a string
     }
     try l.expect("ONE|TWO|Uncaught SyntaxError: Unexpected identifier 'Object' (1:9)|");
 }
+
+test "boxes in the page scroll: sizes, places, hits, events, and what is kept when content shrinks" {
+    const l = try Live.open("<!doctype html><style>* { margin: 0 } #s, #h { width: 100px; height: 50px; border: 2px solid; padding: 5px; position: relative } #s { overflow: auto } #h { overflow: hidden } p { height: 40px } #far { position: absolute; left: 150px; top: 0; width: 10px; height: 10px } #fix { position: fixed; top: 3px; height: 9px } #st { position: sticky; top: 0; height: 10px }</style>" ++ to_console ++
+        \\<div id=s><p id=st>s</p><p id=a>a</p><p id=b>b</p><p id=c>c</p><i id=far></i></div><div id=h><p>x</p><p id=y>y</p></div><div id=fix>f</div><div style="height: 3000px"></div>
+        \\<script>const s = $('s'), h = $('h'), y = id => $(id).getBoundingClientRect().y;
+        \\log(s.scrollHeight, s.scrollWidth, s.clientHeight, s.scrollTop, y('b')); s.addEventListener('scroll', e => log('scroll', e.bubbles, s.scrollTop, e.target === s)); s.addEventListener('scrollend', () => log('end'));
+        \\s.scrollTop = 45; log(s.scrollTop, y('b'), y('st'), document.elementFromPoint(20, 30).id); s.scrollTo(1e6, 1e6); log(s.scrollLeft, s.scrollTop); s.scrollBy({ left: -20, top: -1 }); log(s.scrollLeft, s.scrollTop, $('far').getBoundingClientRect().x);
+        \\$('y').scrollIntoView({ block: 'nearest' }); log(h.scrollTop, scrollY); h.scrollTop = 0; $('c').remove(); log(s.scrollTop); scrollTo(0, 100); log(y('fix'), $('fix').offsetTop, y('s')); document.body.scrollTop = 9;
+        \\const n = document.createElement('div'); n.scrollTop = 5; log(n.scrollTop); s.style.overflow = 'visible'; log(s.scrollTop, y('a')); s.style.overflow = 'scroll'</script>
+    );
+    defer l.close();
+    try l.expect("140 160 60 0 57|45 12 2 b|50 80|30 79 122|25 0|40|3 3 -100|0|0 -83|");
+    l.engine.frame();
+    l.run();
+    try l.expect("scroll false 40 true|end|");
+}
+
+test "ARIA attributes as properties" {
+    const p = try Page.open("<!doctype html><p id=p aria-label=x>", true);
+    defer p.close();
+    try p.run("const a = [p.ariaLabel, p.role, p.ariaColCount]; p.role = 'list'; p.ariaValueNow = 3; p.ariaLabel = null; p.ariaChecked = undefined; a.join() + p.outerHTML", "x,,<p id=\"p\" role=\"list\" aria-valuenow=\"3\"></p>");
+}
+
+test "custom elements: copies are upgraded at once, and a change of document is told" {
+    const p = try Page.open("<!doctype html><div id=d><x-a></x-a></div><template id=t><x-a></x-a></template>", true);
+    defer p.close();
+    try p.run("var log = [], other = document.implementation.createHTMLDocument(); class A extends HTMLElement { constructor() { super(); log.push('new') } connectedCallback() { log.push('in') } disconnectedCallback() { log.push('out') } adoptedCallback(a, b) { log.push('to ' + (b === other)) } }; customElements.define('x-a', A); log.join()", "new,in");
+    try p.run("log = []; const c = d.cloneNode(true), u = t.content.cloneNode(true), i = document.importNode(t.content, true); [log, c.firstChild instanceof A, u.firstChild instanceof A, i.firstChild instanceof A].join()", "new,new,true,false,true");
+    try p.run("log = []; const x = d.firstChild; other.body.append(x); document.adoptNode(x); [log, x.ownerDocument === document].join()", "out,to true,to false,true");
+    try p.run("customElements.define('x-b', HTMLElement); try { new HTMLElement } catch (e) { e.name }", "TypeError");
+}
+
+test "files are read, and object URLs lead to them until they are revoked" {
+    const l = try Live.serve("<!doctype html><img id=i>" ++ to_console ++
+        \\<script>const b = new Blob(['a\u00e9'], { type: 'text/plain' }), r = new FileReader(); for (const k of ['loadstart', 'load', 'loadend', 'abort']) r.addEventListener(k, () => log(k, r.readyState, r.result));
+        \\r.readAsDataURL(b); try { r.readAsText(b) } catch (e) { log(e.name, r.readyState) }
+        \\r.onloadend = () => { r.onloadend = null; r.readAsText(b); r.abort() };
+        \\const u = URL.createObjectURL(b); log(/^blob:http:\/\/localhost:3000\/[0-9a-f-]{36}$/.test(u), new URL(u).origin);
+        \\(async () => { const a = await fetch(u); log(a.status, a.headers.get('content-type'), await a.text()); URL.revokeObjectURL(u); log(await fetch(u).catch(e => e.name)) })();
+        \\const g = Uint8Array.from(atob('R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs='), c => c.charCodeAt()); $('i').onload = () => log('img', $('i').naturalWidth); $('i').src = URL.createObjectURL(new Blob([g]))</script>
+    , &.{});
+    defer l.close();
+    l.engine.frame();
+    l.run();
+    try l.expect("InvalidStateError 1|true http://localhost:3000|200 text/plain aé|TypeError|loadstart 1 null|load 2 data:text/plain;base64,YcOp|loadend 2 data:text/plain;base64,YcOp|abort 2 null|loadend 2 null|img 1|");
+}
+
+test "parts of controls without the control around them" {
+    const p = try Page.open("<!doctype html><p id=p>", true);
+    defer p.close();
+    try p.run("const o = document.createElement('option'), g = document.createElement('optgroup'), s = document.createElement('summary'), l = document.createElement('legend'); o.selected = true; const a = [o.selected, o.index, o.form, s.tabIndex, l.form, g.disabled]; o.selected = false; g.append(o); o.selected = true; s.click(); [a, o.selected, o.index].join()", "true,0,,-1,,false,true,0");
+    try p.run("const all = Object.getOwnPropertyNames(window).filter(n => /^(HTML|SVG).*Element$/.test(n)); let n = 0; for (const tag of 'a area audio base body br button canvas caption col data datalist dd del details dialog div dl dt fieldset form h1 head hr html iframe img input ins label legend li link map meta meter object ol optgroup option output p param picture pre progress q script select slot source span style summary table tbody td template textarea tfoot th thead time title tr track ul video'.split(' ')) { const e = document.createElement(tag); for (let x = e; x; x = Object.getPrototypeOf(x)) for (const k of Object.getOwnPropertyNames(x)) { try { const v = e[k]; if (typeof v !== 'function') e[k] = v; else if (!/^(click|requestSubmit|submit|replaceWith|constructor)$/.test(k)) e[k]() } catch (err) {} n++ } } n > 5000", "true");
+}

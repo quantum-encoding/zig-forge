@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
 const url_mod = @import("../url.zig");
 const bind = @import("bind.zig");
+const blob = @import("blob.zig");
 const element = @import("element.zig");
 const forms = @import("forms.zig");
 const pairs = @import("pairs.zig");
@@ -24,7 +25,14 @@ pub const Part = enum { href, origin, protocol, username, password, host, hostna
 pub fn partOf(a: Allocator, u: *const Url, p: Part) error{OutOfMemory}![]const u8 {
     return switch (p) {
         .href => u.toString(a),
-        .origin => u.originString(a),
+        .origin => {
+            // An object URL has the origin of the page that made it.
+            if (std.mem.eql(u8, u.scheme, "blob")) if (url_mod.parse(a, u.path, null) catch |e| switch (e) {
+                error.InvalidUrl => null,
+                error.OutOfMemory => return error.OutOfMemory,
+            }) |inner| return inner.originString(a);
+            return u.originString(a);
+        },
         .protocol => std.mem.concat(a, u8, &.{ u.scheme, ":" }),
         .username => u.username,
         .password => u.password,
@@ -499,7 +507,7 @@ pub const interfaces = [_]bind.Interface{
         .len = 1,
         .attributes = &(parts(urlPart, setUrlPart, &.{}) ++ [_]bind.Attribute{.{ .name = "searchParams", .get = searchParams }}),
         .methods = &.{ .{ .name = "toString", .f = urlPart, .magic = @intFromEnum(Part.href) }, .{ .name = "toJSON", .f = urlPart, .magic = @intFromEnum(Part.href) } },
-        .statics = &.{ .{ .name = "canParse", .f = parseUrl, .len = 1, .magic = 1 }, .{ .name = "parse", .f = parseUrl, .len = 1 } },
+        .statics = &.{ .{ .name = "canParse", .f = parseUrl, .len = 1, .magic = 1 }, .{ .name = "parse", .f = parseUrl, .len = 1 }, .{ .name = "createObjectURL", .f = blob.objectUrl, .len = 1 }, .{ .name = "revokeObjectURL", .f = blob.objectUrl, .len = 1, .magic = 1 } },
     },
     .{
         .id = .URLSearchParams,

@@ -173,6 +173,11 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
                 if (!has) if (b.kind) |k| try x.headers.append(x.asked.allocator(), .{ .name = "Content-Type", .value = k });
             }
             x.sent = true;
+            if (blob.isObjectUrl(x.url)) {
+                try w.loop.post(w, .{ .run = fromBlob, .a = .{ .object = x.base.object } });
+                try x.progress("loadstart");
+                return .undefined;
+            }
             x.id = try request.ask(w, .{ .id = 0, .kind = .fetch, .url = x.url, .method = x.method, .headers = x.headers.items, .body = body }, .{ .object = x.base.object }, null, came);
             if (x.timeout > 0) try wait(x);
             try x.progress("loadstart");
@@ -241,6 +246,16 @@ fn late(rt: *Runtime, c: *const Call) Error!Value {
     try x.stop();
     try x.fail("timeout");
     return .undefined;
+}
+
+fn fromBlob(w: *World, target: Value, _: Value) Error!void {
+    const x = bind.cast(Xhr, target).?;
+    if (!x.sent or !blob.isObjectUrl(x.url)) return;
+    const b = blob.ofUrl(w, x.url) orelse return x.fail("error");
+    if (!std.mem.eql(u8, x.method, "GET")) return x.fail("error");
+    var here: request.FromBlob = .{};
+    const answer = here.answer(b, x.url);
+    try came(w, target, &answer);
 }
 
 fn came(w: *World, target: Value, answer: *const host.Answer) Error!void {

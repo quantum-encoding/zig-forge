@@ -100,6 +100,8 @@ pub const World = struct {
     loader: loader.Loader = .{},
     watch: observer.Watch = .{},
     custom: custom.Registry = .{},
+    /// From `URL.createObjectURL`, by address.
+    object_urls: std.StringArrayHashMapUnmanaged(*js.Object) = .empty,
     /// While a script or a timer holds them.
     animations: std.ArrayList(*@import("animation.zig").Animation) = .empty,
     /// Scripts have made `script` elements that may still have to run.
@@ -220,6 +222,8 @@ pub const World = struct {
         w.loader.deinit(w);
         w.watch.deinit(w);
         w.custom.deinit(w);
+        for (w.object_urls.keys()) |k| w.a.free(k);
+        w.object_urls.deinit(w.a);
         w.written.deinit(w.a);
         const ranges = w.ranges;
         w.ranges = .empty;
@@ -466,6 +470,7 @@ pub const World = struct {
         w.loader.trace(h);
         w.watch.trace(h);
         w.custom.trace(h);
+        for (w.object_urls.values()) |o| h.visit(&o.cell);
         for ([_]?*js.Object{ w.json_parse, w.json_stringify }) |o| if (o) |x| h.visit(&x.cell);
         w.history.trace(h);
         for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);

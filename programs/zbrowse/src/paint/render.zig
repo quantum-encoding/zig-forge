@@ -1264,7 +1264,8 @@ pub fn textIndex(fonts: *const text.Fonts, t: *const list.Text, x: f32) u32 {
 /// How far the content under clip `id` alone is scrolled or, for a sticky box, held back.
 fn ownShift(l: *const list.List, id: u32, v: View, offsets: *const ScrollOffsets) [2]f32 {
     const c = &l.clips[id];
-    if (c.scroller != dom.none) return offsets.get(c.scroller) orelse .{ 0, 0 };
+    // Scripts also scroll what only hides its overflow, so any box that clips may have an offset.
+    if (c.node != dom.none) return offsets.get(c.node) orelse .{ 0, 0 };
     const s = c.sticky orelse return .{ 0, 0 };
     var top = v.y;
     var bottom = v.y + @as(f32, @floatFromInt(v.area.h)) / v.scale;
@@ -1272,8 +1273,8 @@ fn ownShift(l: *const list.List, id: u32, v: View, offsets: *const ScrollOffsets
     while (at != 0) : (at = l.clips[at].parent) {
         const o = &l.clips[at];
         if (o.fixed) return .{ 0, 0 };
-        if (o.scroller == dom.none) continue;
-        const by = offsets.get(o.scroller) orelse [2]f32{ 0, 0 };
+        if (o.node == dom.none or o.scroller == dom.none and !offsets.contains(o.node)) continue;
+        const by = offsets.get(o.node) orelse [2]f32{ 0, 0 };
         top = o.rect.y + by[1];
         bottom = top + o.rect.h;
         break;

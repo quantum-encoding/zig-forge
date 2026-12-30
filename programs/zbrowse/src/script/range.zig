@@ -416,7 +416,11 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             return .undefined;
         },
         .extractContents => return w.value(try take(r, .move)),
-        .cloneContents => return w.value(try take(r, .copy)),
+        .cloneContents => {
+            const f = try take(r, .copy);
+            if (try node.documentOf(w, r.start.id) == dom.Document.root) try @import("custom.zig").copied(w, f);
+            return w.value(f);
+        },
         .insertNode => try insert(r, try node.argument(rt, c.arg(0))),
         .surroundContents => {
             const id = try node.argument(rt, c.arg(0));

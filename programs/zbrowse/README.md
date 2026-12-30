@@ -135,9 +135,10 @@ React's own server rendering and SvelteKit 3 (`testdata/frameworks`):
 - timers, animation frames, `requestIdleCallback`, promises and microtasks in the HTML standard's
   order; `MessageChannel`, `structuredClone`, `AbortController`;
 - scripts inline and from files, `async`, `defer`, modules, `import()`, import maps, `integrity`;
-- `fetch` with streams, `XMLHttpRequest`, `FormData`, `Blob`, `URL`, `TextEncoder`, with the
-  same-origin policy, CORS and preflights;
-- sizes and computed styles, `matchMedia`, `insertRule` for CSS written by scripts.
+- `fetch` with streams, `XMLHttpRequest`, `FormData`, `Blob`, `FileReader`, object URLs, `URL`,
+  `TextEncoder`, with the same-origin policy, CORS and preflights;
+- sizes, scrolling of the page and of boxes in it, computed styles, `matchMedia`, `insertRule` for
+  CSS written by scripts.
 
 Two refusals are stricter than in other browsers, each one value in `src/script/policy.zig`:
 
@@ -150,8 +151,8 @@ page that breaks one loses its scripts and stays readable. Scripts reach no file
 
 Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
 EventSource; canvas, audio and video; shadow DOM and customized built-in elements; XML documents;
-`contenteditable`; forms sent with POST; scrolling inside elements; `crypto.subtle`; synchronous
-`XMLHttpRequest`; `URL.createObjectURL`. `Element.animate` keeps time and tells when it is done, but
+`contenteditable`; forms sent with POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
+scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
 `pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no

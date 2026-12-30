@@ -207,6 +207,7 @@ pub const Id = enum {
     XMLHttpRequestEventTarget,
     XMLHttpRequestUpload,
     XMLHttpRequest,
+    FileReader,
     CustomElementRegistry,
     ReadableStream,
     ReadableStreamDefaultReader,

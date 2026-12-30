@@ -675,6 +675,18 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
         try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer)).object });
         return p;
     }
+    if (blob.isObjectUrl(r.url)) {
+        const b = blob.ofUrl(w, r.url);
+        if (b == null or !std.mem.eql(u8, r.method, "GET")) {
+            if (rt.throwType("Failed to fetch", .{}) != error.Throw) return error.OutOfMemory;
+            try js.promise.rejectPromise(rt, p, try rt.catchValue());
+            return p;
+        }
+        var made: FromBlob = .{};
+        const answer = made.answer(b.?, r.url);
+        try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer)).object });
+        return p;
+    }
     const mode = r.options.get(.mode);
     _ = try ask(w, .{
         .id = 0,
@@ -688,6 +700,21 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
     }, .{ .object = r.object }, r.signal, fetched);
     return p;
 }
+
+/// Fetch §4.3, "blob".
+pub const FromBlob = struct {
+    buf: [24]u8 = undefined,
+    headers: [2]host.Header = undefined,
+
+    /// Good for as long as this and the blob are.
+    pub fn answer(x: *FromBlob, b: *const blob.Blob, url: []const u8) host.Answer {
+        x.headers = .{
+            .{ .name = "content-length", .value = std.fmt.bufPrint(&x.buf, "{d}", .{b.bytes.len}) catch "" },
+            .{ .name = "content-type", .value = b.kind },
+        };
+        return .{ .status = 200, .status_text = "OK", .url = url, .headers = &x.headers, .body = b.bytes };
+    }
+};
 
 /// The media type a `data:` address names.
 fn kindOfData(u: []const u8) []const u8 {

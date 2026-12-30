@@ -115,6 +115,8 @@ pub const Page = struct {
     display: list.List = .{},
     /// The page came out light in dark mode, so its colours are turned dark when drawn.
     invert: bool = false,
+    /// How far the boxes in the page are scrolled, by element. Kept by the scripts' side.
+    offsets: render.ScrollOffsets = .empty,
 
     const File = struct {
         bytes: ?[]u8 = null,
