@@ -205,63 +205,10 @@ zparquet rewrite [OPTIONS] FILE NEW      the same rows in a new file; --help has
 `schema`, `cat`, `check` and `rewrite` also take Arrow streams and files, and know them by how
 they begin.
 
-## Tests
+## Tests and details
 
-`zig build test` has the examples of the format's documents, pages put together by hand, and
-the files of `vectors/`: from apache/parquet-testing, written by pyarrow and DuckDB, and
-damaged ones. `vectors/data.zig` has the SHA-256 of the rows of each, or the error. A file only
-got in where pyarrow reads the same rows or refuses it too, or where the rows were compared with
-the description in the corpus. All of them are read again with batches and reads of other sizes,
-with memory next to unreadable pages, cut short, and with each allocation failing, and are
-written anew with seven sets of options and read. What the files say about their values, in
-statistics, page indexes and Bloom filters, is compared with the values.
+`zig build test` runs the tests.
 
-- `tools/generate.py` writes files with pyarrow and DuckDB, and `tools/compare.py` compares
-  rows with what pyarrow reads. `tools/damaged.py` does so for damaged files.
-- `tools/rewritten.py` writes files anew and asks pyarrow and DuckDB for the rows, and DuckDB
-  with filters, for which it uses the bounds, indexes and Bloom filters. On 25 December 2026, 186
-  files and seven sets of options: no row was other than in the original or missing, by pyarrow
-  27.0.0 (1,225 files) and DuckDB 2.0.1 (1,136 files, 110,658 filters). The limits of DuckDB
-  above are left out.
-- `tools/compare_arrow.py` compares the rows of Arrow files with the JSON that arrow-testing has
-  for them and with pyarrow; `tools/rewritten_arrow.py` lets pyarrow compare files written here
-  with the originals. On 25 December 2026, of 182 integration files 348 comparisons agreed and
-  none did not; 16 could not be made, for pyarrow 27.0.0 has no Python values for intervals of
-  months and does not survive some unions. Of 260 files written anew in four ways, those that
-  both sides read, 640 files, were equal.
-- `zig build fuzz` builds the fuzzer, which damages files and reads them between guard pages.
-  What can still be read is written, and read again.
-- `tools/mutate.py` breaks the code in one place at a time: see MUTATIONS.md.
-- `AUDIT.md` has what an audit by somebody else read, ran and found.
-- `zig build bench` builds the measuring of speed: see below.
-
-The tests passed on x86_64 Linux with Zig 0.17.0 (the forge's) and 0.16.0. Built for macOS, all
-but the check of the tool passed on macOS 27.3.1 on Apple silicon. For RISC-V, and without an
-operating system, the library has only been compiled.
-
-## Speed
-
-Reading whole files, one thread, 4 million values in each (a million rows of five columns in the
-mixed ones), the best of five rounds. Measured on 25 December 2026 on a Google Cloud
-c4d-standard-8 (AMD EPYC 9B45, Debian 12) with `zig build bench -Doptimize=ReleaseFast
--Dcpu=x86_64_v3` and `taskset -c 2 python tools/speed.py BENCH DIR`. A second run was within 5%.
-
-| File | MB | zig_parquet | pyarrow 27.0.0 | DuckDB 2.0.1 |
-|---|---|---|---|---|
-| int64 plain | 32.0 | 2.1 ms | 2.5 ms | 8.1 ms |
-| int64 dictionary | 5.1 | 4.2 ms | 4.4 ms | 8.7 ms |
-| int64 dictionary, 10% null | 5.2 | 13.4 ms | 14.8 ms | 18.0 ms |
-| int64 delta | 3.6 | 5.7 ms | 4.5 ms | 7.7 ms |
-| double split | 32.0 | 6.2 ms | 4.2 ms | 11.3 ms |
-| strings dictionary | 5.1 | 4.4 ms | 37.4 ms | 8.5 ms |
-| strings plain | 46.3 | 6.8 ms | 34.2 ms | 18.2 ms |
-| lists of int32 | 5.5 | 7.2 ms | 11.4 ms | 16.3 ms |
-| mixed, snappy | 14.1 | 13.6 ms | 33.5 ms | 18.0 ms |
-| mixed, zstd | 8.2 | 24.5 ms | 29.9 ms | 24.6 ms |
-| mixed, gzip | 9.2 | 103.8 ms | 45.6 ms | 43.6 ms |
-| mixed, lz4 | 14.1 | 13.5 ms | 26.4 ms | 20.4 ms |
-
-It is faster than both with strings, lists, Snappy and LZ4, and slower with gzip, where it takes
-2.3 times as long, and than pyarrow with DELTA_BINARY_PACKED and BYTE_STREAM_SPLIT. The three do
-not do the same: pyarrow builds arrays of whole columns, zig_parquet gives batches that are gone
-with the next one, and DuckDB adds the values up. Writing and Arrow IPC were not measured.
+- [How it is tested, and against what](docs/TESTING.md)
+- [Speed](docs/SPEED.md)
+- [What the audit covered](AUDIT.md)
