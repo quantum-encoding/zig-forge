@@ -1,3 +1,0 @@
-Testing if cognitive state appears in THIS commit.
-
-Current state should be: Verifying git commits

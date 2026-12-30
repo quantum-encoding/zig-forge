@@ -1,3 +1,0 @@
-Testing the > marker extraction from cognitive states.
-
-The script should now find lines starting with > or * and extract them properly.
