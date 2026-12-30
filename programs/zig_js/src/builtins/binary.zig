@@ -53,8 +53,52 @@ pub fn bufferConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const shared = c.native().magic == 1;
     const nt = c.new_target orelse return rt.throwType("Constructor ArrayBuffer requires 'new'", .{});
     const n = try rt.toIndex(c.arg(0));
+    const max: ?u64 = blk: {
+        if (c.arg(1) != .object) break :blk null;
+        const x = try c.arg(1).object.get(rt, rt.key(.maxByteLength));
+        break :blk if (x == .undefined) null else try rt.toIndex(x);
+    };
+    if (max) |m| if (n > m) return rt.throwRange("Invalid array buffer max length", .{});
     const proto = try function.prototypeFor(rt, nt, if (shared) .shared_array_buffer_prototype else .array_buffer_prototype);
-    return .{ .object = try newBuffer(rt, proto, n, shared) };
+    return .{ .object = try newResizable(rt, proto, n, max, shared) };
+}
+
+/// `max` null: of a fixed length.
+fn newResizable(rt: *Runtime, proto: *Object, len: u64, max: ?u64, shared: bool) Error!*Object {
+    if (max) |m| if (len > m or m >= 0xffffffff) return rt.throwRange("Invalid array buffer max length", .{});
+    const o = try newBuffer(rt, proto, len, shared);
+    o.data.array_buffer.max_len = if (max) |m| @intCast(m) else null;
+    return o;
+}
+
+/// `resize`, and `grow` of a shared buffer, which never gets smaller.
+fn resize(rt: *Runtime, c: *const Call) Error!Value {
+    const shared = c.native().magic == 1;
+    const b = try thisBuffer(rt, c.this, shared);
+    const max = b.max_len orelse return rt.throwType("The buffer has a fixed length", .{});
+    const x = try rt.toIndex(c.arg(0));
+    if (b.detached) return detachedError(rt);
+    if (x > max or shared and x < b.len) return rt.throwRange("Invalid array buffer length", .{});
+    const n: usize = @intCast(x);
+    if (n == b.len) return .undefined;
+    try rt.tick(@min(n, b.len) / 64 + 1);
+    rt.heap.reserve(n -| b.len);
+    const bytes = rt.gpa.alignedAlloc(u8, .@"8", n) catch return rt.throwRange("Array buffer allocation failed", .{});
+    const kept = @min(n, b.len);
+    @memcpy(bytes[0..kept], b.bytes[0..kept]);
+    @memset(bytes[kept..], 0);
+    rt.gpa.free(b.bytes);
+    b.bytes = bytes;
+    b.len = n;
+    return .undefined;
+}
+
+/// Magic: 0 `maxByteLength`, 1 `resizable` or `growable`, 2 added for a shared buffer.
+fn resizeGetter(rt: *Runtime, c: *const Call) Error!Value {
+    const magic = c.native().magic;
+    const b = try thisBuffer(rt, c.this, magic & 2 != 0);
+    if (magic & 1 != 0) return .{ .bool = b.max_len != null };
+    return .num(if (b.detached) 0 else b.max_len orelse b.len);
 }
 
 fn isView(_: *Runtime, c: *const Call) Error!Value {
@@ -99,12 +143,12 @@ fn isDetached(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .bool = (try thisBuffer(rt, c.this, false)).detached };
 }
 
-/// `transfer`, and `transferToFixedLength`, which is the same as no buffer here can grow.
+/// Magic 1: `transferToFixedLength`.
 fn transfer(rt: *Runtime, c: *const Call) Error!Value {
     const b = try thisBuffer(rt, c.this, false);
     const n = if (c.arg(0) == .undefined) b.len else try rt.toIndex(c.arg(0));
     if (b.detached) return detachedError(rt);
-    const out = try newBuffer(rt, rt.realm.get(.array_buffer_prototype), n, false);
+    const out = try newResizable(rt, rt.realm.get(.array_buffer_prototype), n, if (c.native().magic == 1) null else b.max_len, false);
     const d = out.data.array_buffer;
     const count = @min(d.len, b.len);
     @memcpy(d.bytes[0..count], b.bytes[0..count]);
@@ -115,13 +159,16 @@ fn transfer(rt: *Runtime, c: *const Call) Error!Value {
 pub const transfer_methods = [_]Def{
     .{ .name = "detached", .f = isDetached, .kind = .getter },
     .{ .name = "transfer", .f = transfer },
-    .{ .name = "transferToFixedLength", .f = transfer },
+    .{ .name = "transferToFixedLength", .f = transfer, .magic = 1 },
 };
 
-pub fn bufferMethods(comptime shared: u32) [2]Def {
+pub fn bufferMethods(comptime shared: u32) [5]Def {
     return .{
         .{ .name = "byteLength", .f = byteLength, .kind = .getter, .magic = shared },
         .{ .name = "slice", .f = bufferSlice, .len = 2, .magic = shared },
+        .{ .name = "maxByteLength", .f = resizeGetter, .kind = .getter, .magic = shared << 1 },
+        .{ .name = if (shared == 1) "growable" else "resizable", .f = resizeGetter, .kind = .getter, .magic = shared << 1 | 1 },
+        .{ .name = if (shared == 1) "grow" else "resize", .f = resize, .len = 1, .magic = shared },
     };
 }
 
@@ -131,7 +178,7 @@ pub fn abstractConstructor(rt: *Runtime, _: *const Call) Error!Value {
     return rt.throwType("Abstract class TypedArray not directly constructable", .{});
 }
 
-fn makeView(rt: *Runtime, proto: *Object, buffer: *Object, offset: usize, len: usize, kind: Kind) Error!*Object {
+fn makeView(rt: *Runtime, proto: *Object, buffer: *Object, offset: usize, len: ?usize, kind: Kind) Error!*Object {
     const t = try rt.gpa.create(obj.Typed);
     errdefer rt.gpa.destroy(t);
     t.* = .{ .buffer = buffer, .offset = offset, .len = len, .kind = kind };
@@ -160,6 +207,10 @@ pub fn constructor(rt: *Runtime, c: *const Call) Error!Value {
             if (off % kind.size() != 0) return rt.throwRange("start offset of {s} should be a multiple of {d}", .{ kind.name(), kind.size() });
             const want: ?u64 = if (c.arg(2) == .undefined) null else try rt.toIndex(c.arg(2));
             if (b.detached) return detachedError(rt);
+            if (want == null and b.max_len != null) {
+                if (off > b.len) return rt.throwRange("Start offset {d} is outside the bounds of the buffer", .{off});
+                return .{ .object = try makeView(rt, proto, o, @intCast(off), null, kind) };
+            }
             const n = want orelse blk: {
                 if (b.len % kind.size() != 0) return rt.throwRange("byte length of {s} should be a multiple of {d}", .{ kind.name(), kind.size() });
                 if (off > b.len) return rt.throwRange("Start offset {d} is outside the bounds of the buffer", .{off});
@@ -557,6 +608,7 @@ fn slice(rt: *Runtime, c: *const Call) Error!Value {
     if (count == 0) return .{ .object = out };
     const now = typed.length(o.data.typed_array) orelse return detachedError(rt);
     count = @min(count, now -| @as(usize, @intCast(a)));
+    if (count == 0) return .{ .object = out };
     const d = out.data.typed_array;
     if (d.kind == o.data.typed_array.kind) {
         // Byte by byte in ascending order, which overlapping views can observe.
@@ -614,7 +666,10 @@ fn subarray(rt: *Runtime, c: *const Call) Error!Value {
     const n = lengthNow(o);
     const a = try relative(rt, c.arg(0), n, 0);
     const end = try relative(rt, c.arg(1), n, n);
-    return .{ .object = try speciesCreate(rt, o, &.{ .{ .object = t.buffer }, .num(t.offset + a * t.kind.size()), .num(end -| a) }, null) };
+    const args = [_]Value{ .{ .object = t.buffer }, .num(t.offset + a * t.kind.size()), .num(end -| a) };
+    // One that follows the length of its buffer has a part that does too.
+    const follows = t.len == null and c.arg(1) == .undefined;
+    return .{ .object = try speciesCreate(rt, o, args[0..if (follows) 2 else 3], null) };
 }
 
 fn toReversed(rt: *Runtime, c: *const Call) Error!Value {
@@ -696,13 +751,15 @@ pub fn viewConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const off = try rt.toIndex(c.arg(1));
     if (b.detached) return detachedError(rt);
     if (off > b.len) return rt.throwRange("Start offset {d} is outside the bounds of the buffer", .{off});
-    const n = if (c.arg(2) == .undefined) b.len - off else try rt.toIndex(c.arg(2));
-    if (off + n > b.len) return rt.throwRange("Invalid DataView length {d}", .{n});
+    const n: ?u64 = if (c.arg(2) != .undefined) try rt.toIndex(c.arg(2)) else if (b.max_len != null) null else b.len - off;
+    if (off + (n orelse 0) > b.len) return rt.throwRange("Invalid DataView length {d}", .{n orelse 0});
     const proto = try function.prototypeFor(rt, nt, .data_view_prototype);
     if (b.detached) return detachedError(rt);
+    // Looking up the prototype may have run a script that made the buffer smaller.
+    if (off + (n orelse 0) > b.len) return rt.throwRange("Invalid DataView length {d}", .{n orelse 0});
     const d = try rt.gpa.create(obj.DataView);
     errdefer rt.gpa.destroy(d);
-    d.* = .{ .buffer = c.arg(0).object, .offset = @intCast(off), .len = @intCast(n) };
+    d.* = .{ .buffer = c.arg(0).object, .offset = @intCast(off), .len = if (n) |x| @intCast(x) else null };
     return .{ .object = try Object.create(rt, proto, .{ .data_view = d }) };
 }
 
@@ -711,11 +768,15 @@ fn thisView(rt: *Runtime, c: *const Call) Error!*obj.DataView {
     return rt.throwType("Receiver is not a DataView", .{});
 }
 
+fn outside(rt: *Runtime) Error {
+    return rt.throwType("The DataView is outside of its buffer", .{});
+}
+
 fn viewGetter(rt: *Runtime, c: *const Call) Error!Value {
     const d = try thisView(rt, c);
     if (c.native().magic == 0) return .{ .object = d.buffer };
-    if (d.buffer.data.array_buffer.detached) return .zero;
-    return .num(if (c.native().magic == 1) d.len.? else d.offset);
+    const n = typed.viewLength(d) orelse return outside(rt);
+    return .num(if (c.native().magic == 1) n else d.offset);
 }
 
 /// Magic: kind << 1 | is_set.
@@ -727,8 +788,7 @@ fn viewAccess(rt: *Runtime, c: *const Call) Error!Value {
     const raw = if (is_set) try typed.toRaw(rt, kind, c.arg(1)) else 0;
     const endian: std.builtin.Endian = if (rt.toBoolean(c.arg(if (is_set) 2 else 1))) .little else .big;
     const b = d.buffer.data.array_buffer;
-    if (b.detached) return detachedError(rt);
-    if (i + kind.size() > d.len.?) return rt.throwRange("Offset is outside the bounds of the DataView", .{});
+    if (i + kind.size() > typed.viewLength(d) orelse return outside(rt)) return rt.throwRange("Offset is outside the bounds of the DataView", .{});
     const bytes = b.slice()[d.offset + @as(usize, @intCast(i)) ..];
     if (!is_set) return typed.load(rt, kind, bytes, endian);
     typed.store(kind, bytes, raw, endian);

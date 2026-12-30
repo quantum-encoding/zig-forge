@@ -27,6 +27,7 @@ pub const promise = @import("builtins/promise.zig");
 pub const array = @import("builtins/array.zig");
 pub const setup = @import("builtins/setup.zig");
 pub const binary = @import("builtins/binary.zig");
+pub const typed_array = @import("builtins/typed_array.zig");
 pub const compiler = @import("compiler.zig");
 pub const vm = @import("vm.zig");
 /// For test programs: an allocator that makes a use after free trap.

@@ -27,18 +27,15 @@ pub fn bytesOf(v: Value) ?[]u8 {
     if (v != .object) return null;
     return switch (v.object.data) {
         .array_buffer => |b| if (b.detached) &.{} else b.slice(),
-        .typed_array => |t| part(t.buffer, t.offset, if (t.len) |n| n * t.kind.size() else null),
-        .data_view => |t| part(t.buffer, t.offset, t.len),
+        .typed_array => |t| part(t.buffer, t.offset, (js.typed_array.length(t) orelse 0) * t.kind.size()),
+        .data_view => |t| part(t.buffer, t.offset, js.typed_array.viewLength(t) orelse 0),
         else => null,
     };
 }
 
-fn part(buffer: *js.Object, offset: usize, len: ?usize) []u8 {
+fn part(buffer: *js.Object, offset: usize, n: usize) []u8 {
     const b = buffer.data.array_buffer;
-    if (b.detached or offset > b.len) return &.{};
-    const room = b.len - offset;
-    const n = len orelse room;
-    return if (n > room) &.{} else b.slice()[offset..][0..n];
+    return if (n == 0) &.{} else b.slice()[offset..][0..n];
 }
 
 /// A new `ArrayBuffer` with a copy of `bytes`. Rooted.

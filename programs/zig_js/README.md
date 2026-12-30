@@ -78,7 +78,7 @@ gives `en-US`, never an error. See [its limits](docs/INTL.md).
 ## Not supported
 
 - Proper tail calls.
-- Of what came after ES2023: `v`-flag and modifier regular expressions, resizable buffers,
+- Of what came after ES2023: `v`-flag and modifier regular expressions,
   `Array.fromAsync`, `Uint8Array.fromBase64`, `Float16Array`, `using`, Temporal. There are
   `Iterator` and its helpers, the Set methods, `groupBy`, `Promise.withResolvers` and
   `Promise.try`, `getOrInsert`, `ArrayBuffer.prototype.transfer`, `RegExp.escape` and

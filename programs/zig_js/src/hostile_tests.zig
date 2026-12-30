@@ -336,6 +336,46 @@ const Extra = struct {
     }
 };
 
+test "a buffer that shrinks or grows while an operand is converted" {
+    try Extra.run(.{ .instruction_limit = 10_000_000 },
+        \\var b = new ArrayBuffer(64, { maxByteLength: 128 }), a = new Int32Array(b), f = new Int32Array(b, 0, 16), d = new DataView(b, 16);
+        \\var to = (n, r = 1) => ({ valueOf() { b.resize(n); return r } }), x = to(8);
+        \\function kind(n) { return { constructor: { [Symbol.species]: function (l) { b.resize(n); return new Int32Array(l) } } } }
+        \\function shrinking(C, n) { return new Proxy(C, { get(q, k) { b.resize(n); return q[k] } }) }
+    , &.{
+        .{ "a.fill(7, x).join()", "0,7" },
+        .{ "f.fill(7, x)", "TypeError" },
+        .{ "a.copyWithin(x, 2).length", "2" },
+        .{ "a.copyWithin(0, x).length", "2" },
+        .{ "Object.assign(a, kind(8)).slice(4).length", "12" },
+        .{ "Object.assign(a, kind(128)).slice(4).length", "12" },
+        .{ "Object.assign(f, kind(8)).slice(4)", "TypeError" },
+        .{ "a.subarray(x).length", "1" },
+        .{ "a.subarray(to(0, 4))", "RangeError" },
+        .{ "a.sort((p, q) => (b.resize(8), 1)).length", "2" },
+        .{ "a.sort((p, q) => (b.resize(128), 1)).length", "32" },
+        .{ "a.map(v => (b.resize(8), 1)).length", "16" },
+        .{ "a.map(v => (b.resize(128), 1)).length", "16" },
+        .{ "a.includes(undefined, x)", "true" },
+        .{ "a.indexOf(0, to(8, 5))", "-1" },
+        .{ "a.lastIndexOf(0, to(8, 5))", "1" },
+        .{ "a.set([x, 1]), a.join()", "1,1" },
+        .{ "a.with(5, x)", "RangeError" },
+        .{ "a[5] = x, a.length", "2" },
+        .{ "let n = 0; for (const q of a) { b.resize(4); n++ } n", "1" },
+        .{ "Atomics.add(a, 5, x)", "RangeError" },
+        .{ "Atomics.add(f, 0, x)", "TypeError" },
+        .{ "d.getInt8(x)", "TypeError" },
+        .{ "d.setInt32(0, to(18))", "RangeError" },
+        .{ "Reflect.construct(DataView, [b, 16], shrinking(DataView, 8))", "RangeError" },
+        .{ "Reflect.construct(DataView, [b, 0, 16], shrinking(DataView, 8))", "RangeError" },
+        .{ "Reflect.construct(Int32Array, [b, 16], shrinking(Int32Array, 8))", "RangeError" },
+        .{ "b.slice(to(8, 0)).byteLength", "64" },
+        .{ "b.resize({ valueOf() { b.transfer(); return 1 } })", "TypeError" },
+        .{ "b.transfer({ valueOf() { b.resize(4); return 8 } }).byteLength", "8" },
+    });
+}
+
 test "a buffer detached while an operand is converted" {
     // ECMA-262 23.2.3 (TypedArray methods), 25.3.1 (DataView), 25.4.3 (Atomics), 25.1.5.3 (slice).
     try Extra.run(.{ .instruction_limit = 10_000_000 },

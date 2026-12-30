@@ -31,7 +31,6 @@ Math.sumPrecise ES2026
 regexp-duplicate-named-groups ES2025
 regexp-modifiers ES2025
 regexp-v-flag ES2024
-resizable-arraybuffer ES2024
 Temporal ES2026
 uint8array-base64 ES2026
 # In ES2023, not implemented:

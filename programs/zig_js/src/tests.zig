@@ -271,6 +271,21 @@ test "library functions of ES2024 and later" {
     , ",odd,even,1,3|2|1,2,3,4,3,1,2,1,2,4|true,false,true|1,1,b1|\\x61\\.b\\x2dc,true,true,false|0,2,true|30,50,1|0,0,1,true,7,4|6,0|RangeError,5,true|TypeError");
 }
 
+test "buffers that change their size, and the views that follow" {
+    try expect(
+        \\const out = [], log = (...x) => out.push(x.join()), b = new ArrayBuffer(4, { maxByteLength: 16 });
+        \\const whole = new Uint8Array(b), part = new Uint16Array(b, 2, 1), rest = new Uint32Array(b, 4), v = new DataView(b, 1), w = new DataView(b, 0, 4);
+        \\const see = () => log(b.byteLength, whole.length, part.length, part.byteOffset, rest.length, (() => { try { return v.byteLength } catch (e) { return e.name } })(), (() => { try { return w.getUint8(3) } catch (e) { return e.name } })());
+        \\whole.set([1, 2, 3, 4]); see(); b.resize(11); see(); b.resize(3); see(); b.resize(16); see(); log(whole.join(''));
+        \\log(whole.subarray(2).length, whole.subarray(2, 5).length); const tail = whole.subarray(2); b.resize(8); log(tail.length);
+        \\log(b.resizable, b.maxByteLength, new ArrayBuffer(3).resizable, new ArrayBuffer(3).maxByteLength);
+        \\for (const f of [() => b.resize(17), () => new ArrayBuffer(1).resize(1), () => new ArrayBuffer(2, { maxByteLength: 1 })]) try { f() } catch (e) { log(e.name) }
+        \\const m = b.transfer(), x = m.transferToFixedLength(); log(b.byteLength, b.maxByteLength, m.detached, x.resizable, x.byteLength);
+        \\const s = new SharedArrayBuffer(2, { maxByteLength: 4 }); s.grow(4); try { s.grow(3) } catch (e) { log(e.name, s.growable, s.byteLength) }
+        \\out.join('|')
+    , "4,4,1,2,0,3,4|11,11,1,2,1,10,4|3,3,0,0,0,2,TypeError|16,16,1,2,3,15,0|1230000000000000|14,3|6|true,16,false,3|RangeError|TypeError|RangeError|0,0,true,false,8|RangeError,true,4");
+}
+
 test "promises that are settled from outside" {
     const rt = try js.Runtime.create(t.allocator, .{});
     defer rt.destroy();

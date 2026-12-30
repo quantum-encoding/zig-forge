@@ -63,7 +63,17 @@ pub fn length(t: *const obj.Typed) ?usize {
 }
 
 pub fn isFixedLength(t: *const obj.Typed) bool {
-    return t.len != null and t.buffer.data.array_buffer.max_len == null;
+    const b = t.buffer.data.array_buffer;
+    return t.len != null and (b.max_len == null or b.shared);
+}
+
+/// Bytes in range of a DataView, or null as for `length`.
+pub fn viewLength(d: *const obj.DataView) ?usize {
+    const b = d.buffer.data.array_buffer;
+    if (b.detached or d.offset > b.len) return null;
+    const room = b.len - d.offset;
+    const n = d.len orelse return room;
+    return if (n <= room) n else null;
 }
 
 /// The index a canonical numeric key names: any number spelled canonically counts, so "-0"
