@@ -8,6 +8,7 @@
         "build.zig.zon",
         "src",
         "README.md",
+        "docs",
     },
     .dependencies = .{},
 }
