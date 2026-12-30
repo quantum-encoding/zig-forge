@@ -90,6 +90,9 @@ Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 | `tools/differential.py JUDGE SECONDS` | Nothing taken that the other refuses; numbers in AUDIT.md | python-tuf, securesystemslib, CPython's tarfile, e2fsprogs |
 | `tools/slow-server.py ZPKG WORKDIR` | Three requests, each over after 59 s | The single-threaded build for Zigix |
 
+On 30 Dec 2026, on macOS, after the signer's own machine and the drafted root: `zig build test` 190 of 198, the 8 for Linux
+skipped; conformance 119 of 119; `end-to-end.py` 139 of 139, without GNU tar and the full disk. Not yet on Linux.
+
 The power-cut tests in `zig build test` cut a simulated disk.
 
 ### Inside Zigix

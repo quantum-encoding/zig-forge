@@ -284,7 +284,7 @@ def apart():
     check("every package of it is shown again", all(w in out for w in ("3 new", "libgreet 1.0.0", "hello 1.0.0", "hello 2.0.0")), out)
     repo_tool("sign", f"{here}/p3", f"{here}/s3", *later, *yes)
     repo_tool("publish", repo, *online, "--targets", f"{here}/s3")
-    machine("a machine takes the next list, by the new key", "2 packages verified", "update")
+    machine("a machine takes the next list, by the new key", "3 packages, targets version 3", "update")
     keys = {**keys, **load(at)["signed"]["keys"]}
 
     # New online keys, and nothing new to publish: the weekly timestamp has to make it whole.
@@ -304,7 +304,7 @@ def apart():
     repo_tool("timestamp", repo, *online)
     code, out = run(f"{BIN}/zpkg-repo", "status", repo)
     check("and is content after the timestamp", code == 0 and "RENEW" not in out, out)
-    machine("a machine follows to the new online keys", "2 packages verified", "update")
+    machine("a machine follows to the new online keys", "3 packages, targets version 3", "update")
     keys = {**keys, **load(at)["signed"]["keys"]}
 
     # The snapshot ends after 30 days and the list after 90: the weekly timestamp has to carry on between.

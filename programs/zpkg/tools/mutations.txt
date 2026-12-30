@@ -1489,8 +1489,7 @@ if (running) |r| !c.sameSystem(r, new) else false;
         const itself = k.identity(a) orelse continue;
         for (y.keys.values()) |other| if (std.mem.eql(u8, itself, other.identity(a) orelse continue)) return id;
 --->
-        _ = k;
-        if (y.keys.contains(id)) return id;
+        if (k.identity(a) != null and y.keys.contains(id)) return id;
 === cosign-twice repo.zig a key that signs again has two signatures
         if (!std.mem.eql(u8, try json.getString(try json.object(s), "keyid"), by.id)) try sigs.array.append(s);
 --->
