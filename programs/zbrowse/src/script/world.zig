@@ -120,6 +120,7 @@ pub const World = struct {
     longest: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     owner: ?*anyopaque = null,
     loop: Loop = .{},
+    motion: @import("motion.zig").Motion = .{},
     net: request.Net = .{},
     loader: loader.Loader = .{},
     watch: observer.Watch = .{},
@@ -275,6 +276,8 @@ pub const World = struct {
         w.ranges = .empty;
         var k = ranges;
         k.deinit(w.a);
+        w.motion.deinit(w);
+        w.motion = .{};
         const playing = w.animations;
         w.animations = .empty;
         var l = playing;

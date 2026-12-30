@@ -1084,6 +1084,46 @@ test "animations take their time and tell of their end" {
     try l.expect("60|finished true|finish 120 finished 1|");
 }
 
+const motion_page = "<!doctype html><style>#a{opacity:0;width:auto;transition:opacity 100ms,width 1s}#a.on{opacity:1;width:9px}#b{color:#000}#b.on{color:#fff;margin:1px;transition:color .05s 20ms,margin-top 80ms}" ++
+    "@keyframes k{to{left:0}}#c.on{animation:k 40ms 2 10ms,none-such 9ms}</style><p id=a>a</p><p id=b>b</p><p id=c>c</p>" ++ to_console ++
+    \\<script>for (const k of ['run', 'start', 'end', 'cancel']) document.addEventListener('transition' + k, e => log(k, e.target.id, e.propertyName, e.elapsedTime));
+    \\for (const k of ['start', 'iteration', 'end', 'cancel']) document.addEventListener('animation' + k, e => log(k, e.target.id, e.animationName, e.elapsedTime));
+    \\const see = () => document.body.offsetWidth;</script>
+;
+
+test "transitions and animations tell of their start and their end, though nothing moves on the way" {
+    const l = try Live.serve(motion_page ++
+        \\<script>const s = id => getComputedStyle($(id)); log(s('a').transitionDuration, s('a').transitionProperty, s('b').transitionDuration);
+        \\setTimeout(() => { for (const x of ['a', 'b', 'c']) $(x).className = 'on'; log(s('a').opacity, s('c').animationName, s('c').animationDuration) }, 10)</script>
+    , &.{});
+    defer l.close();
+    try l.expect("0.1s, 1s opacity, width 0s|");
+    // From `auto` nothing moves.
+    l.clock = 10;
+    l.run();
+    try l.expect("1 k, none-such 0.04s, 0.009s|run a opacity 0|start a opacity 0|run b color 0|run b margin-top 0|start b margin-top 0|");
+    l.clock = 20;
+    l.run();
+    try l.expect("start c k 0|");
+    for ([_]f64{ 30, 60, 79, 90, 100, 110 }) |t| {
+        l.clock = t;
+        l.run();
+    }
+    try l.expect("start b color 0|iteration c k 0.04|end b color 0.05|end b margin-top 0.08|end c k 0.08|end a opacity 0.1|");
+}
+
+test "a transition ends early when its element goes, hides, or changes once more" {
+    const l = try Live.serve(motion_page ++
+        \\<script>const a = $('a'), c = $('c'); a.className = 'on'; see(); a.style.opacity = .5; see(); a.style.display = 'none'; see(); a.className = ''; a.style.display = ''; see();
+        \\c.className = 'on'; see(); c.className = ''; see(); c.className = 'on'; see(); c.remove(); see(); log('.')</script>
+    , &.{});
+    defer l.close();
+    l.clock = 5000;
+    l.run();
+    // An element that was not shown does not move, and one that has left is told nothing.
+    try l.expect(".|run a opacity 0|cancel a opacity 0|run a opacity 0|cancel a opacity 0|cancel c k 0|");
+}
+
 test "observers end with what they look at, and a page of them cannot crash" {
     const p = try Page.open("<!doctype html><div id=a></div>", false);
     defer p.close();

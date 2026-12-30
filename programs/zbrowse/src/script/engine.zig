@@ -373,6 +373,10 @@ pub const Engine = struct {
         };
         try w.loop.frame(w);
         try observer.update(w);
+        // What the callbacks changed may set something moving.
+        if (w.motion.some) if (w.view) |v| {
+            _ = try v.fresh();
+        };
     }
 
     /// Scroll so that an element can be seen.
@@ -385,13 +389,13 @@ pub const Engine = struct {
     }
 
     pub fn wantsFrame(e: *const Engine) bool {
-        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or input.wantsFrame(&e.world) or e.view.untold.items.len > 0 or e.world.watch.wants(&e.world));
+        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or input.wantsFrame(&e.world) or e.view.untold.items.len > 0 or e.world.watch.wants(&e.world) or e.world.motion.some and !e.view.isFresh());
     }
 
     /// Milliseconds until `turn` has something to do; null when nothing is waiting.
     pub fn wait(e: *const Engine) ?f64 {
         if (e.ended != null) return null;
-        return e.world.loop.wait(e.host.now(e.host.ctx));
+        return e.world.loop.wait(&e.world, e.host.now(e.host.ctx));
     }
 
     pub fn deinit(e: *Engine) void {

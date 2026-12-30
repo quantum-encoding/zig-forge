@@ -372,8 +372,7 @@ const Out = struct {
     }
 };
 
-/// What is animated here is nothing, so a script that waits for a transition is told it takes no
-/// time.
+/// What these are where nothing else is worked out.
 const fixed = std.StaticStringMap([]const u8).initComptime(.{
     .{ "transition-duration", "0s" },   .{ "transition-delay", "0s" }, .{ "transition-property", "all" }, .{ "transition-timing-function", "ease" },
     .{ "transition", "all" },           .{ "animation-name", "none" }, .{ "animation-duration", "0s" },   .{ "animation-delay", "0s" },
@@ -438,8 +437,42 @@ fn content(o: *Out, s: *const style.Style) Error!void {
 
 const side_names = [_][]const u8{ "top", "right", "bottom", "left" };
 
+/// The lists of a transition or an animation. False for what is not worked out.
+fn moving(o: *Out, m: *const style.Moves, name: []const u8) Error!bool {
+    const P = enum { @"transition-property", @"transition-duration", @"transition-delay", @"animation-name", @"animation-duration", @"animation-delay", @"animation-iteration-count", @"animation-play-state" };
+    const p = std.meta.stringToEnum(P, name) orelse return false;
+    var it = switch (p) {
+        .@"transition-property", .@"transition-duration", .@"transition-delay" => m.transitions(),
+        else => if (m.animates()) m.animations() else return false,
+    };
+    // A longhand has as many values as were given for it.
+    const n = switch (p) {
+        .@"transition-duration" => it.count("duration"),
+        .@"transition-delay", .@"animation-delay" => it.count("delay"),
+        .@"animation-duration" => it.count("duration"),
+        .@"animation-iteration-count" => it.count("count"),
+        .@"animation-play-state" => it.count("state"),
+        else => std.math.maxInt(usize),
+    };
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const x = it.next() orelse break;
+        if (i > 0) try o.put(", ");
+        switch (p) {
+            .@"transition-property" => try o.put(if (x.name.len > 0) x.name else "all"),
+            .@"animation-name" => try o.put(if (x.name.len > 0) x.name else "none"),
+            .@"transition-duration", .@"animation-duration" => try o.print("{d}s", .{x.length / 1000}),
+            .@"transition-delay", .@"animation-delay" => try o.print("{d}s", .{x.delay / 1000}),
+            .@"animation-iteration-count" => if (std.math.isInf(x.rounds)) try o.put("infinite") else try o.print("{d}", .{x.rounds}),
+            .@"animation-play-state" => try o.put(if (x.paused) "paused" else "running"),
+        }
+    }
+    return true;
+}
+
 fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8) Error!void {
     if (std.mem.startsWith(u8, name, "--")) return o.put(std.mem.trim(u8, style.Vars.get(s.vars, name) orelse "", " \t\n\r"));
+    if (s.moves) |m| if (try moving(o, m, name)) return;
     if (fixed.get(name)) |x| return o.put(x);
     inline for (.{ "margin", "padding", "border", "" }) |group| for (side_names, 0..) |side, i| {
         const start = if (group.len == 0) 0 else group.len + 1;

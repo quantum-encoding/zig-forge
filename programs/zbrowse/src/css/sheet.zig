@@ -81,6 +81,8 @@ pub const Rules = struct {
     font_faces: std.ArrayList(FontFace) = .empty,
     /// `@property` registrations by name.
     registered: std.StringHashMapUnmanaged(Registered) = .empty,
+    /// Names of `@keyframes`.
+    keyframes: std.StringHashMapUnmanaged(void) = .empty,
     /// Some rule waits for a container's size.
     uses_container: bool = false,
     /// Some rule asks a container for something other than its size.
@@ -378,6 +380,9 @@ const Parser = struct {
             if (!has_block or !try p.supports(prelude, 0)) return next;
         } else if (eq(name, "font-face")) {
             if (has_block) try p.fontFace(body);
+            return next;
+        } else if (eq(name, "keyframes") or eq(name, "-webkit-keyframes")) {
+            for (prelude) |t| if (t.kind == .ident or t.kind == .string) try p.rules.keyframes.put(p.rules.arena, try p.rules.arena.dupe(u8, t.text), {});
             return next;
         } else if (eq(name, "property")) {
             if (has_block) try p.property(prelude, body);

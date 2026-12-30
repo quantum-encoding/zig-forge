@@ -162,8 +162,9 @@ EventSource; canvas, audio and video;
 customized built-in elements and registries of their own for shadow trees; `document.fonts`, `document.all`,
 `:dir()` and `CSSStyleRule.style`; XML documents; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
 POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
-scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
-the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
+scroll from scripts, at once and without a smooth way there. `Element.animate`, CSS transitions
+and CSS animations keep time and send their events, but the steps in between are not drawn: what
+changes shows its end at once. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
 `action` is `form.elements.action`. Files get into a file field only from
