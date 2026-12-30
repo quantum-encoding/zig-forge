@@ -15,7 +15,7 @@ The DAG Retry System implements autonomous failure recovery for AI_CONDUCTOR bat
 
 ### 1. Anti-Brittle Retry Logic (Weapon Layer)
 
-**Location:** `/home/founder/work/rust_programs/agent-summon/src/retry.rs`
+**Location:** `src/retry.rs`
 
 ```rust
 pub struct RetryConfig {
@@ -40,7 +40,7 @@ pub struct RetryConfig {
 
 ### 2. DAG Retry Orchestrator (Conductor Layer)
 
-**Location:** `/home/founder/.local/bin/agent-batch-retry`
+**Location:** `~/.local/bin/agent-batch-retry`
 
 The orchestrator performs DAG-aware failure recovery:
 
@@ -77,14 +77,14 @@ Original Batch: batch-20251024-123819
 ✓ Extracted 5 task definitions
 
 📝 Generating retry CSV...
-✓ Created: /home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv
+✓ Created: /home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv
 ```
 
 ### Step 2: Launch Retry Batch
 
 **Manual Launch:**
 ```bash
-agent-batch-launch-v2 /home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --monitor
+agent-batch-launch-v2 /home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --monitor
 ```
 
 **Auto Launch:**
@@ -140,11 +140,11 @@ The DAG Retry System provides multiple layers of resilience:
 - Agent #11: Documentation
 
 **Retry CSV Generated:**
-`/home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv`
+`/home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv`
 
 **Ready for Re-Instantiation:**
 ```bash
-agent-batch-launch-v2 /home/founder/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --monitor
+agent-batch-launch-v2 /home/user/agent-batches/retry-batch-20251024-123819-20251024-130933.csv --monitor
 ```
 
 The upgraded summon_agent will now automatically retry on 429 rate limits, with exponential backoff reaching up to 5 minutes between attempts.
@@ -168,8 +168,8 @@ The upgraded summon_agent will now automatically retry on 429 rate limits, with 
 The system consists of:
 
 1. **agent-batch-retry** → `~/.local/bin/agent-batch-retry` (executable)
-2. **retry.rs** → `/home/founder/work/rust_programs/agent-summon/src/retry.rs`
-3. **grok.rs (modified)** → `/home/founder/work/rust_programs/agent-summon/src/api/grok.rs`
+2. **retry.rs** → `src/retry.rs`
+3. **grok.rs (modified)** → `src/api/grok.rs`
 
 **Status:** ✅ Installed and operational
 
