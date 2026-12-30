@@ -2293,19 +2293,21 @@ test "all elements at a place, and forms and selects one by one" {
 test "CSS modules: one sheet for each file, with the addresses of its own place" {
     const l = try Live.serve("<!doctype html><p id=p>x</p>" ++ to_console ++
         \\<script type=module>import s from './css/a.css' with { type: 'css' }; import again from './css/a.css' with { type: 'css' }; log(s instanceof CSSStyleSheet, s === again, s.cssRules.length);
-        \\document.adoptedStyleSheets = [s]; const c = getComputedStyle(p); log(c.color, c.backgroundImage); s.replaceSync('p { color: blue }'); log(c.color);
+        \\import t from './css/t.css' with { type: 'css' }; document.adoptedStyleSheets = [s, t]; const c = getComputedStyle(p); log(c.color); t.replaceSync('p { color: blue }'); log(c.color);
         \\for (const x of ['./b.txt', './none.css']) await import(x, { with: { type: 'css' } }).then(() => log('came'), (e) => log(e.name)); log('end')</script>
     , &.{
         .{ "/css/a.css", "@import 'x.css'; p { color: red; background-image: url(i.png) } } b { top: 1px }", "text/css" },
+        .{ "/css/t.css", "p { width: 9px }", "text/css" },
         .{ "/b.txt", "p { color: red }", "text/plain" },
     });
     defer l.close();
     const s = try l.plain();
-    for ([_][]const u8{ "true true ", "rgb(255, 0, 0) url(\"http://localhost:3000/css/i.png\")|", "rgb(0, 0, 255)|", "TypeError|", "end|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
+    for ([_][]const u8{ "true true ", "rgb(255, 0, 0)|", "rgb(0, 0, 255)|", "TypeError|", "end|" }) |x| if (std.mem.indexOf(u8, s, x) == null) {
         std.debug.print("'{s}' is not in {s}\n", .{ x, s });
         return error.TestUnexpectedResult;
     };
     try testing.expect(std.mem.indexOf(u8, s, "came") == null);
+    try testing.expect(l.engine.page.images.contains("http://localhost:3000/css/i.png"));
 }
 
 test "what follows # in the page's address says nothing about its modules" {
