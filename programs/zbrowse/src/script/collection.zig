@@ -30,6 +30,8 @@ pub const What = union(enum) {
     controls,
     /// Elements of the page that `window[name]` finds. Owned.
     window_named: []const u8,
+    /// The controls of a form with one name or `id`. Owned.
+    form_named: []const u8,
     /// The labels of a control.
     label_of: NodeId,
 };
@@ -55,7 +57,7 @@ pub const List = struct {
     pub fn deinit(l: *List) void {
         l.items.deinit(l.world.a);
         switch (l.what) {
-            .tag, .tag_ns, .class, .window_named => |s| l.world.a.free(s),
+            .tag, .tag_ns, .class, .window_named, .form_named => |s| l.world.a.free(s),
             else => {},
         }
     }
@@ -119,13 +121,13 @@ pub const List = struct {
                     if (l.what == .child_nodes or d.get(c).kind == .element) try l.items.append(w.a, c);
                 }
             },
-            .controls => {
+            .controls, .form_named => {
                 var top = l.top;
                 while (d.get(top).parent != dom.none) top = d.get(top).parent;
                 var c = d.nextInTree(top, top);
                 while (c != dom.none) : (c = d.nextInTree(c, top)) {
                     try w.rt.tick(2);
-                    if (forms.isListed(d, c) and forms.formOf(d, c) == l.top) try l.items.append(w.a, c);
+                    if (forms.isListed(d, c) and forms.formOf(d, c) == l.top and (l.what == .controls or isNamed(d, c, l.what.form_named))) try l.items.append(w.a, c);
                 }
             },
             .tag, .tag_ns, .class, .where, .label_of, .window_named => {
@@ -146,10 +148,15 @@ pub const List = struct {
 
     /// Elements of a collection answer to their `id`, and HTML ones to their `name`.
     fn named(l: *List, rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?NodeId {
-        if (k != .string or l.what == .fixed or l.what == .child_nodes or l.what == .label_of or try bind.isHidden(rt, o, k)) return null;
+        if (k != .string or l.what == .fixed or l.what == .child_nodes or l.what == .label_of or l.what == .form_named or try bind.isHidden(rt, o, k)) return null;
         const t = try bind.text(rt, .{ .string = k.string });
         defer t.deinit();
         return l.byName(t.s);
+    }
+
+    /// A form's controls of one name are a list when there are several.
+    fn answer(l: *List, id: NodeId, name: []const u8) Error!Value {
+        return if (l.what == .controls) controlsNamed(l.world, l.top, name) else l.world.value(id);
     }
 
     fn byName(l: *List, name: []const u8) Error!?NodeId {
@@ -171,7 +178,10 @@ pub const List = struct {
             if (k.index >= items.len) return null;
             return .{ .value = try l.world.value(items[k.index]), .attr = .{ .enumerable = true, .configurable = true } };
         }
-        return .{ .value = try l.world.value(try l.named(rt, o, k) orelse return null), .attr = .{ .configurable = true } };
+        const id = try l.named(rt, o, k) orelse return null;
+        const t = try bind.text(rt, .{ .string = k.string });
+        defer t.deinit();
+        return .{ .value = try l.answer(id, t.s), .attr = .{ .configurable = true } };
     }
 
     fn set(rt: *js.Runtime, o: *js.Object, k: js.Key, _: Value) Error!?bool {
@@ -189,7 +199,7 @@ pub const List = struct {
         const n = (try l.update()).len;
         try rt.tick(n);
         for (0..n) |i| try out.append(rt.gpa, .{ .index = @intCast(i) });
-        if (l.what == .fixed or l.what == .child_nodes or l.what == .label_of) return;
+        if (l.what == .fixed or l.what == .child_nodes or l.what == .label_of or l.what == .form_named) return;
         var seen: std.StringHashMapUnmanaged(void) = .empty;
         defer seen.deinit(rt.gpa);
         for (l.items.items) |id| for ([_][]const u8{ "id", "name" }) |a| {
@@ -200,6 +210,67 @@ pub const List = struct {
         };
     }
 };
+
+fn isNamed(d: *const dom.Document, id: NodeId, name: []const u8) bool {
+    for ([_][]const u8{ "id", "name" }) |a| if (std.mem.eql(u8, d.attr(id, a) orelse continue, name)) return true;
+    return false;
+}
+
+/// The control of a form with that name, a list of them when there are several, or null.
+fn controlsNamed(w: *World, form: NodeId, name: []const u8) Error!Value {
+    const o = try live(w, form, .{ .form_named = try w.a.dupe(u8, name) });
+    const l = List.of(o);
+    const items = try l.update();
+    return switch (items.len) {
+        0 => .null,
+        1 => w.value(items[0]),
+        else => .{ .object = o },
+    };
+}
+
+/// A form knows its controls by name: `form.email`. The standard puts them before the form's own
+/// properties; here they come after, so that every use of a form does not search it.
+pub const form_names: js.Exotic = .{ .get_own = formNamed, .set = notNamed, .delete = undeletable, .keys = noKeys };
+
+fn formNamed(rt: *js.Runtime, o: *js.Object, k: js.Key) Error!?js.Prop {
+    if (k != .string or try bind.isHidden(rt, o, k)) return null;
+    const x: *world.Wrap = @ptrCast(@alignCast(o.data.host.ptr.?));
+    const t = try bind.text(rt, .{ .string = k.string });
+    defer t.deinit();
+    if (t.s.len == 0) return null;
+    const v = try controlsNamed(x.world, x.id, t.s);
+    return if (v == .null) null else .{ .value = v, .attr = .{ .configurable = true } };
+}
+
+/// What a script puts on a form is an ordinary property and hides the control.
+fn notNamed(_: *js.Runtime, _: *js.Object, _: js.Key, _: Value) Error!?bool {
+    return null;
+}
+fn undeletable(_: *js.Runtime, _: *js.Object, _: js.Key) Error!?bool {
+    return null;
+}
+fn noKeys(_: *js.Runtime, _: *js.Object, _: *std.ArrayList(js.Key)) Error!void {}
+
+/// `RadioNodeList.value`.
+fn radioValue(rt: *js.Runtime, c: *const js.Call) Error!Value {
+    const l = try bind.self(List, rt, c);
+    const w = l.world;
+    const put = c.native().magic == 1;
+    const want = if (put) try bind.text(rt, c.arg(0)) else null;
+    defer if (want) |t| t.deinit();
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    for (try l.update()) |id| {
+        if (!forms.isInput(w.doc, id, .radio) or !put and !w.doc.isChecked(id)) continue;
+        const v = try forms.valueOf(w, id);
+        defer w.a.free(v);
+        if (!put) return bind.string(rt, v);
+        if (!std.mem.eql(u8, v, want.?.s)) continue;
+        try forms.setChecked(w, id, true);
+        break;
+    }
+    return if (put) .undefined else bind.string(rt, "");
+}
 
 /// HTML §7.2.2.3, "named access on the Window object".
 fn isWindowNamed(d: *const dom.Document, id: NodeId, name: []const u8) bool {
@@ -273,6 +344,7 @@ pub fn live(w: *World, top: NodeId, what: What) Error!*js.Object {
     const id: bind.Id = switch (what) {
         .child_nodes => .NodeList,
         .label_of => .NodeList,
+        .form_named => .RadioNodeList,
         .controls => .HTMLFormControlsCollection,
         else => .HTMLCollection,
     };
@@ -305,7 +377,7 @@ fn namedItem(rt: *js.Runtime, c: *const js.Call) Error!Value {
     try bind.need(rt, c, 1);
     const t = try bind.text(rt, c.args[0]);
     defer t.deinit();
-    return l.world.value(try l.byName(t.s) orelse return .null);
+    return l.answer(try l.byName(t.s) orelse return .null, t.s);
 }
 
 /// `getElementsByTagName` and `getElementsByClassName`.
@@ -378,5 +450,6 @@ pub const interfaces = [_]bind.Interface{
         .methods = &.{ .{ .name = "item", .f = item, .len = 1 }, .{ .name = "namedItem", .f = namedItem, .len = 1 } },
         .list = .iterable,
     },
+    .{ .id = .RadioNodeList, .parent = .NodeList, .attributes = &.{.{ .name = "value", .get = radioValue, .set = radioValue, .set_magic = 1 }} },
     .{ .id = .HTMLFormControlsCollection, .parent = .HTMLCollection },
 };

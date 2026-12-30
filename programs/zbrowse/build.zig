@@ -37,23 +37,26 @@ pub fn build(b: *std.Build) void {
 
     const filter = b.option([]const u8, "filter", "Run only the tests whose name contains this");
     const test_step = b.step("test", "Conformance, unit, hostile-input and golden tests");
+    const opts = b.addOptions();
+    opts.addOption(usize, "rounds", b.option(usize, "rounds", "Damaged pages to try (default 300)") orelse 300);
+    opts.addOption(u64, "seed", b.option(u64, "seed", "Seed for the damaged pages and for scripts that misuse the page") orelse 1);
+    opts.addOption(bool, "trace", b.option(bool, "trace", "Name what a script misuses before it does") orelse false);
+    const options = opts.createModule();
+    core.addImport("build_options", options);
     const unit = b.addTest(.{ .root_module = core, .use_llvm = llvm, .use_lld = lld, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
     const run_unit = b.addRunArtifact(unit);
     run_unit.setCwd(b.path("."));
     test_step.dependOn(&run_unit.step);
 
     const update = b.option(bool, "update-goldens", "Rewrite goldens/ from the current renderer; look at the PNGs") orelse false;
-    const opts = b.addOptions();
     opts.addOption(bool, "update_goldens", update);
-    opts.addOption(usize, "rounds", b.option(usize, "rounds", "Damaged pages to try (default 300)") orelse 300);
-    opts.addOption(u64, "seed", b.option(u64, "seed", "Seed for the damaged pages") orelse 1);
     const suite_mod = b.createModule(.{ .root_source_file = b.path("src/tests.zig"), .target = target, .optimize = optimize, .link_libc = true });
     suite_mod.addImport("zbrowse_core", core);
     suite_mod.addImport("zraster", zr.module("zraster"));
     suite_mod.addImport("zraster_testing", zr.module("zraster_testing"));
     suite_mod.addImport("zwin", zw.module("zwin"));
     suite_mod.addImport("http-sentinel", http.module("http-sentinel"));
-    suite_mod.addOptions("build_options", opts);
+    suite_mod.addImport("build_options", options);
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(b.path("goldens/manifest.txt"), "manifest.txt");
     suite_mod.addImport("goldens", b.createModule(.{ .root_source_file = wf.add("goldens.zig", "pub const manifest = @embedFile(\"manifest.txt\");\n") }));

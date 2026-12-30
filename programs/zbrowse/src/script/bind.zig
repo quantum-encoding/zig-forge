@@ -75,10 +75,14 @@ pub const Id = enum {
     HTMLDataListElement,
     HTMLDetailsElement,
     HTMLDialogElement,
+    HTMLDirectoryElement,
     HTMLDivElement,
     HTMLEmbedElement,
     HTMLFieldSetElement,
+    HTMLFontElement,
     HTMLFormElement,
+    HTMLFrameElement,
+    HTMLFrameSetElement,
     HTMLHRElement,
     HTMLHeadElement,
     HTMLHeadingElement,
@@ -91,6 +95,7 @@ pub const Id = enum {
     HTMLLegendElement,
     HTMLLinkElement,
     HTMLMapElement,
+    HTMLMarqueeElement,
     HTMLMediaElement,
     HTMLMenuElement,
     HTMLMetaElement,
@@ -208,6 +213,7 @@ pub const Id = enum {
     XMLHttpRequestUpload,
     XMLHttpRequest,
     FileReader,
+    FileList,
     CustomElementRegistry,
     ReadableStream,
     ReadableStreamDefaultReader,
@@ -359,6 +365,11 @@ pub fn Class(comptime T: type) type {
             .base = if (@hasField(T, "base")) @offsetOf(T, "base") else null,
         };
         pub const tag = &tagged.class;
+        /// For the objects of the type that know others by name.
+        pub const naming: Tagged = .{
+            .class = .{ .name = tagged.class.name, .trace = traceIt, .finalize = finalize, .exotic = if (@hasDecl(T, "naming")) &T.naming else null },
+            .base = tagged.base,
+        };
         fn traceIt(p: ?*anyopaque, h: *js.Heap) void {
             const t: *T = @ptrCast(@alignCast(p.?));
             if (@hasField(T, "base")) t.base.trace(h);
@@ -400,7 +411,7 @@ pub fn makeAs(comptime T: type, w: *World, id: Id, init: T) Error!*T {
 pub fn cast(comptime T: type, v: Value) ?*T {
     if (v != .object or v.object.data != .host) return null;
     const h = v.object.data.host;
-    return if (h.tag == Class(T).tag) @ptrCast(@alignCast(h.ptr.?)) else null;
+    return if (h.tag == Class(T).tag or @hasDecl(T, "naming") and h.tag == &Class(T).naming.class) @ptrCast(@alignCast(h.ptr.?)) else null;
 }
 
 /// The native side of `this`.

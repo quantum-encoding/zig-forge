@@ -583,8 +583,7 @@ fn meter(rt: *Runtime, c: *const Call) Error!Value {
     const id = try element.this(rt, c);
     const f = struct {
         fn of(s: ?[]const u8) ?f64 {
-            const x = std.fmt.parseFloat(f64, std.mem.trim(u8, s orelse return null, " \t\n")) catch return null;
-            return if (std.math.isFinite(x)) x else null;
+            return reflect.double(s orelse return null);
         }
     }.of;
     const v = f(w.doc.attr(id, "value")) orelse return bind.number(@as(f64, if (c.native().magic == 0) 0 else -1));
@@ -592,6 +591,39 @@ fn meter(rt: *Runtime, c: *const Call) Error!Value {
     const max = if (m > 0) m else 1;
     const x = std.math.clamp(v, 0, max);
     return bind.number(if (c.native().magic == 0) x else x / max);
+}
+
+const Gauge = enum { value, min, max, low, high, optimum };
+
+/// HTML §4.10.14: each number is kept between those that come before it.
+fn gauge(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try element.this(rt, c);
+    const f = struct {
+        fn of(d: *const dom.Document, e: NodeId, name: Gauge) ?f64 {
+            return reflect.double(d.attr(e, @tagName(name)) orelse return null);
+        }
+    }.of;
+    const min = f(w.doc, id, .min) orelse 0;
+    const max = @max(min, f(w.doc, id, .max) orelse 1);
+    const low = std.math.clamp(f(w.doc, id, .low) orelse min, min, max);
+    return bind.number(switch (@as(Gauge, @enumFromInt(c.native().magic))) {
+        .min => min,
+        .max => max,
+        .low => low,
+        .value => std.math.clamp(f(w.doc, id, .value) orelse 0, min, max),
+        .high => std.math.clamp(f(w.doc, id, .high) orelse max, low, max),
+        .optimum => std.math.clamp(f(w.doc, id, .optimum) orelse min + (max - min) / 2, min, max),
+    });
+}
+
+fn setGauge(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const id = try element.this(rt, c);
+    const t = try bind.text(rt, bind.number(try bind.finite(rt, c.arg(0))));
+    defer t.deinit();
+    try element.setAttr(w, id, .none, @tagName(@as(Gauge, @enumFromInt(c.native().magic))), t.s);
+    return .undefined;
 }
 
 fn setMeter(rt: *Runtime, c: *const Call) Error!Value {
@@ -630,6 +662,12 @@ pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
         .HTMLTableSectionElement => &.{col(.rows)},
         .HTMLTableRowElement => &.{ col(.cells), col(.rowIndex), col(.sectionRowIndex) },
         .HTMLTableCellElement => &.{col(.cellIndex)},
+        .HTMLMeterElement => blk: {
+            var out = names(Gauge, gauge)[0..].*;
+            for (&out) |*a| a.set = setGauge;
+            const all = out;
+            break :blk &all;
+        },
         .HTMLProgressElement => &.{ .{ .name = "value", .get = meter, .set = setMeter, .magic = 0 }, .{ .name = "position", .get = meter, .magic = 1 } },
         else => &.{},
     };

@@ -3,6 +3,7 @@
 const std = @import("std");
 const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
+const forms = @import("forms.zig");
 const exception = @import("exception.zig");
 const handlers = @import("handlers.zig");
 const markup = @import("markup.zig");
@@ -41,12 +42,20 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: [
     if (same) return if (told) custom.tellAttribute(w, id, name, value, value);
     const old: ?[]u8 = if (told) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
     defer if (old) |v| w.a.free(v);
+    const kind = inputType(w, id, ns, name);
     try node.grow(w, w.doc.setAttr(id, ns, name, value));
     w.version += 1;
     if (ns != .none) return;
+    if (kind) |k| try forms.retyped(w, id, k);
     try handlers.changed(w, id, name, value);
     if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
     if (told) try custom.tellAttribute(w, id, name, old, value);
+}
+
+/// What an input is, when the attribute says so.
+fn inputType(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) ?forms.InputType {
+    if (ns != .none or !std.mem.eql(u8, name, "type") or !w.doc.isHtml(id, .input)) return null;
+    return .of(w.doc, id);
 }
 
 /// A file was named: it has not come yet, whatever was there before.
@@ -78,8 +87,10 @@ pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error
     };
     const old: ?[]u8 = if (ns == .none and custom.observes(w, id, name)) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
     defer if (old) |v| w.a.free(v);
+    const kind = inputType(w, id, ns, name);
     if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return;
     w.version += 1;
+    if (kind) |k| try forms.retyped(w, id, k);
     if (ns == .none) try handlers.changed(w, id, name, null);
     if (old) |v| try custom.tellAttribute(w, id, name, v, null);
 }

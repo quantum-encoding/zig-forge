@@ -155,6 +155,8 @@ EventSource; canvas, audio and video; shadow DOM and customized built-in element
 scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
+A form finds its fields by name (`form.email`), but its own properties come first: a field called
+`action` is `form.elements.action`. Files cannot be put into a file field.
 `pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
 pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
 
@@ -165,7 +167,10 @@ SVG files with their pictures, Google's Brotli files, fontTools' reading of web 
 construction and URLs, css-parsing-tests, PngSuite, Pillow's decoding of PNG, JPEG, GIF and WebP. Layout positions worked out
 by hand. A hostile loopback server: silence, a drip, endless bodies and headers, redirect loops and
 redirects to `file:`, truncation, a gzip bomb, local addresses in disguise. Damaged pages through
-every stage. `goldens/` locks drift only; it does not say the picture is right.
+every stage. Every property and method a script can reach, called on every kind of object with missing,
+huge, odd and hostile arguments, while the tree is changed and memory collected underneath
+(`src/script/surface.js`; `-Dfilter=member -Drounds=6000 -Dseed=9` for longer, `-Dtrace` names each
+call). `goldens/` locks drift only; it does not say the picture is right.
 
 ## What it does not do
 

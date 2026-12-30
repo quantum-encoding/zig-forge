@@ -6,6 +6,7 @@ const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
 const collection = @import("collection.zig");
 const element = @import("element.zig");
+const forms = @import("forms.zig");
 const exception = @import("exception.zig");
 const geometry = @import("geometry.zig");
 const handlers = @import("handlers.zig");
@@ -623,6 +624,8 @@ pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Erro
     const Pair = struct { src: NodeId, copy: NodeId };
     const top = try w.pin(try grow(w, w.doc.copyNode(from, src)));
     if (w.doc.isHtml(top, .script)) w.loose_scripts = true;
+    const states = from == @as(*const dom.Document, w.doc) and w.doc.controls.count() > 0;
+    if (states) try forms.cloned(w, src, top);
     var todo: std.ArrayList(Pair) = .empty;
     defer todo.deinit(w.a);
     if (deep) try todo.append(w.a, .{ .src = src, .copy = top });
@@ -647,6 +650,7 @@ pub fn clone(w: *World, from: *const dom.Document, src: NodeId, deep: bool) Erro
             try w.rt.tick(4);
             const n = try grow(w, w.doc.copyNode(from, s));
             if (w.doc.isHtml(n, .script)) w.loose_scripts = true;
+            if (states) try forms.cloned(w, s, n);
             w.doc.append(t, n);
             t = n;
             const c = from.get(s).content;

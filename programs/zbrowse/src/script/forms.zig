@@ -6,6 +6,8 @@ const dom = @import("../html/dom.zig");
 const js_regexp = bind.js.regexp;
 const bind = @import("bind.zig");
 const collection = @import("collection.zig");
+const dates = @import("dates.zig");
+const values = @import("../css/values.zig");
 const element = @import("element.zig");
 const events = @import("events.zig");
 const exception = @import("exception.zig");
@@ -40,6 +42,25 @@ pub const InputType = enum {
         };
     }
 
+    fn dated(t: InputType) ?dates.Kind {
+        return switch (t) {
+            .date => .date,
+            .month => .month,
+            .week => .week,
+            .time => .time,
+            .@"datetime-local" => .@"datetime-local",
+            else => null,
+        };
+    }
+
+    /// Any text will do, so its length and pattern can be asked for.
+    fn isFree(t: InputType) bool {
+        return switch (t) {
+            .text, .search, .tel, .url, .email, .password => true,
+            else => false,
+        };
+    }
+
     fn hasOwnValue(t: InputType) bool {
         return t.isText() or t == .range or t == .color;
     }
@@ -67,14 +88,16 @@ pub fn isListed(d: *const Document, id: NodeId) bool {
 
 /// The form a control belongs to, or `none`.
 pub fn formOf(d: *const Document, id: NodeId) NodeId {
-    if (d.attr(id, "form")) |want| {
+    // In a tree that is not in the page the attribute does not count.
+    if (d.attr(id, "form")) |want| if (d.isConnected(id)) {
+        if (want.len == 0) return none;
         var top = id;
         while (d.get(top).parent != none) top = d.get(top).parent;
         var c = d.nextInTree(top, top);
         while (c != none) : (c = d.nextInTree(c, top)) if (d.get(c).kind == .element) if (d.attr(c, "id")) |x| if (std.mem.eql(u8, x, want))
             return if (d.isHtml(c, .form)) c else none;
         return none;
-    }
+    };
     var at = d.get(id).parent;
     while (at != none) : (at = d.get(at).parent) if (d.isHtml(at, .form)) return at;
     return none;
@@ -118,35 +141,147 @@ pub fn valueOf(w: *World, id: NodeId) Error![]u8 {
     }
 }
 
+/// The number a value stands for, in milliseconds for dates.
+fn numberOf(t: InputType, s: []const u8) ?f64 {
+    if (t.dated()) |k| return dates.parse(k, s);
+    return if (t == .number or t == .range) floatOf(s) else null;
+}
+
+fn numberAt(d: *const Document, id: NodeId, t: InputType, name: []const u8) ?f64 {
+    return numberOf(t, d.attr(id, name) orelse return null);
+}
+
+/// The value for a number, empty when there is none. Owned by the caller.
+fn written(w: *World, t: InputType, x: f64) Error![]u8 {
+    if (t.dated()) |k| {
+        var buf: [40]u8 = undefined;
+        return w.a.dupe(u8, dates.write(&buf, k, x) orelse "");
+    }
+    const m = w.rt.heap.mark();
+    defer w.rt.heap.release(m);
+    const s = try bind.text(w.rt, bind.number(x));
+    defer s.deinit();
+    return w.a.dupe(u8, s.s);
+}
+
+const Limits = struct {
+    min: ?f64,
+    max: ?f64,
+    /// Null when any value will do.
+    step: ?f64,
+    /// Where steps are counted from.
+    from: f64,
+    /// Digits after the point that steps can lead to.
+    places: u8,
+
+    fn of(d: *const Document, id: NodeId, t: InputType) Limits {
+        const day = 86_400_000;
+        const scale: f64 = switch (t) {
+            .date => day,
+            .week => 7 * day,
+            .time, .@"datetime-local" => 1000,
+            else => 1,
+        };
+        const usual: f64 = if (t == .time or t == .@"datetime-local") 60 else 1;
+        const s = d.attr(id, "step") orelse "";
+        const own = floatOf(s) orelse usual;
+        const min = numberAt(d, id, t, "min");
+        return .{
+            .min = min orelse if (t == .range) 0 else null,
+            .max = numberAt(d, id, t, "max") orelse if (t == .range) 100 else null,
+            .step = if (std.ascii.eqlIgnoreCase(s, "any")) null else scale * if (own > 0) own else usual,
+            .from = min orelse numberAt(d, id, t, "value") orelse if (t == .week) dates.week_base else 0,
+            .places = @max(placesOf(s), placesOf(d.attr(id, if (min != null) "min" else "value") orelse "")),
+        };
+    }
+
+    fn placesOf(s: []const u8) u8 {
+        const dot = std.mem.indexOfScalar(u8, s, '.') orelse return 0;
+        return @intCast(@min(s.len - dot - 1, 15));
+    }
+
+    fn fits(l: Limits, x: f64) bool {
+        const k = (x - l.from) / (l.step orelse return true);
+        return @abs(k - @round(k)) <= 1e-7;
+    }
+
+    /// The step at or next to a value, without the noise of binary fractions.
+    fn at(l: Limits, x: f64, comptime way: enum { down, near, up }) f64 {
+        const size = l.step.?;
+        const k = (x - l.from) / size;
+        const n = if (@abs(k - @round(k)) <= 1e-7) @round(k) else switch (way) {
+            .down => @floor(k),
+            .near => @floor(k + 0.5),
+            .up => @ceil(k),
+        };
+        const y = l.from + n * size;
+        const p = std.math.pow(f64, 10, @floatFromInt(l.places));
+        const z = @round(y * p) / p;
+        return if (std.math.isFinite(z)) z else y;
+    }
+};
+
 /// The value sanitization algorithm of each type.
 fn clean(w: *World, id: NodeId, t: InputType, s: []const u8) Error![]u8 {
-    _ = id;
+    if (t.dated()) |k| {
+        const x = dates.parse(k, s) orelse return w.a.dupe(u8, "");
+        return if (k == .@"datetime-local") written(w, t, x) else w.a.dupe(u8, s);
+    }
     switch (t) {
         .number => {
             const ok = s.len > 0 and floatOf(s) != null;
             return w.a.dupe(u8, if (ok) s else "");
         },
-        .range => return w.a.dupe(u8, if (floatOf(s) != null) s else "50"),
+        .range => {
+            const l: Limits = .of(w.doc, id, t);
+            const min = l.min.?;
+            const max = @max(min, l.max.?);
+            const was = floatOf(s);
+            var x = std.math.clamp(was orelse min + (max - min) / 2, min, max);
+            if (!l.fits(x)) {
+                x = l.at(x, .near);
+                if (x > max) x = l.at(max, .down);
+                if (x < min) x = l.at(min, .up);
+                if (x > max) x = min;
+            }
+            return if (was == x) w.a.dupe(u8, s) else written(w, t, x);
+        },
         .color => {
-            const ok = s.len == 7 and s[0] == '#' and for (s[1..]) |c| {
-                if (!std.ascii.isHex(c)) break false;
-            } else true;
-            const out = try w.a.dupe(u8, if (ok) s else "#000000");
-            for (out) |*c| c.* = std.ascii.toLower(c.*);
-            return out;
+            var arena: std.heap.ArenaAllocator = .init(w.a);
+            defer arena.deinit();
+            const c = try colorOf(arena.allocator(), s) orelse return w.a.dupe(u8, "#000000");
+            return std.fmt.allocPrint(w.a, "#{x:0>2}{x:0>2}{x:0>2}", .{ c.r, c.g, c.b });
         },
         else => {
             var out: std.ArrayList(u8) = .empty;
             errdefer out.deinit(w.a);
             for (s) |c| if (c != '\n' and c != '\r') try out.append(w.a, c);
-            if (t == .url or t == .email) {
-                const trimmed = std.mem.trim(u8, out.items, " \t\x0c");
+            if (t == .email and w.doc.attr(id, "multiple") != null) {
+                const all = try out.toOwnedSlice(w.a);
+                defer w.a.free(all);
+                var it = std.mem.splitScalar(u8, all, ',');
+                while (it.next()) |x| {
+                    if (out.items.len > 0 or x.ptr != all.ptr) try out.append(w.a, ',');
+                    try out.appendSlice(w.a, std.mem.trim(u8, x, blank));
+                }
+            } else if (t == .url or t == .email) {
+                const trimmed = std.mem.trim(u8, out.items, blank);
                 std.mem.copyForwards(u8, out.items[0..trimmed.len], trimmed);
                 out.shrinkRetainingCapacity(trimmed.len);
             }
             return out.toOwnedSlice(w.a);
         },
     }
+}
+
+const blank = " \t\n\x0c\r";
+
+fn colorOf(a: std.mem.Allocator, s: []const u8) error{OutOfMemory}!?values.Color {
+    if (s.len > 1000) return null;
+    var toks: values.Reader = .{ .toks = try @import("../css/tokenizer.zig").tokenize(a, s) };
+    const c = values.parseColor(&toks, false, 0) orelse return null;
+    if (toks.next() != null) return null;
+    return if (c == .rgba) c.rgba else values.Color.hex(0);
 }
 
 /// "Rules for parsing floating-point number values", as strict as a valid number.
@@ -203,10 +338,55 @@ pub fn setValue(w: *World, id: NodeId, s: []const u8) Error!void {
 
 fn store(w: *World, id: NodeId, v: []const u8) Error!void {
     const d = w.doc;
-    if (d.liveValue(id)) |old| if (std.mem.eql(u8, old, v)) return;
+    const was = try valueOf(w, id);
+    defer w.a.free(was);
+    const same = std.mem.eql(u8, was, v);
+    if (same and d.liveValue(id) != null) return;
     try node.grow(w, d.setControlValue(id, v));
-    (try node.grow(w, d.control(id))).selection = null;
+    const c = try node.grow(w, d.control(id));
+    c.typed = false;
     w.version += 1;
+    if (same) return;
+    const end = units(v);
+    c.selection = .{ end, end };
+    c.direction = .none;
+}
+
+/// An input was of another type until now (HTML §4.10.5, "when an input element's type attribute
+/// changes state").
+pub fn retyped(w: *World, id: NodeId, was: InputType) Error!void {
+    const d = w.doc;
+    const now = InputType.of(d, id);
+    if (now == was) return;
+    if (was.hasOwnValue()) {
+        const v = try clean(w, id, was, d.liveValue(id) orelse d.attr(id, "value") orelse "");
+        defer w.a.free(v);
+        if (now.hasOwnValue()) {
+            if (d.liveValue(id) != null) {
+                const own = try clean(w, id, now, v);
+                defer w.a.free(own);
+                try node.grow(w, d.setControlValue(id, own));
+            }
+        } else {
+            if (d.controls.get(id) != null) try node.grow(w, d.setControlValue(id, null));
+            if (now != .file and v.len > 0) try element.setAttr(w, id, .none, "value", v);
+        }
+    }
+    if (hasRange(was) or !hasRange(now)) return;
+    const c = try node.grow(w, d.control(id));
+    c.selection = .{ 0, 0 };
+    c.direction = .none;
+}
+
+/// "Cloning steps": what was typed and ticked goes along.
+pub fn cloned(w: *World, from: NodeId, to: NodeId) Error!void {
+    const d = w.doc;
+    if (!d.isHtml(from, .input) and !d.isHtml(from, .textarea)) return;
+    const c = d.controls.get(from) orelse return;
+    if (c.value) |v| try node.grow(w, d.setControlValue(to, v));
+    const x = try node.grow(w, d.control(to));
+    x.checked = c.checked;
+    x.typed = c.typed;
 }
 
 // ---- options ----------------------------------------------------------------------------------------------
@@ -376,16 +556,48 @@ pub fn byteAt(s: []const u8, at: u32) usize {
     return @min(i, s.len);
 }
 
+/// Until something sets it, the cursor stands at the start.
 pub fn selection(w: *World, id: NodeId) Error![2]u32 {
     const v = try valueOf(w, id);
     defer w.a.free(v);
     const end = units(v);
-    const s = (if (w.doc.controls.get(id)) |c| c.selection else null) orelse return .{ end, end };
+    const s = (if (w.doc.controls.get(id)) |c| c.selection else null) orelse return .{ 0, 0 };
     return .{ @min(s[0], end), @min(s[1], end) };
 }
 
 pub fn setSelection(w: *World, id: NodeId, from: u32, to: u32) Error!void {
-    (try node.grow(w, w.doc.control(id))).selection = .{ @min(from, to), to };
+    const c = try node.grow(w, w.doc.control(id));
+    c.selection = .{ @min(from, to), to };
+    c.direction = .none;
+}
+
+/// Put the cursor behind the text, where a click on a field leaves it, or select all of it, as the
+/// Tab key does.
+pub fn enter(w: *World, id: NodeId, all: bool) Error!void {
+    const v = try valueOf(w, id);
+    defer w.a.free(v);
+    const end = units(v);
+    try setSelection(w, id, if (all) 0 else end, end);
+}
+
+/// "Set the selection range", which tells the page.
+fn selectRange(w: *World, id: NodeId, from: u32, to: u32, direction: dom.Direction) Error!void {
+    const v = try valueOf(w, id);
+    defer w.a.free(v);
+    const end = units(v);
+    const was = try selection(w, id);
+    const c = try node.grow(w, w.doc.control(id));
+    const last = @min(to, end);
+    const new = [2]u32{ @min(from, last), last };
+    const same = std.meta.eql(was, new) and c.direction == direction;
+    c.selection = new;
+    c.direction = direction;
+    if (!same) try w.loop.post(w, .{ .run = selected, .a = try w.value(id) });
+}
+
+fn selected(w: *World, target: Value, _: Value) Error!void {
+    const e = try events.create(w, .Event, "select", .{ .bubbles = true });
+    _ = try events.dispatch(w, e, target.object);
 }
 
 /// Replace the selected text, as typing does.
@@ -401,14 +613,22 @@ pub fn replaceSelection(w: *World, id: NodeId, with: []const u8) Error!void {
     try store(w, id, new);
     const at = s[0] + units(with);
     try setSelection(w, id, at, at);
+    (try node.grow(w, w.doc.control(id))).typed = true;
 }
 
 // ---- constraints --------------------------------------------------------------------------------------------------
 
 const Fault = enum { valueMissing, typeMismatch, patternMismatch, tooLong, tooShort, rangeUnderflow, rangeOverflow, stepMismatch, badInput, customError };
 
+fn isDatalist(d: *const Document, id: NodeId) bool {
+    const n = d.get(id);
+    return n.kind == .element and n.ns == .html and std.mem.eql(u8, n.data, "datalist");
+}
+
 fn barred(d: *const Document, id: NodeId) bool {
     if (isDisabled(d, id)) return true;
+    var at = d.get(id).parent;
+    while (at != none) : (at = d.get(at).parent) if (isDatalist(d, at)) return true;
     return switch (d.get(id).tag) {
         .input => switch (InputType.of(d, id)) {
             .hidden, .reset, .button => true,
@@ -429,25 +649,37 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
     defer w.a.free(v);
     const tag = d.get(id).tag;
     const t = if (tag == .input) InputType.of(d, id) else .text;
-    if (d.attr(id, "required") != null) switch (tag) {
+    // What the user cannot change is never missing.
+    const fixed = isDisabled(d, id) or d.attr(id, "readonly") != null and (tag == .textarea or t.isText());
+    if (d.attr(id, "required") != null and !fixed) switch (tag) {
         .input => switch (t) {
             .checkbox => if (!d.isChecked(id)) f.insert(.valueMissing),
             .radio => if (try chosen(w, id) == none) f.insert(.valueMissing),
             else => if ((t.isText() or t == .file) and v.len == 0) f.insert(.valueMissing),
         },
-        .textarea, .select => if (v.len == 0) f.insert(.valueMissing),
+        .textarea => if (v.len == 0) f.insert(.valueMissing),
+        .select => {
+            const o = selectedOption(d, id);
+            const one = d.attr(id, "multiple") == null and (reflect.integer(d.attr(id, "size") orelse "") orelse 1) <= 1;
+            // An empty first option is the label of a list in which nothing is chosen.
+            if (o == none or one and v.len == 0 and d.get(o).parent == id and o == nextOption(d, id, id)) f.insert(.valueMissing);
+        },
         else => {},
     };
     if (v.len == 0) return f;
-    // Only what a user typed can be too long or too short.
-    if ((tag == .textarea or tag == .input and t.isText()) and d.liveValue(id) != null) {
+    if ((tag == .textarea or tag == .input and t.isFree()) and (if (d.controls.get(id)) |c| c.typed else false)) {
         const n = units(v);
         if (reflect.integer(d.attr(id, "maxlength") orelse "")) |max| if (max >= 0 and n > max) f.insert(.tooLong);
         if (reflect.integer(d.attr(id, "minlength") orelse "")) |min| if (min >= 0 and n < min) f.insert(.tooShort);
     }
     if (tag != .input) return f;
     switch (t) {
-        .email => if (!isEmail(v)) f.insert(.typeMismatch),
+        .email => if (d.attr(id, "multiple") == null) {
+            if (!isEmail(v)) f.insert(.typeMismatch);
+        } else {
+            var it = std.mem.splitScalar(u8, v, ',');
+            while (it.next()) |x| if (!isEmail(x)) f.insert(.typeMismatch);
+        },
         .url => {
             var arena: std.heap.ArenaAllocator = .init(w.a);
             defer arena.deinit();
@@ -456,23 +688,27 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
                 error.OutOfMemory => return error.OutOfMemory,
             };
         },
-        .number, .range => if (floatOf(v)) |x| {
-            const min = floatOf(d.attr(id, "min") orelse "");
-            if (min) |m| if (x < m) f.insert(.rangeUnderflow);
-            if (floatOf(d.attr(id, "max") orelse "")) |m| if (x > m) f.insert(.rangeOverflow);
-            const s = d.attr(id, "step") orelse "1";
-            if (!std.ascii.eqlIgnoreCase(s, "any")) {
-                const step = floatOf(s) orelse 1;
-                const from = min orelse floatOf(d.attr(id, "value") orelse "") orelse 0;
-                if (step > 0) {
-                    const k = (x - from) / step;
-                    if (@abs(k - @round(k)) > 1e-7) f.insert(.stepMismatch);
-                }
+        .number, .range, .date, .month, .week, .time, .@"datetime-local" => if (numberOf(t, v)) |x| {
+            const l: Limits = .of(d, id, t);
+            const under = if (l.min) |m| x < m else false;
+            const over = if (l.max) |m| x > m else false;
+            if (t == .time and l.min != null and l.max != null and l.max.? < l.min.?) {
+                // The allowed times go past midnight.
+                if (under and over) for ([_]Fault{ .rangeUnderflow, .rangeOverflow }) |x_| f.insert(x_);
+            } else {
+                if (under) f.insert(.rangeUnderflow);
+                if (over) f.insert(.rangeOverflow);
             }
+            if (!l.fits(x)) f.insert(.stepMismatch);
         } else f.insert(.badInput),
         else => {},
     }
-    if (d.attr(id, "pattern")) |p| if (t.isText() and p.len > 0) if (!try matchesPattern(w, p, v)) f.insert(.patternMismatch);
+    if (d.attr(id, "pattern")) |p| if (t.isFree() and p.len > 0) {
+        if (t == .email and d.attr(id, "multiple") != null) {
+            var it = std.mem.splitScalar(u8, v, ',');
+            while (it.next()) |x| if (!try matchesPattern(w, p, x)) f.insert(.patternMismatch);
+        } else if (!try matchesPattern(w, p, v)) f.insert(.patternMismatch);
+    };
     return f;
 }
 
@@ -552,10 +788,8 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
         },
         .@"in-range", .@"out-of-range" => {
             if (n.tag != .input or d.attr(id, "min") == null and d.attr(id, "max") == null or barred(d, id)) return false;
-            switch (InputType.of(d, id)) {
-                .number, .range => {},
-                else => return false,
-            }
+            const t = InputType.of(d, id);
+            if (t != .number and t != .range and t.dated() == null) return false;
             const f = faults(w, id) catch return false;
             return (f.contains(.rangeOverflow) or f.contains(.rangeUnderflow)) == (s == .@"out-of-range");
         },
@@ -722,6 +956,7 @@ pub fn reset(w: *World, form: NodeId) Error!void {
         const c = try node.grow(w, d.control(id));
         c.checked = null;
         c.selection = null;
+        c.typed = false;
     }
     w.version += 1;
 }
@@ -761,7 +996,7 @@ fn putValue(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
-const Get = enum { checked, indeterminate, selected, index, text, label, form, selectedIndex, length, options, selectedOptions, elements, type, valueAsNumber, selectionStart, selectionEnd, selectionDirection, willValidate, validationMessage, validity, labels, defaultValue, textLength, action, htmlForm, control };
+const Get = enum { checked, indeterminate, selected, index, text, label, form, selectedIndex, length, options, selectedOptions, elements, type, valueAsNumber, valueAsDate, files, list, selectionStart, selectionEnd, selectionDirection, willValidate, validationMessage, validity, labels, defaultValue, textLength, action, htmlForm, control };
 
 fn get(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
@@ -822,13 +1057,49 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .valueAsNumber => {
             const s = try valueOf(w, id);
             defer w.a.free(s);
-            return bind.number(if (InputType.of(d, id) == .number or InputType.of(d, id) == .range) floatOf(s) orelse std.math.nan(f64) else std.math.nan(f64));
+            return bind.number(numberOf(InputType.of(d, id), s) orelse std.math.nan(f64));
+        },
+        .valueAsDate => {
+            const t = InputType.of(d, id);
+            if (t.dated() == null or t == .@"datetime-local") return .null;
+            const s = try valueOf(w, id);
+            defer w.a.free(s);
+            const x = numberOf(t, s) orelse return .null;
+            const ms = if (t == .month) dates.startOf(x) else x;
+            const o = try js.Object.create(rt, rt.realm.get(.date_prototype), .{ .date = ms });
+            try rt.heap.root(&o.cell);
+            return .{ .object = o };
+        },
+        .files => {
+            if (InputType.of(d, id) != .file) return .null;
+            const x = try w.wrap(id);
+            if (x.extra.get(.files) == null) x.extra.set(.files, (try bind.makeAs(Files, w, .FileList, .{ .world = w })).object);
+            return .{ .object = x.extra.get(.files).? };
+        },
+        .list => {
+            const want = d.attr(id, "list") orelse return .null;
+            switch (InputType.of(d, id)) {
+                .hidden, .checkbox, .radio, .file, .submit, .image, .reset, .button, .password => return .null,
+                else => {},
+            }
+            var top = id;
+            while (d.get(top).parent != none) top = d.get(top).parent;
+            var x = d.nextInTree(top, top);
+            while (x != none) : (x = d.nextInTree(x, top)) {
+                try rt.tick(1);
+                if (d.get(x).kind != .element or !std.mem.eql(u8, d.attr(x, "id") orelse continue, want)) continue;
+                return if (isDatalist(d, x)) w.value(x) else .null;
+            }
+            return .null;
         },
         .selectionStart, .selectionEnd => |which| {
             if (!hasSelection(d, id)) return .null;
             return bind.number((try selection(w, id))[@intFromBool(which == .selectionEnd)]);
         },
-        .selectionDirection => return if (hasSelection(d, id)) bind.name_(rt, "none") else .null,
+        .selectionDirection => {
+            if (!hasSelection(d, id)) return .null;
+            return bind.name_(rt, @tagName(if (d.controls.get(id)) |x| x.direction else .none));
+        },
         .willValidate => return bind.boolean(!barred(d, id)),
         .validationMessage => return bind.string(rt, try messageOf(w, id)),
         .validity => return .{ .object = (try bind.makeAs(Validity, w, .ValidityState, .{ .world = w, .id = id })).object },
@@ -861,11 +1132,15 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn hasSelection(d: *const Document, id: NodeId) bool {
-    if (d.isHtml(id, .textarea)) return true;
-    return switch (InputType.of(d, id)) {
-        .text, .search, .url, .tel, .password => true,
-        else => false,
-    };
+    return d.isHtml(id, .textarea) or hasRange(InputType.of(d, id));
+}
+
+fn hasRange(t: InputType) bool {
+    return t.isFree() and t != .email;
+}
+
+fn needRange(w: *World, id: NodeId) Error!void {
+    if (!hasSelection(w.doc, id)) return exception.throw(w, .InvalidStateError, "This input's type does not support selection", .{});
 }
 
 fn indexOf(d: *const Document, select: NodeId, option: NodeId) usize {
@@ -937,15 +1212,40 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
                 o = next;
             }
         },
-        .valueAsNumber => {
-            const s = try bind.text(rt, if (std.math.isNan(try rt.toNumber(v))) try bind.string(rt, "") else v);
-            defer s.deinit();
-            try setValue(w, id, s.s);
+        .valueAsNumber, .valueAsDate => |which| {
+            const t = InputType.of(d, id);
+            const is_date = t.dated() != null;
+            if (if (which == .valueAsNumber) !is_date and t != .number and t != .range else !is_date or t == .@"datetime-local")
+                return exception.throw(w, .InvalidStateError, "This input's type has no such value", .{});
+            var x: f64 = undefined;
+            if (which == .valueAsNumber) {
+                x = try rt.toNumber(v);
+                if (std.math.isInf(x)) return rt.throwType("The provided value is infinite", .{});
+            } else if (v == .null) {
+                x = std.math.nan(f64);
+            } else {
+                if (v != .object or v.object.data != .date) return rt.throwType("The provided value is not a Date", .{});
+                x = v.object.data.date;
+                if (t == .month and !std.math.isNan(x)) x = dates.monthOf(x);
+                if (t == .time) x = @mod(x, 86_400_000);
+            }
+            const s = if (std.math.isNan(x)) try w.a.dupe(u8, "") else try written(w, t, x);
+            defer w.a.free(s);
+            try setValue(w, id, s);
         },
-        .selectionStart, .selectionEnd => |which| if (hasSelection(d, id)) {
+        // There is no way to choose files here, so there is no list to take over.
+        .files => {},
+        .selectionStart, .selectionEnd => |which| {
+            try needRange(w, id);
             const n = try rt.toUint32(v);
             const s = try selection(w, id);
-            if (which == .selectionStart) try setSelection(w, id, n, @max(n, s[1])) else try setSelection(w, id, @min(s[0], n), n);
+            const way = if (d.controls.get(id)) |x| x.direction else .none;
+            if (which == .selectionStart) try selectRange(w, id, n, @max(n, s[1]), way) else try selectRange(w, id, @min(s[0], n), n, way);
+        },
+        .selectionDirection => {
+            try needRange(w, id);
+            const s = try selection(w, id);
+            try selectRange(w, id, s[0], s[1], try directionOf(rt, v));
         },
         .defaultValue => {
             const t = try bind.text(rt, v);
@@ -963,6 +1263,35 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
         else => unreachable,
     }
     return .undefined;
+}
+
+fn directionOf(rt: *Runtime, v: Value) Error!dom.Direction {
+    const t = try bind.text(rt, v);
+    defer t.deinit();
+    return std.meta.stringToEnum(dom.Direction, t.s) orelse .none;
+}
+
+/// `stepUp` and `stepDown` (HTML §4.10.5.4).
+fn step(w: *World, id: NodeId, up: bool, n: i32) Error!void {
+    const t = InputType.of(w.doc, id);
+    if (t != .number and t != .range and t.dated() == null) return exception.throw(w, .InvalidStateError, "This input's type has no steps", .{});
+    const l: Limits = .of(w.doc, id, t);
+    const size = l.step orelse return exception.throw(w, .InvalidStateError, "This input takes any value", .{});
+    if (l.min) |min| if (l.max) |max| if (l.at(min, .up) > max) return;
+    const s = try valueOf(w, id);
+    defer w.a.free(s);
+    const was = numberOf(t, s) orelse 0;
+    var x = if (l.fits(was)) l.at(was + size * @as(f64, @floatFromInt(if (up) @as(i64, n) else -@as(i64, n))), .near) else if (up) l.at(was, .up) else l.at(was, .down);
+    if (l.min) |min| if (x < min) {
+        x = l.at(min, .up);
+    };
+    if (l.max) |max| if (x > max) {
+        x = l.at(max, .down);
+    };
+    if (if (up) x < was else x > was) return;
+    const new = try written(w, t, x);
+    defer w.a.free(new);
+    try setValue(w, id, new);
 }
 
 /// The control a label is for.
@@ -990,7 +1319,7 @@ fn isLabelable(d: *const Document, id: NodeId) bool {
     };
 }
 
-const Act = enum { checkValidity, reportValidity, setCustomValidity, select, setSelectionRange, setRangeText, submit, requestSubmit, reset, add, item, namedItem, remove };
+const Act = enum { stepUp, stepDown, checkValidity, reportValidity, setCustomValidity, select, setSelectionRange, setRangeText, submit, requestSubmit, reset, add, item, namedItem, remove };
 
 fn act(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
@@ -1000,6 +1329,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
     defer w.pins.shrinkRetainingCapacity(m);
     _ = try w.pin(id);
     switch (@as(Act, @enumFromInt(c.native().magic))) {
+        .stepUp, .stepDown => |which| try step(w, id, which == .stepUp, if (c.arg(0) == .undefined) 1 else try bind.long(rt, c.arg(0))),
         .checkValidity, .reportValidity => return bind.boolean(if (d.get(id).tag == .form) try checkForm(w, id) else try check(w, id)),
         .setCustomValidity => {
             try bind.need(rt, c, 1);
@@ -1012,26 +1342,58 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             x.complaint = own;
         },
         .select => {
-            const s = try valueOf(w, id);
-            defer w.a.free(s);
-            try setSelection(w, id, 0, units(s));
+            if (hasSelection(d, id)) try selectRange(w, id, 0, std.math.maxInt(u32), .none);
         },
         .setSelectionRange => {
             try bind.need(rt, c, 2);
-            if (!hasSelection(d, id)) return exception.throw(w, .InvalidStateError, "This input's type does not support selection", .{});
             const from = try rt.toUint32(c.args[0]);
             const to = try rt.toUint32(c.args[1]);
-            const s = try valueOf(w, id);
-            defer w.a.free(s);
-            const end = units(s);
-            try setSelection(w, id, @min(from, end), @min(to, end));
+            const way = if (c.arg(2) == .undefined) .none else try directionOf(rt, c.arg(2));
+            try needRange(w, id);
+            try selectRange(w, id, from, to, way);
         },
         .setRangeText => {
             try bind.need(rt, c, 1);
+            if (c.args.len == 2) return rt.throwType("setRangeText takes one, three or four arguments", .{});
             const t = try bind.text(rt, c.args[0]);
             defer t.deinit();
-            if (c.args.len >= 3) try setSelection(w, id, try rt.toUint32(c.args[1]), try rt.toUint32(c.args[2]));
-            try replaceSelection(w, id, t.s);
+            var from: u32 = 0;
+            var to: u32 = 0;
+            if (c.args.len > 2) {
+                from = try rt.toUint32(c.args[1]);
+                to = try rt.toUint32(c.args[2]);
+            }
+            const Mode = enum { select, start, end, preserve };
+            const mode: Mode = if (c.arg(3) == .undefined) .preserve else blk: {
+                const s = try bind.text(rt, c.arg(3));
+                defer s.deinit();
+                break :blk std.meta.stringToEnum(Mode, s.s) orelse return rt.throwType("'{s}' is not a selection mode", .{s.s[0..@min(s.s.len, 60)]});
+            };
+            try needRange(w, id);
+            const was = try selection(w, id);
+            if (c.args.len < 3) from, to = was;
+            if (from > to) return exception.throw(w, .IndexSizeError, "The start is after the end", .{});
+            const v = try valueOf(w, id);
+            defer w.a.free(v);
+            const end = units(v);
+            from = @min(from, end);
+            to = @min(to, end);
+            const new = try std.mem.concat(w.a, u8, &.{ v[0..byteAt(v, from)], t.s, v[byteAt(v, to)..] });
+            defer w.a.free(new);
+            try store(w, id, new);
+            const after = from + units(t.s);
+            const moved = struct {
+                /// Where a place in the old text is now.
+                fn of(x: u32, a: u32, b: u32, z: u32, inside: u32) u32 {
+                    return if (x > b) x - b + z else if (x > a) inside else x;
+                }
+            }.of;
+            switch (mode) {
+                .select => try selectRange(w, id, from, after, .none),
+                .start => try selectRange(w, id, from, from, .none),
+                .end => try selectRange(w, id, after, after, .none),
+                .preserve => try selectRange(w, id, moved(was[0], from, to, after, from), moved(was[1], from, to, after, after), .none),
+            }
         },
         .submit => try send(w, id, none),
         .requestSubmit => {
@@ -1083,6 +1445,20 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+/// What was chosen in a file field: nothing, as there is no way to choose here.
+const Files = struct { world: *World, object: *js.Object = undefined };
+
+fn filesGet(rt: *Runtime, c: *const Call) Error!Value {
+    _ = try bind.self(Files, rt, c);
+    return bind.number(0);
+}
+
+fn filesItem(rt: *Runtime, c: *const Call) Error!Value {
+    _ = try bind.self(Files, rt, c);
+    try bind.need(rt, c, 1);
+    return .null;
+}
+
 const Validity = struct {
     world: *World,
     object: *js.Object = undefined,
@@ -1112,15 +1488,16 @@ fn m_(comptime x: Act, comptime len: u32) bind.Method {
 
 const value: bind.Attribute = .{ .name = "value", .get = getValue, .set = putValue };
 const checks = [_]bind.Attribute{ a_(.form, false), a_(.willValidate, false), a_(.validationMessage, false), a_(.validity, false) };
-const texts = [_]bind.Attribute{ a_(.selectionStart, true), a_(.selectionEnd, true), a_(.selectionDirection, false) };
+const texts = [_]bind.Attribute{ a_(.selectionStart, true), a_(.selectionEnd, true), a_(.selectionDirection, true) };
 const check_methods = [_]bind.Method{ m_(.checkValidity, 0), m_(.reportValidity, 0), m_(.setCustomValidity, 1) };
 const text_methods = [_]bind.Method{ m_(.select, 0), m_(.setSelectionRange, 2), m_(.setRangeText, 1) };
 
 pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
     return switch (id) {
-        .HTMLInputElement => &(checks ++ texts ++ [_]bind.Attribute{ value, a_(.checked, true), a_(.indeterminate, true), a_(.valueAsNumber, true), a_(.labels, false) }),
+        .HTMLInputElement => &(checks ++ texts ++ [_]bind.Attribute{ value, a_(.checked, true), a_(.indeterminate, true), a_(.valueAsNumber, true), a_(.valueAsDate, true), a_(.files, true), a_(.list, false), a_(.labels, false) }),
         .HTMLTextAreaElement => &(checks ++ texts ++ [_]bind.Attribute{ value, a_(.type, false), a_(.defaultValue, true), a_(.textLength, false), a_(.labels, false) }),
         .HTMLSelectElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.selectedIndex, true), a_(.length, true), a_(.options, false), a_(.selectedOptions, false), a_(.labels, false) }),
+        .HTMLObjectElement => &checks,
         .HTMLButtonElement => &(checks ++ [_]bind.Attribute{a_(.labels, false)}),
         .HTMLOptionElement => &.{ value, a_(.selected, true), a_(.index, false), a_(.text, true), a_(.label, true), a_(.form, false) },
         .HTMLOutputElement => &(checks ++ [_]bind.Attribute{ value, a_(.type, false), a_(.labels, false) }),
@@ -1141,15 +1518,20 @@ fn fieldsetElements(rt: *Runtime, c: *const Call) Error!Value {
 
 pub fn methodsOf(comptime id: bind.Id) []const bind.Method {
     return switch (id) {
-        .HTMLInputElement, .HTMLTextAreaElement => &(check_methods ++ text_methods),
+        .HTMLInputElement => &(check_methods ++ text_methods ++ [_]bind.Method{ m_(.stepUp, 0), m_(.stepDown, 0) }),
+        .HTMLTextAreaElement => &(check_methods ++ text_methods),
         .HTMLSelectElement => &(check_methods ++ [_]bind.Method{ m_(.add, 1), m_(.item, 1), m_(.namedItem, 1), m_(.remove, 0) }),
-        .HTMLButtonElement, .HTMLOutputElement, .HTMLFieldSetElement => &check_methods,
+        .HTMLButtonElement, .HTMLOutputElement, .HTMLFieldSetElement, .HTMLObjectElement => &check_methods,
         .HTMLFormElement => &.{ m_(.checkValidity, 0), m_(.reportValidity, 0), m_(.submit, 0), m_(.requestSubmit, 0), m_(.reset, 0) },
         else => &.{},
     };
 }
 
-pub const interfaces = [_]bind.Interface{.{
+pub const interfaces = [_]bind.Interface{ .{
+    .id = .FileList,
+    .attributes = &.{.{ .name = "length", .get = filesGet }},
+    .methods = &.{.{ .name = "item", .f = filesItem, .len = 1 }},
+}, .{
     .id = .ValidityState,
     .attributes = &blk: {
         const names = std.enums.values(Fault);
@@ -1159,4 +1541,4 @@ pub const interfaces = [_]bind.Interface{.{
         const all = out;
         break :blk all;
     },
-}};
+} };

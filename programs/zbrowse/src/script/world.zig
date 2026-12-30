@@ -44,7 +44,9 @@ pub const Wrap = struct {
     /// Those that look at this node, and live while it does.
     observers: std.ArrayList(*js.Object) = .empty,
 
-    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation };
+    pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list, rows, bodies, labels, implementation, files };
+
+    pub const naming = @import("collection.zig").form_names;
 
     pub fn trace(w: *Wrap, h: *js.Heap) void {
         for (w.extra.values) |o| if (o) |x| h.visit(&x.cell);
@@ -350,6 +352,7 @@ pub const World = struct {
         if (id >= w.wraps.items.len) try w.wraps.appendNTimes(w.a, null, id + 1 - w.wraps.items.len);
         const x = try bind.makeAs(Wrap, w, interfaceOf(w.doc.get(id)), .{ .world = w, .id = id });
         w.wraps.items[id] = x;
+        if (w.doc.isHtml(id, .form)) x.base.object.data.host.tag = &bind.Class(Wrap).naming.class;
         if (w.doc.get(id).kind == .element) try handlers.adopt(w, id, &x.base);
         return x;
     }
@@ -577,6 +580,8 @@ const tags = blk: {
         .{ "br", .HTMLBRElement },                .{ "button", .HTMLButtonElement },     .{ "canvas", .HTMLCanvasElement },
         .{ "caption", .HTMLTableCaptionElement }, .{ "col", .HTMLTableColElement },      .{ "colgroup", .HTMLTableColElement },
         .{ "data", .HTMLDataElement },            .{ "datalist", .HTMLDataListElement }, .{ "del", .HTMLModElement },
+        .{ "dir", .HTMLDirectoryElement },        .{ "font", .HTMLFontElement },         .{ "frame", .HTMLFrameElement },
+        .{ "frameset", .HTMLFrameSetElement },    .{ "marquee", .HTMLMarqueeElement },
         .{ "details", .HTMLDetailsElement },      .{ "dialog", .HTMLDialogElement },     .{ "div", .HTMLDivElement },
         .{ "dl", .HTMLDListElement },             .{ "embed", .HTMLEmbedElement },       .{ "fieldset", .HTMLFieldSetElement },
         .{ "form", .HTMLFormElement },            .{ "h1", .HTMLHeadingElement },        .{ "h2", .HTMLHeadingElement },

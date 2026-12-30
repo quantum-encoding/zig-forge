@@ -254,9 +254,15 @@ pub const Control = struct {
     modal: bool = false,
     /// The selected part of the text, in UTF-16 units; null for the end.
     selection: ?[2]u32 = null,
+    /// Which end of the selection moves.
+    direction: Direction = .none,
+    /// The user typed the value: only then can it be too long or too short.
+    typed: bool = false,
     /// What `setCustomValidity` said. Owned by `Document.heap`.
     complaint: ?[]const u8 = null,
 };
+
+pub const Direction = enum { none, forward, backward };
 
 /// States of elements that style rules ask for and the tree does not hold.
 pub const State = enum { valid, invalid, @"in-range", @"out-of-range", @"read-only", @"read-write", @"placeholder-shown", modal, defined, target };

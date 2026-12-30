@@ -222,6 +222,7 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     while (at != none and !isFocusable(d, at)) at = d.get(at).parent;
     if (at == none) if (labelled(d, to) != none) return false;
     try focus(w, at);
+    if (at != none and d.isConnected(at) and forms.isEditable(d, at)) try forms.enter(w, at, false);
     return at != none;
 }
 
@@ -436,6 +437,8 @@ fn keyDown(w: *World, k: anytype) Error!bool {
     }.f;
     if (is(k.key, "Tab") and !command) {
         try focus(w, try nextStop(w, k.mods.shift));
+        const got = d.deref(d.focus);
+        if (got != none and got != at and d.isHtml(got, .input) and forms.isEditable(d, got)) try forms.enter(w, got, true);
         return d.deref(d.focus) != none;
     }
     if (is(k.key, "Escape")) return html.escape(w);

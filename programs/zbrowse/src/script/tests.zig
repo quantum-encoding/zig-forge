@@ -389,7 +389,7 @@ const policy = @import("policy.zig");
 const network = @import("network.zig");
 const Asked = struct { arena: std.heap.ArenaAllocator, request: host.Request };
 
-const Live = struct {
+pub const Live = struct {
     fonts: *text.Fonts,
     engine: *Engine = undefined,
     log: std.ArrayList(u8) = .empty,
@@ -409,7 +409,7 @@ const Live = struct {
         return load(gpa, .{ .url = url, .bytes = html, .source = source });
     }
 
-    fn load(gpa: std.mem.Allocator, page: @import("engine.zig").Load) !*Live {
+    pub fn load(gpa: std.mem.Allocator, page: @import("engine.zig").Load) !*Live {
         const l = try testing.allocator.create(Live);
         errdefer testing.allocator.destroy(l);
         l.* = .{ .fonts = try text.Fonts.init(testing.allocator) };
@@ -419,7 +419,7 @@ const Live = struct {
         return l;
     }
 
-    fn close(l: *Live) void {
+    pub fn close(l: *Live) void {
         l.engine.deinit();
         l.fonts.deinit();
         for (l.asked.items) |x| x.arena.deinit();
@@ -479,7 +479,7 @@ const Live = struct {
         }
     }
 
-    fn serve(html: []const u8, files: []const File) !*Live {
+    pub fn serve(html: []const u8, files: []const File) !*Live {
         const l = try open(html);
         l.files = files;
         try l.finish();
@@ -487,7 +487,7 @@ const Live = struct {
     }
 
     /// Answer request `i` of those waiting.
-    fn answer(l: *Live, i: usize) !void {
+    pub fn answer(l: *Live, i: usize) !void {
         var x = l.asked.orderedRemove(i);
         defer x.arena.deinit();
         const a = x.arena.allocator();
@@ -496,7 +496,7 @@ const Live = struct {
     }
 
     /// Answer everything, in order, until nothing is left to do.
-    fn finish(l: *Live) !void {
+    pub fn finish(l: *Live) !void {
         var n: usize = 0;
         while (n < 200) : (n += 1) {
             l.run();
@@ -588,7 +588,7 @@ const Live = struct {
     }
 
     /// Everything that is due, without moving the clock.
-    fn run(l: *Live) void {
+    pub fn run(l: *Live) void {
         while (l.engine.turn()) {}
     }
 
@@ -1471,4 +1471,68 @@ test "parts of controls without the control around them" {
     defer p.close();
     try p.run("const o = document.createElement('option'), g = document.createElement('optgroup'), s = document.createElement('summary'), l = document.createElement('legend'); o.selected = true; const a = [o.selected, o.index, o.form, s.tabIndex, l.form, g.disabled]; o.selected = false; g.append(o); o.selected = true; s.click(); [a, o.selected, o.index].join()", "true,0,,-1,,false,true,0");
     try p.run("const all = Object.getOwnPropertyNames(window).filter(n => /^(HTML|SVG).*Element$/.test(n)); let n = 0; for (const tag of 'a area audio base body br button canvas caption col data datalist dd del details dialog div dl dt fieldset form h1 head hr html iframe img input ins label legend li link map meta meter object ol optgroup option output p param picture pre progress q script select slot source span style summary table tbody td template textarea tfoot th thead time title tr track ul video'.split(' ')) { const e = document.createElement(tag); for (let x = e; x; x = Object.getPrototypeOf(x)) for (const k of Object.getOwnPropertyNames(x)) { try { const v = e[k]; if (typeof v !== 'function') e[k] = v; else if (!/^(click|requestSubmit|submit|replaceWith|constructor)$/.test(k)) e[k]() } catch (err) {} n++ } } n > 5000", "true");
+}
+
+test "form controls: dates, steps, limits, selections and what a copy keeps" {
+    const p = try Page.open("<!doctype html><form id=f><input id=i name=q value=abc><input type=radio name=r value=1><input type=radio name=r value=2 checked></form><select id=s required><option value=''>pick<option value=''>none</select>", true);
+    defer p.close();
+    try p.run("const make = (type, o) => { const e = document.createElement('input'); e.type = type; for (const k in o) e[k] = o[k]; return e }; const n = make('number', { min: '0.1', step: '0.1', value: '0.2' }); n.stepUp(); const a = n.value; n.stepUp(4); n.stepDown(100); [a, n.value, n.valueAsNumber].join()", "0.3,0.1,0.1");
+    try p.run("const t = make('date', { min: '2024-02-28', max: '2024-03-01', value: '2024-02-28' }); t.stepUp(); const b = [t.value, t.valueAsDate.toISOString()]; t.stepUp(9); b.push(t.value); t.value = '2023-02-29'; b.push(t.value === ''); t.valueAsDate = new Date(0); b.push(t.value, t.validity.rangeUnderflow); b.join()", "2024-02-29,2024-02-29T00:00:00.000Z,2024-03-01,true,1970-01-01,true");
+    try p.run("[make('month', { value: '1971-02' }).valueAsNumber, make('week', { valueAsNumber: 0 }).value, make('time', { value: '10:00', step: '7' }).validity.stepMismatch, make('datetime-local', { value: '2020-01-02 03:04' }).value, make('range', { min: '10', max: '20', step: '4', value: '99' }).value, make('color', { value: 'RED' }).value, make('text', {}).valueAsDate, make('file', {}).files.length].join()", "13,1970-W01,true,2020-01-02T03:04,18,#ff0000,,0");
+    try p.run("const e = f => { try { f(); return 'no' } catch (x) { return x.name } }; [e(() => make('text', {}).stepUp()), e(() => { make('email', {}).selectionStart = 1 }), e(() => i.setRangeText('x', 3, 1)), e(() => { i.maxLength = -1 }), e(() => i.setRangeText('x', 0, 1, 'all'))].join()", "InvalidStateError,InvalidStateError,IndexSizeError,IndexSizeError,TypeError");
+    try p.run("const c = [i.selectionStart]; i.setSelectionRange(1, 2, 'backward'); c.push(i.selectionStart, i.selectionEnd, i.selectionDirection); i.setRangeText('XYZ'); c.push(i.value, i.selectionStart, i.selectionEnd); i.maxLength = 2; c.push(i.validity.tooLong); c.join()", "0,1,2,backward,aXYZc,1,4,false");
+    try p.run("const old = i, k = i.cloneNode(); f.append(k); old.type = 'hidden'; [i.length, k.value, k.getAttribute('value'), old.getAttribute('value')].join()", "2,aXYZc,abc,aXYZc");
+    try p.run("const l = f.elements.r; const g = [f.q.length, f.r === undefined, l.constructor.name, l.length, l.value]; l.value = '1'; g.push(l[0].checked, f.r.value, 'zzz' in f, typeof f.addEventListener); f.r = 5; g.push(f.r); g.join()", "2,false,RadioNodeList,2,2,true,1,false,function,[object RadioNodeList]");
+    try p.run("const m = document.createElement('meter'); m.max = 10; m.value = 20; m.low = -5; const u = [s.validity.valueMissing]; s.selectedIndex = 1; u.push(s.validity.valueMissing, m.value, m.low, m.optimum); u.join()", "true,false,10,0,5");
+}
+
+test "blobs, their addresses and their readers hold no more than they may, and give it back" {
+    const start = "<!doctype html><body><script>const big = () => new Blob([new Uint8Array(1 << 20)]);";
+    const cases = [_]struct { []const u8, []const u8 }{
+        // 400 MiB in all, in a page that may have 256.
+        .{ "for (let i = 0; i < 400; i++) URL.revokeObjectURL(URL.createObjectURL(big())); console.log('fine')", "fine|" },
+        .{ "const all = []; for (let i = 0; i < 400; i++) URL.createObjectURL(big()); console.log('too many')", "Scripts stopped: they used too much memory|" },
+        .{ "const b = new Blob(['x']); try { for (;;) URL.createObjectURL(b) } catch (e) { console.log(e.name) }", "RangeError|" },
+        .{ "let n = 0; const next = () => { const r = new FileReader(); r.onload = () => { if (++n < 200) next(); else console.log(r.result.byteLength) }; r.readAsArrayBuffer(big()) }; next()", "1048576|" },
+        .{ "const r = new FileReader(); r.onloadstart = () => { r.abort(); r.readAsText(new Blob(['b'])) }; r.onabort = () => { r.onloadstart = null }; r.onload = () => console.log(r.result); r.readAsText(new Blob(['a']))", "b|" },
+        .{ "new FileReader().readAsText(new Blob(['a'])); const u = URL.createObjectURL(new Blob(['later'])); fetch(u).then(r => r.text()).then(console.log); URL.revokeObjectURL(u); URL.revokeObjectURL(u); URL.revokeObjectURL('blob:nothing')", "later|" },
+    };
+    for (cases) |c| {
+        const html = try std.mem.concat(testing.allocator, u8, &.{ start, c[0], "</script>" });
+        defer testing.allocator.free(html);
+        const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .bytes = html, .source = .this_computer, .task_ms = 20_000 });
+        defer l.close();
+        l.engine.total_limit = null;
+        try l.finish();
+        l.expect(c[1]) catch |e| {
+            std.debug.print("{s}\n", .{c[0]});
+            return e;
+        };
+    }
+}
+
+test "where a box was scrolled to goes with the box" {
+    const l = try Live.serve("<!doctype html><style>.s { width: 50px; height: 50px; overflow: auto } .s i { display: block; height: 500px }</style><div id=d></div>" ++ to_console ++
+        \\<script>const box = () => { const e = document.createElement('div'); e.className = 's'; e.innerHTML = '<i></i>'; return $('d').appendChild(e) };
+        \\for (let i = 0; i < 50; i++) { const e = box(); e.scrollTop = 100 + i; e.onscroll = () => e.remove(); if (i % 2) e.remove() }
+        \\const kept = $('d').children.length; requestAnimationFrame(() => requestAnimationFrame(() => log(kept, $('d').children.length)));</script>
+    , &.{});
+    defer l.close();
+    for (0..3) |_| {
+        l.engine.frame();
+        l.run();
+    }
+    try l.expect("25 0|");
+    l.engine.world.rt.enter();
+    l.engine.world.rt.heap.collect();
+    l.engine.world.rt.leave();
+    // The numbers of the old nodes are given to new ones.
+    l.engine.task({}, struct {
+        fn f(_: void, w: *World) bind.Error!void {
+            _ = try js.evalScript(w.rt, "log([...Array(60)].map(box).every(e => e.scrollTop === 0))");
+        }
+    }.f);
+    _ = try l.engine.view.fresh();
+    try l.expect("true|");
+    try testing.expectEqual(@as(usize, 0), l.engine.page.offsets.count());
 }
