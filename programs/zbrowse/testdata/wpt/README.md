@@ -15,7 +15,7 @@ zig build wpt -Dupdate-wpt             # rewrite results.txt; new failures get a
 
 Whole folders, by what React, Svelte and ordinary sites use, not by what passes: DOM, events,
 timers, microtasks, animation frames, scripts and modules, templates, forms, history and location,
-focus, `fetch`, `XMLHttpRequest`, URLs, blobs and files, custom elements, the resize and intersection
+focus, shadow trees and their CSS, `fetch`, `XMLHttpRequest`, URLs, blobs and files, custom elements, the resize and intersection
 observers, message channels.
 
 Left out by the name of the file: drafts (`.tentative`), tests a person has to carry out
@@ -50,6 +50,9 @@ zig-out/wpt/wpt-page <address of a test>   # what zbrowse makes of it
 Every file with how many of its subtests pass. A file that does not pass whole has a reason; the
 meanings stand at the top. The run fails when any number differs, for better or worse.
 
+A file that differs and could not reach the server is opened once more, and the run names it: with Zig
+0.17.0 on macOS a connection by name fails now and then when a signal comes in between.
+
 A total counts only the subtests a file got as far as naming, and a file that stops early names few.
 So one mended thing can add thousands. The same 547 files of `dom` counted 7,266 subtests before
 names, namespaces and documents followed the DOM standard, and 52,611 after: `dom/ranges` went from
@@ -60,31 +63,33 @@ itself, not percentages of the total.
 
 | Folder | Files whole | Subtests |
 |---|---|---|
-| `FileAPI` | 39 of 65 | 739 of 853 |
-| `custom-elements` | 30 of 207 | 2,737 of 4,142 |
+| `css/css-shadow` | 68 of 97 | 340 of 412 |
+| `custom-elements` | 58 of 207 | 3,019 of 4,285 |
 | `dom/abort` | 4 of 6 | 35 of 37 |
 | `dom/collections` | 12 of 12 | 60 of 60 |
-| `dom/events` | 77 of 180 | 662 of 881 |
+| `dom/events` | 81 of 180 | 677 of 889 |
 | `dom/lists` | 4 of 5 | 188 of 189 |
-| `dom/nodes` | 207 of 310 | 7,955 of 10,376 |
-| `dom/ranges` | 29 of 45 | 40,163 of 40,747 |
+| `dom/nodes` | 214 of 310 | 7,971 of 10,376 |
+| `dom/ranges` | 37 of 45 | 40,276 of 40,816 |
 | `dom/traversal` | 15 of 18 | 1,602 of 1,610 |
 | `fetch` | 92 of 170 | 1,942 of 2,405 |
+| `FileAPI` | 40 of 65 | 740 of 853 |
 | `html/browsers/history` | 54 of 147 | 102 of 416 |
-| `html/dom/elements` | 44 of 61 | 1,651 of 1,818 |
-| `html/interaction/focus` | 14 of 60 | 59 of 148 |
-| `html/semantics/forms` | 271 of 500 | 4,343 of 5,582 |
-| `html/semantics/scripting-1` | 264 of 538 | 1,900 of 3,023 |
+| `html/dom/elements` | 46 of 61 | 1,661 of 1,820 |
+| `html/interaction/focus` | 14 of 60 | 176 of 268 |
+| `html/semantics/forms` | 278 of 500 | 4,356 of 5,582 |
+| `html/semantics/scripting-1` | 268 of 538 | 1,926 of 3,042 |
 | `html/webappapis/animation-frames` | 11 of 12 | 15 of 15 |
 | `html/webappapis/microtask-queuing` | 3 of 4 | 8 of 8 |
-| `html/webappapis/scripting` | 61 of 109 | 1,415 of 1,646 |
+| `html/webappapis/scripting` | 61 of 109 | 1,417 of 1,646 |
 | `html/webappapis/timers` | 15 of 18 | 25 of 26 |
-| `intersection-observer` | 49 of 168 | 223 of 428 |
-| `resize-observer` | 18 of 36 | 79 of 103 |
+| `intersection-observer` | 51 of 168 | 226 of 430 |
+| `resize-observer` | 20 of 36 | 83 of 105 |
+| `shadow-dom` | 102 of 242 | 8,732 of 9,000 |
 | `url` | 18 of 33 | 7,557 of 9,327 |
 | `webmessaging` | 72 of 139 | 147 of 235 |
 | `xhr` | 155 of 332 | 975 of 1,456 |
-| all | 1,558 of 3,175 | 74,582 of 85,531 |
+| all | 1,793 of 3,514 | 84,256 of 95,308 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 615, newer 238, driver 145, sync 93, shadow 61, workers 49, internals 34, xml 34, referrer 31, whole 31, svg 29, gap 26, builtins 22, animation 22, origin 18, layout 15, cache 14, import 13, write 12, password 11, idna 11, disputed 10, streams 8, media 7, cookies 7, time 6, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.
+frames 653, newer 245, driver 206, sync 93, layout 59, workers 49, builtins 47, gap 44, xml 34, referrer 31, whole 31, svg 29, animation 27, origin 18, cache 14, disputed 13, write 12, password 11, idna 11, import 11, streams 8, media 7, cookies 7, time 6, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.

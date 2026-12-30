@@ -10,7 +10,7 @@ import os, re, shutil, sys
 FOLDERS = """dom/abort dom/collections dom/events dom/lists dom/nodes dom/ranges dom/traversal
 html/webappapis/animation-frames html/webappapis/microtask-queuing html/webappapis/scripting html/webappapis/timers
 html/semantics/scripting-1 html/semantics/forms html/browsers/history html/interaction/focus html/dom/elements
-url xhr fetch/api FileAPI custom-elements resize-observer intersection-observer webmessaging""".split()
+url xhr fetch/api FileAPI custom-elements shadow-dom css/css-shadow resize-observer intersection-observer webmessaging""".split()
 # What the tests load from elsewhere.
 SHARED = "resources common interfaces".split()
 LEFT_OUT = re.compile(r"\.tentative\.|/tentative/|-manual\.|\.https\.|/crashtests/|-ref\.|\.worker\.js$|/moveBefore/|\.h2\.|\.serviceworker\.|\.sharedworker\.")

@@ -125,6 +125,12 @@ fn isTest(a: Allocator, io: std.Io, dir: std.Io.Dir, path: []const u8) !bool {
     return std.mem.indexOf(u8, s, "testharness.js") != null;
 }
 
+fn lostConnection(r: Result) bool {
+    for (r.fails) |f| for ([_][]const u8{ "The site did not accept the connection.", "The connection failed.", "The request failed" }) |x|
+        if (std.mem.indexOf(u8, f, x) != null) return true;
+    return false;
+}
+
 fn less(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -194,8 +200,15 @@ pub fn main(init: std.process.Init) !void {
     const Sum = struct { files: u32 = 0, whole: u32 = 0, pass: u32 = 0, of: u32 = 0 };
     var sums: std.StringArrayHashMapUnmanaged(Sum) = .empty;
     var all: Sum = .{};
-    for (paths.items, job.results) |p, r| {
+    for (paths.items, job.results) |p, first| {
         const was = known.fetchRemove(p);
+        var r = first;
+        // Zig 0.17.0 on macOS: a signal during a connect by name can end a good connection as refused.
+        // Such a file is opened once more, and that is said.
+        if (!(if (was) |x| first.same(x.value) else first.whole()) and lostConnection(first)) {
+            std.debug.print("{s}: {s} without a connection, opened again\n", .{ p, try first.show(a) });
+            r = job.all(a, p) catch .{ .state = .crash };
+        }
         const reason = if (was) |x| x.value.reason else "";
         try out.print(a, "{s}\t{s}{s}{s}\n", .{ p, try r.show(a), if (r.whole()) "" else "\t", if (r.whole()) "" else if (reason.len > 0) reason else "?" });
         const s = try sums.getOrPutValue(a, area(p), .{});

@@ -17,7 +17,6 @@
 # range: a Range with its ends inside an attribute
 # driver: needs testdriver to click, type or grant a permission from outside
 # workers: needs a worker
-# shadow: needs shadow DOM
 # builtins: needs customized built-in elements or scoped registries
 # xml: needs XML documents
 # media: needs canvas, audio, video or drawn pictures
@@ -34,7 +33,6 @@
 # origin: loads a script from another origin or a data: address, which zbrowse refuses on purpose
 # write: text given to document.write is read when the script has ended, not at once
 # svg: needs scripts or measured shapes inside SVG
-# internals: needs ElementInternals: form-associated custom elements and custom states
 # idna: needs the full Unicode tables for international host names
 # time: changes the prototype of every list; zbrowse stops the page after its time limit
 # idl: checks every interface of a standard; some are not there
@@ -105,6 +103,103 @@ FileAPI/url/url-lifetime.html	0/2 error	workers
 FileAPI/url/url-reload.window.html	0/2 error	frames
 FileAPI/url/url-with-fetch.any.html	16/16
 FileAPI/url/url-with-xhr.any.html	14/14
+css/css-shadow/css-scoping-shadow-dynamic-remove-style-detached.html	1/1
+css/css-shadow/font-face-001.html	0/1	gap
+css/css-shadow/font-face-002.html	0/1	gap
+css/css-shadow/font-face-003.html	0/1	gap
+css/css-shadow/font-face-004.html	0/1	gap
+css/css-shadow/font-face-005.html	0/1	gap
+css/css-shadow/font-face-006.html	0/1	gap
+css/css-shadow/font-face-007.html	0/1	gap
+css/css-shadow/font-face-008.html	0/1	gap
+css/css-shadow/font-face-009.html	0/1	gap
+css/css-shadow/has-slotted-changing-001.html	5/5
+css/css-shadow/has-slotted-changing-002.html	3/3
+css/css-shadow/has-slotted-flattened-changing.html	4/4
+css/css-shadow/has-slotted-manual-assignment.html	4/4
+css/css-shadow/has-slotted-query-selector.html	8/8
+css/css-shadow/host-context-parsing.html	7/7
+css/css-shadow/host-descendant-invalidation.html	1/1
+css/css-shadow/host-dom-001.html	1/1
+css/css-shadow/host-functional-descendant-invalidation.html	1/1
+css/css-shadow/host-functional-subject-invalidation.html	8/9	gap
+css/css-shadow/host-in-host-context-selector.html	1/1
+css/css-shadow/host-in-host-selector.html	1/1
+css/css-shadow/host-is-featureless.html	1/1
+css/css-shadow/host-parsing.html	7/7
+css/css-shadow/hover-invalidates-slotted-descendant.html	0/1	driver
+css/css-shadow/idlharness.html	12/12
+css/css-shadow/keyframes-001.html	0/1	animation
+css/css-shadow/keyframes-002.html	0/1	animation
+css/css-shadow/keyframes-003.html	0/1	animation
+css/css-shadow/keyframes-004.html	0/1	animation
+css/css-shadow/keyframes-005.html	1/1
+css/css-shadow/keyframes-006.html	0/1	animation
+css/css-shadow/nth-child-of-invalidation-across-slots.html	5/5
+css/css-shadow/part/all-hosts.html	2/2
+css/css-shadow/part/both-part-and-exportparts.html	1/1
+css/css-shadow/part/chaining-invalid-selector.html	2/2
+css/css-shadow/part/complex-matching.html	1/1
+css/css-shadow/part/complex-non-matching.html	1/1
+css/css-shadow/part/different-host.html	1/1
+css/css-shadow/part/double-forward.html	1/1
+css/css-shadow/part/exportparts-multiple.html	1/1
+css/css-shadow/part/grouping-with-checked.html	4/4
+css/css-shadow/part/grouping-with-disabled.html	4/4
+css/css-shadow/part/host-part-001.html	1/1
+css/css-shadow/part/host-part-002.html	1/1
+css/css-shadow/part/host-part-003.html	1/1
+css/css-shadow/part/host-part-nesting.html	1/1
+css/css-shadow/part/host-stylesheet.html	1/1
+css/css-shadow/part/inner-host.html	2/2
+css/css-shadow/part/interaction-with-pseudo-elements.html	2/6	layout
+css/css-shadow/part/invalidation-change-exportparts-forward.html	1/1
+css/css-shadow/part/invalidation-change-part-name-forward.html	1/1
+css/css-shadow/part/invalidation-change-part-name-idl-domtokenlist.html	1/1
+css/css-shadow/part/invalidation-change-part-name-idl-setter.html	1/1
+css/css-shadow/part/invalidation-change-part-name.html	1/1
+css/css-shadow/part/invalidation-complex-selector-forward.html	1/1
+css/css-shadow/part/invalidation-complex-selector.html	1/1
+css/css-shadow/part/invalidation-part-pseudo.html	0/1 error	driver
+css/css-shadow/part/multiple-parts.html	3/3
+css/css-shadow/part/multiple-scopes.html	1/10	layout
+css/css-shadow/part/part-details-content-before-invalidation.html	0/1	layout
+css/css-shadow/part/part-details-content-invalidation.html	0/3	layout
+css/css-shadow/part/part-mutation-pseudo.html	1/1
+css/css-shadow/part/part-name-idl.html	4/4
+css/css-shadow/part/precedence-part-vs-part.html	1/1
+css/css-shadow/part/pseudo-classes-after-part.html	65/67	gap
+css/css-shadow/part/pseudo-elements-after-part.html	25/44	layout
+css/css-shadow/part/serialization.html	1/3	gap
+css/css-shadow/part/simple-forward-shorthand.html	1/1
+css/css-shadow/part/simple-forward.html	1/1
+css/css-shadow/part/simple-important-important.html	1/1
+css/css-shadow/part/simple-important-inline.html	1/1
+css/css-shadow/part/simple-important.html	1/1
+css/css-shadow/part/simple-inline.html	1/1
+css/css-shadow/part/simple.html	1/1
+css/css-shadow/part/slotted-and-part-invalidation.html	1/1
+css/css-shadow/part/style-sharing.html	1/1
+css/css-shadow/scope-pseudo-in-shadow.html	1/1
+css/css-shadow/shadow-cascade-order-001.html	64/64
+css/css-shadow/shadow-host-removal-invalidation.html	1/1
+css/css-shadow/shadow-host-style-sharing.html	6/6
+css/css-shadow/shadow-multiple-links.html	1/1
+css/css-shadow/shadow-reassign-dynamic-003.html	2/2
+css/css-shadow/shadow-shared-style-cache-001.html	1/1
+css/css-shadow/sibling-invalidation-across-slots.html	13/13
+css/css-shadow/slot-non-html-display-value.html	0/1	layout
+css/css-shadow/slotted-details-content-ruleset-invalidation.html	0/1	layout
+css/css-shadow/slotted-details-content-slot-reassignment-invalidation.html	0/1	layout
+css/css-shadow/slotted-invalidation.html	1/1
+css/css-shadow/slotted-link.html	1/1
+css/css-shadow/slotted-matches.html	1/1
+css/css-shadow/slotted-nested-slot-reassignment-invalidation.html	1/1
+css/css-shadow/slotted-nested.html	2/2
+css/css-shadow/slotted-parsing.html	28/39	gap
+css/css-shadow/slotted-slot.html	1/1
+css/css-shadow/slotted-user-agent-part-invalidation.html	0/1	layout
+css/css-shadow/stylesheet-title-002.html	1/1
 custom-elements/CustomElementRegistry-constructor-and-callbacks-are-held-strongly.html	4/5	frames
 custom-elements/CustomElementRegistry-getName.html	3/4	builtins
 custom-elements/CustomElementRegistry.html	42/46 error	frames
@@ -113,9 +208,9 @@ custom-elements/Document-createElement.html	25/36 error	frames
 custom-elements/Document-createElementNS-customized-builtins.html	0/3	builtins
 custom-elements/Document-createElementNS-prefix-timing.html	3/3
 custom-elements/Document-createElementNS.html	4/4
-custom-elements/ElementInternals-accessibility-values.html	41/49	internals
-custom-elements/ElementInternals-accessibility.html	42/50	internals
-custom-elements/ElementInternals-role.html	0/68	internals
+custom-elements/ElementInternals-accessibility-values.html	41/49	newer
+custom-elements/ElementInternals-accessibility.html	42/50	newer
+custom-elements/ElementInternals-role.html	0/68	driver
 custom-elements/HTMLElement-attachInternals.html	3/4	builtins
 custom-elements/HTMLElement-constructor-customized-builtins.html	0/2	builtins
 custom-elements/HTMLElement-constructor.html	11/12	builtins
@@ -139,26 +234,26 @@ custom-elements/form-associated/ElementInternals-NotSupportedError.html	1/1
 custom-elements/form-associated/ElementInternals-form.html	2/2
 custom-elements/form-associated/ElementInternals-labels.html	3/3
 custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html	2/2
-custom-elements/form-associated/ElementInternals-setFormValue.html	1/55 error	internals
-custom-elements/form-associated/ElementInternals-setValidity-normalize-newlines.html	0/2	internals
+custom-elements/form-associated/ElementInternals-setFormValue.html	1/55 error	frames
+custom-elements/form-associated/ElementInternals-setValidity-normalize-newlines.html	2/2
 custom-elements/form-associated/ElementInternals-target-element-is-held-strongly.html	1/1
 custom-elements/form-associated/ElementInternals-validation.html	14/14
-custom-elements/form-associated/disabled-delegatesFocus.html	0/1	internals
-custom-elements/form-associated/fieldset-elements-after-upgrade.html	0/1	internals
-custom-elements/form-associated/fieldset-elements-during-construction.html	0/1	internals
-custom-elements/form-associated/fieldset-elements.html	0/1	internals
+custom-elements/form-associated/disabled-delegatesFocus.html	1/1
+custom-elements/form-associated/fieldset-elements-after-upgrade.html	1/1
+custom-elements/form-associated/fieldset-elements-during-construction.html	1/1
+custom-elements/form-associated/fieldset-elements.html	1/1
 custom-elements/form-associated/focusability.html	1/1
 custom-elements/form-associated/form-associated-callback-form-attribute-removal.html	3/3
-custom-elements/form-associated/form-associated-callback-order-move.html	0/3	internals
-custom-elements/form-associated/form-associated-callback-order.html	0/6	internals
-custom-elements/form-associated/form-associated-callback.html	3/5	internals
-custom-elements/form-associated/form-disabled-callback.html	8/10 error	internals
+custom-elements/form-associated/form-associated-callback-order-move.html	0/3	newer
+custom-elements/form-associated/form-associated-callback-order.html	6/6
+custom-elements/form-associated/form-associated-callback.html	5/5
+custom-elements/form-associated/form-disabled-callback.html	9/10 error	frames
 custom-elements/form-associated/form-disabled-legend.html	6/6
-custom-elements/form-associated/form-elements-namedItem.html	2/3	internals
-custom-elements/form-associated/form-reset-callback.html	2/3	internals
+custom-elements/form-associated/form-elements-namedItem.html	3/3
+custom-elements/form-associated/form-reset-callback.html	3/3
 custom-elements/form-associated/form-upgrade-reactions.html	6/6
-custom-elements/form-associated/label-delegatesFocus.html	0/2 error	internals
-custom-elements/form-associated/upgrade-pseudo-class-invalidation.html	2/5	internals
+custom-elements/form-associated/label-delegatesFocus.html	0/2 error	driver
+custom-elements/form-associated/upgrade-pseudo-class-invalidation.html	4/5	builtins
 custom-elements/historical.html	3/3
 custom-elements/htmlconstructor/newtarget-customized-builtins.html	0/10 error	frames
 custom-elements/htmlconstructor/newtarget.html	0/10 error	frames
@@ -208,7 +303,7 @@ custom-elements/reactions/HTMLTitleElement.html	0/1 error	frames
 custom-elements/reactions/NamedNodeMap.html	14/14
 custom-elements/reactions/Node.html	14/14
 custom-elements/reactions/ParentNode.html	4/4
-custom-elements/reactions/Range.html	9/10	frames
+custom-elements/reactions/Range.html	10/10
 custom-elements/reactions/Selection.html	1/1
 custom-elements/reactions/ShadowRoot.html	0/3 error	frames
 custom-elements/reactions/customized-builtins/HTMLAreaElement.html	0/16	frames
@@ -242,65 +337,65 @@ custom-elements/reactions/customized-builtins/HTMLTimeElement.html	0/2	frames
 custom-elements/reactions/with-exceptions.html	0/1 error	frames
 custom-elements/registries/Construct.html	0/3	builtins
 custom-elements/registries/CustomElementRegistry-define.html	0/3	builtins
-custom-elements/registries/CustomElementRegistry-initialize.html	0/13	shadow
+custom-elements/registries/CustomElementRegistry-initialize.html	0/13	builtins
 custom-elements/registries/CustomElementRegistry-multi-register.html	0/2	builtins
-custom-elements/registries/CustomElementRegistry-upgrade.html	0/5	shadow
+custom-elements/registries/CustomElementRegistry-upgrade.html	0/5	builtins
 custom-elements/registries/Document-createElement.html	0/0 error	builtins
 custom-elements/registries/Document-createElementNS.html	0/0 error	builtins
 custom-elements/registries/Document-customElementRegistry.html	0/4	frames
 custom-elements/registries/Document-importNode-cross-document.window.html	0/15 error	frames
-custom-elements/registries/Document-importNode-explicit-registry.window.html	0/4	shadow
-custom-elements/registries/Document-importNode.html	0/0 error	shadow
-custom-elements/registries/Element-attachShadow-disabled-shadow.window.html	0/7	shadow
+custom-elements/registries/Document-importNode-explicit-registry.window.html	0/4	builtins
+custom-elements/registries/Document-importNode.html	0/0 error	builtins
+custom-elements/registries/Element-attachShadow-disabled-shadow.window.html	0/7	builtins
 custom-elements/registries/Element-customElementRegistry-exceptions.html	0/3	frames
 custom-elements/registries/Element-customElementRegistry.html	0/11	frames
-custom-elements/registries/Element-innerHTML.html	0/12	shadow
+custom-elements/registries/Element-innerHTML.html	0/12	builtins
 custom-elements/registries/Node-cloneNode.html	0/2	builtins
-custom-elements/registries/ShadowRoot-init-customElementRegistry.html	0/13	shadow
-custom-elements/registries/ShadowRoot-init-declarative.html	0/3	shadow
-custom-elements/registries/ShadowRoot-innerHTML.html	0/4	shadow
+custom-elements/registries/ShadowRoot-init-customElementRegistry.html	0/13	builtins
+custom-elements/registries/ShadowRoot-init-declarative.html	0/3	builtins
+custom-elements/registries/ShadowRoot-innerHTML.html	0/4	builtins
 custom-elements/registries/adoption-before-upgrade.window.html	0/5	frames
 custom-elements/registries/adoption-global-registry.window.html	0/17	frames
 custom-elements/registries/adoption-inherited-scoped-registry.window.html	0/14	frames
 custom-elements/registries/adoption-null-registry-element.window.html	0/3	frames
-custom-elements/registries/adoption-null-registry-shadow-root.window.html	0/7	shadow
+custom-elements/registries/adoption-null-registry-shadow-root.window.html	0/7	builtins
 custom-elements/registries/adoption.window.html	0/36 error	frames
-custom-elements/registries/constructor-direct-call-fallback-registry.window.html	0/2	shadow
+custom-elements/registries/constructor-direct-call-fallback-registry.window.html	0/2	builtins
 custom-elements/registries/constructor-from-another-window.window.html	0/3	frames
 custom-elements/registries/constructor-reentry-createElement.window.html	0/4	builtins
-custom-elements/registries/constructor-reentry-with-different-definition.html	0/4	shadow
+custom-elements/registries/constructor-reentry-with-different-definition.html	0/4	builtins
 custom-elements/registries/define-customized-builtins.html	0/0 error	frames
 custom-elements/registries/define.html	0/0 error	frames
-custom-elements/registries/element-mutation-null-registry-removal.html	0/2	shadow
-custom-elements/registries/element-mutation.html	0/15	shadow
+custom-elements/registries/element-mutation-null-registry-removal.html	0/2	builtins
+custom-elements/registries/element-mutation.html	0/15	builtins
 custom-elements/registries/global-registry-access-timing.window.html	0/16	frames
-custom-elements/registries/global.window.html	0/5	shadow
+custom-elements/registries/global.window.html	0/5	builtins
 custom-elements/registries/initial-about-blank.window.html	0/4	frames
 custom-elements/registries/parser-scoped-registry-will-execute-script.html	0/3 error	frames
 custom-elements/registries/per-document.html	0/4 error	frames
 custom-elements/registries/pseudo-class-defined.window.html	0/3	builtins
 custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute-keep-null.html	1/19 error	frames
 custom-elements/registries/scoped-custom-element-registry-customelementregistry-attribute.html	0/23 error	frames
-custom-elements/registries/scoped-custom-element-registry-serialization.html	4/25	shadow
-custom-elements/registries/scoped-custom-element-registry-xml-serialization.html	0/26	shadow
+custom-elements/registries/scoped-custom-element-registry-serialization.html	4/25	builtins
+custom-elements/registries/scoped-custom-element-registry-xml-serialization.html	0/26	builtins
 custom-elements/registries/scoped-registry-append.html	0/17	frames
 custom-elements/registries/scoped-registry-define-upgrade-criteria.html	1/14 error	frames
 custom-elements/registries/scoped-registry-define-upgrade-order.html	0/7	frames
 custom-elements/registries/scoped-registry-effective-global-registry.html	0/0 error	frames
-custom-elements/registries/scoped-registry-foreign-elements.window.html	0/7	shadow
-custom-elements/registries/scoped-registry-initialize-upgrades.html	0/12	shadow
+custom-elements/registries/scoped-registry-foreign-elements.window.html	0/7	builtins
+custom-elements/registries/scoped-registry-initialize-upgrades.html	0/12	builtins
 custom-elements/registries/scoped-registry-initialize.html	0/0 error	builtins
 custom-elements/registries/scoped-registry-registry-define-get-etc.html	0/7	builtins
-custom-elements/registries/template.window.html	1/10	shadow
-custom-elements/registries/upgrade.html	4/5	shadow
-custom-elements/registries/valid-custom-element-names.html	2262/2371	shadow
+custom-elements/registries/template.window.html	1/10	builtins
+custom-elements/registries/upgrade.html	4/5	builtins
+custom-elements/registries/valid-custom-element-names.html	2262/2371	builtins
 custom-elements/shadow-descendant-lifecycle-order.html	2/2
 custom-elements/state/ElementInternals-states.html	4/4
-custom-elements/state/state-css-selector-invalidation.html	1/6	internals
-custom-elements/state/state-css-selector-nth-of.html	1/3	internals
+custom-elements/state/state-css-selector-invalidation.html	6/6
+custom-elements/state/state-css-selector-nth-of.html	3/3
 custom-elements/state/state-css-selector-shadow-dom.html	3/3
 custom-elements/state/state-css-selector.html	10/10
-custom-elements/state/state-pseudo-class.html	6/8	internals
+custom-elements/state/state-pseudo-class.html	7/8	gap
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html	0/11 error	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html	0/24	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html	0/11 error	frames
@@ -399,7 +494,7 @@ dom/events/click-on-absolute-pseudo.html	0/1	driver
 dom/events/element-click.html	3/3
 dom/events/event-disabled-dynamic.html	1/1
 dom/events/event-global-event-targets.html	5/5
-dom/events/event-global-extra.window.html	0/6 error	frames
+dom/events/event-global-extra.window.html	1/6 error	frames
 dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html	0/1	frames
 dom/events/event-global-is-still-set-when-reporting-exception-onerror.html	0/1	frames
 dom/events/event-global-replaceable.html	2/2
@@ -463,7 +558,7 @@ dom/events/passive-by-default-non-node.html	2/2
 dom/events/passive-by-default.html	100/100
 dom/events/pointer-event-document-move.html	0/1 error	driver
 dom/events/preventDefault-during-activation-behavior.html	1/1
-dom/events/relatedTarget.window.html	1/6	shadow
+dom/events/relatedTarget.window.html	4/6	disputed
 dom/events/remove-all-listeners.html	2/2
 dom/events/scrolling/iframe-chains.html	0/1	driver
 dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html	0/2 error	driver
@@ -536,7 +631,7 @@ dom/nodes/DOMImplementation-createHTMLDocument-with-saved-implementation.html	0/
 dom/nodes/DOMImplementation-createHTMLDocument.html	13/13
 dom/nodes/DOMImplementation-hasFeature.html	137/137
 dom/nodes/Document-URL.html	0/1 error	frames
-dom/nodes/Document-adoptNode-DocumentFragment-with-host.window.html	4/7	shadow
+dom/nodes/Document-adoptNode-DocumentFragment-with-host.window.html	5/7	newer
 dom/nodes/Document-adoptNode.html	7/7
 dom/nodes/Document-base-url-not-live.window.html	0/2 error	frames
 dom/nodes/Document-characterSet-normalization-1.html	0/315 error	frames
@@ -645,7 +740,7 @@ dom/nodes/Node-childNodes-cache-2.html	1/1
 dom/nodes/Node-childNodes-cache.html	1/1
 dom/nodes/Node-childNodes.html	6/6
 dom/nodes/Node-cloneNode-XMLDocument.html	0/1	xml
-dom/nodes/Node-cloneNode-document-allow-declarative-shadow-roots.window.html	0/1	shadow
+dom/nodes/Node-cloneNode-document-allow-declarative-shadow-roots.window.html	0/1	newer
 dom/nodes/Node-cloneNode-document-with-doctype.html	3/3
 dom/nodes/Node-cloneNode-external-stylesheet-no-bc.sub.html	1/1
 dom/nodes/Node-cloneNode-parser-created-names.html	2/2
@@ -697,7 +792,7 @@ dom/nodes/ParentNode-querySelector-dupe-id.html	2/2
 dom/nodes/ParentNode-querySelector-empty-attribute-value.html	2/2
 dom/nodes/ParentNode-querySelector-escapes.html	66/68	surrogates
 dom/nodes/ParentNode-querySelector-external-siblings.html	4/4
-dom/nodes/ParentNode-querySelector-host-pseudo-class.html	0/1	shadow
+dom/nodes/ParentNode-querySelector-host-pseudo-class.html	1/1
 dom/nodes/ParentNode-querySelector-hyphen-prefix.html	4/4
 dom/nodes/ParentNode-querySelector-innerHTML.html	1/1
 dom/nodes/ParentNode-querySelector-invalid-comment-like.html	3/3
@@ -734,7 +829,7 @@ dom/nodes/SameObject-collections.window.html	7/7
 dom/nodes/Text-constructor.html	15/16 error	frames
 dom/nodes/Text-splitText.html	6/6
 dom/nodes/Text-wholeText.html	1/1
-dom/nodes/adoption.window.html	4/6	shadow
+dom/nodes/adoption.window.html	5/6	newer
 dom/nodes/append-on-Document.html	5/5
 dom/nodes/attach-shadow-realm-after-adoption.html	0/0 error	frames
 dom/nodes/attr-identity-preserved-across-gc.html	2/3	frames
@@ -1221,11 +1316,11 @@ html/dom/elements/global-attributes/dataset-set.html	11/11
 html/dom/elements/global-attributes/dataset.html	7/8	svg
 html/dom/elements/global-attributes/dir-assorted.window.html	0/41	svg
 html/dom/elements/global-attributes/dir-auto-div-append-child.html	0/1	layout
-html/dom/elements/global-attributes/dir-auto-dynamic-changes.window.html	0/21	shadow
-html/dom/elements/global-attributes/dir-auto-form-associated.window.html	0/22	internals
+html/dom/elements/global-attributes/dir-auto-dynamic-changes.window.html	0/21	gap
+html/dom/elements/global-attributes/dir-auto-form-associated.window.html	0/22	gap
 html/dom/elements/global-attributes/dir-bdi-script.html	0/1	layout
 html/dom/elements/global-attributes/dir-not-changed-text-input-typing.html	0/1	driver
-html/dom/elements/global-attributes/dir-slots-directionality.html	0/17	shadow
+html/dom/elements/global-attributes/dir-slots-directionality.html	0/17	gap
 html/dom/elements/global-attributes/document-dir.html	3/3
 html/dom/elements/global-attributes/id-attribute.html	17/17
 html/dom/elements/global-attributes/id-name-specialcase.html	5/5
@@ -1363,7 +1458,7 @@ html/semantics/forms/constraints/radio-valueMissing.html	6/6
 html/semantics/forms/constraints/using-form-attribute.html	1/1
 html/semantics/forms/customizable-combobox/customizable-combobox-option-attributes.html	0/1	driver
 html/semantics/forms/form-control-infrastructure/association.window.html	1/1
-html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	4/8	shadow
+html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	8/8
 html/semantics/forms/form-control-infrastructure/form-named-items-non-descendant.html	3/4	gap: Renaming an img associated with a form that isn't its ancestor updates the form's named items assert_equals: expected (object) Element node
 html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	12/12
 html/semantics/forms/form-control-infrastructure/form.html	17/17
@@ -1373,7 +1468,7 @@ html/semantics/forms/form-control-infrastructure/form_owner_and_table_2.html	1/1
 html/semantics/forms/form-control-infrastructure/form_owner_and_table_3.html	1/1
 html/semantics/forms/form-control-infrastructure/parser-reparented-open-element.html	2/2
 html/semantics/forms/form-submission-0/FormDataEvent.window.html	2/2
-html/semantics/forms/form-submission-0/SubmitEvent.window.html	5/7	shadow
+html/semantics/forms/form-submission-0/SubmitEvent.window.html	6/7	newer
 html/semantics/forms/form-submission-0/action-encoding.html	0/1 error	frames
 html/semantics/forms/form-submission-0/constructing-form-data-set.html	9/13 error	frames
 html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html	1/4 error	frames
@@ -1420,7 +1515,7 @@ html/semantics/forms/form-submission-target/rel-form-target.html	0/7 error	refer
 html/semantics/forms/form-submission-target/rel-input-target.html	0/7 error	referrer
 html/semantics/forms/historical-search-event.html	0/1 error	driver
 html/semantics/forms/historical.html	14/15 error	frames
-html/semantics/forms/input-change-event-properties.html	0/11 error	driver
+html/semantics/forms/input-change-event-properties.html	2/11 error	driver
 html/semantics/forms/resetting-a-form/reset-event.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-2.html	1/1
 html/semantics/forms/resetting-a-form/reset-form-event-realm.html	0/1	frames
@@ -1584,7 +1679,7 @@ html/semantics/forms/the-input-element/password.html	5/5
 html/semantics/forms/the-input-element/pattern_attribute.html	4/4
 html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	1/3	gap: <input pattern> supports set difference syntax assert_false: expected false got true
 html/semantics/forms/the-input-element/radio-click-events.html	4/4
-html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	6/8	shadow
+html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	8/8
 html/semantics/forms/the-input-element/radio-double-activate-pseudo.html	0/1 error	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-checked.html	1/5	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-disabled.html	0/1	driver
@@ -2675,7 +2770,7 @@ intersection-observer/visibility-hidden.html	3/3
 intersection-observer/zero-area-element-hidden.html	2/2
 intersection-observer/zero-area-element-visible.html	2/2
 intersection-observer/zoom-scaled-target.html	1/2	layout
-resize-observer/calculate-depth-for-node.html	0/1 error	shadow
+resize-observer/calculate-depth-for-node.html	1/1
 resize-observer/callback-cross-realm-report-exception.html	0/0 error	frames
 resize-observer/change-layout-in-error.html	1/1
 resize-observer/entry-size-arrays-cached.html	0/1	gap: ResizeObserver entry arrays are cached promise_test: Unhandled rejection with value: object "TypeError: undefined is not a function"
@@ -2711,6 +2806,248 @@ resize-observer/svg-with-css-box-001.html	1/3 error	animation
 resize-observer/svg.html	1/2 error	animation
 resize-observer/zoom-fractional.html	0/3	animation
 resize-observer/zoom.html	0/1	layout
+shadow-dom/Document-prototype-adoptNode.html	2/2
+shadow-dom/Document-prototype-currentScript.html	8/8
+shadow-dom/Document-prototype-importNode.html	2/2
+shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html	40/41	gap
+shadow-dom/Element-interface-attachShadow-custom-element.html	4/5 error	builtins
+shadow-dom/Element-interface-attachShadow.html	6/6
+shadow-dom/Element-interface-shadowRoot-attribute.html	3/3
+shadow-dom/Extensions-to-Event-Interface.html	16/16
+shadow-dom/HTMLSlotElement-interface.html	18/18
+shadow-dom/HighlightRegistry-highlightsFromPoint.html	1/4	newer
+shadow-dom/MouseEvent-prototype-offsetX-offsetY.html	1/3	disputed
+shadow-dom/Node-prototype-cloneNode.html	4/4
+shadow-dom/Range-prototype-insertNode.html	1/1
+shadow-dom/ShadowRoot-interface.html	12/12
+shadow-dom/Slottable-mixin.html	4/4
+shadow-dom/assign-slottables-after-removing-shadow-tree-from-document.html	1/1
+shadow-dom/attach-shadow-non-html-namespace.html	304/304
+shadow-dom/attachShadow-with-ShadowRoot.html	2/2
+shadow-dom/build-deep-detached-shadow-then-append-text.html	1/1
+shadow-dom/capturing-and-bubbling-event-listeners-across-shadow-trees.html	5/5
+shadow-dom/declarative/declarative-after-attachshadow.html	1/1
+shadow-dom/declarative/declarative-parser-interaction.html	1/1
+shadow-dom/declarative/declarative-shadow-dom-attachment.html	654/654
+shadow-dom/declarative/declarative-shadow-dom-available-to-element-internals.html	1/1
+shadow-dom/declarative/declarative-shadow-dom-basic.html	22/22
+shadow-dom/declarative/declarative-shadow-dom-opt-in.html	113/120 error	frames
+shadow-dom/declarative/declarative-shadow-dom-repeats-2.html	1/1
+shadow-dom/declarative/declarative-shadow-dom-repeats-slot-assignment.html	2/2
+shadow-dom/declarative/declarative-shadow-dom-repeats.html	3/3
+shadow-dom/declarative/declarative-shadow-dom-serialization.html	2/2
+shadow-dom/declarative/declarative-shadow-dom-slot-assignment-serialization.html	3/3
+shadow-dom/declarative/declarative-shadow-dom-slot-assignment.html	8/8
+shadow-dom/declarative/declarative-shadow-dom-write-to-iframe.html	0/1	frames
+shadow-dom/declarative/declarative-with-disabled-shadow.html	0/1	builtins
+shadow-dom/declarative/gethtml-ordering.html	3/3
+shadow-dom/declarative/gethtml.html	6908/6908
+shadow-dom/declarative/innerhtml-before-closing-tag.html	1/1
+shadow-dom/declarative/innerhtml-on-ordinary-template.html	1/1
+shadow-dom/declarative/move-template-before-closing-tag.html	3/3
+shadow-dom/declarative/script-access.html	2/2
+shadow-dom/dragenter-related-target.html	0/1 error	driver
+shadow-dom/dragleave-related-target.html	0/1 error	driver
+shadow-dom/event-composed-path-after-dom-mutation.html	2/2
+shadow-dom/event-composed-path-with-related-target.html	13/13
+shadow-dom/event-composed-path.html	11/11
+shadow-dom/event-composed.html	9/9
+shadow-dom/event-inside-shadow-tree.html	12/12
+shadow-dom/event-inside-slotted-node.html	20/20
+shadow-dom/event-post-dispatch-listenerless.html	3/3
+shadow-dom/event-post-dispatch-no-listeners.html	5/5
+shadow-dom/event-post-dispatch.html	16/16
+shadow-dom/event-target-during-activation-behavior.html	6/8	gap
+shadow-dom/event-with-related-target.html	18/18
+shadow-dom/execcommand-insertList-in-shadow.html	0/1	driver
+shadow-dom/focus-navigation/delegatesFocus-highlight-sibling.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-radio-group-shadow-roots.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-fallback-default-tabindex.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-fallback.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-nested-2levels.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-nested-delegatesFocus.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-nested-fallback.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-nested.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-shadow-in-fallback.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-shadow-in-slot.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slot-with-tabindex.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slots-in-slot.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-slots.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-web-component-radio.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-navigation-with-delegatesFocus.html	0/16 error	driver
+shadow-dom/focus-navigation/focus-navigation.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-negative-tabindex-at-end-of-shadow-tree.html	0/2 error	driver
+shadow-dom/focus-navigation/focus-nested-slots.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-nested-unassignable-slots.html	0/7 error	driver
+shadow-dom/focus-navigation/focus-reverse-unassignable-slot.html	0/1	driver
+shadow-dom/focus-navigation/focus-reverse-unassigned-slot.html	0/1	driver
+shadow-dom/focus-navigation/focus-unassignable-slot.html	0/1 error	driver
+shadow-dom/focus-navigation/focus-with-negative-index.html	0/2 error	driver
+shadow-dom/focus-navigation/reading-flow/carousel-grid-order.html	0/1	layout
+shadow-dom/focus-navigation/reading-flow/flex-flow.html	0/4 error	layout
+shadow-dom/focus-navigation/reading-flow/flex-visual-fragmentation.html	0/3 error	layout
+shadow-dom/focus-navigation/reading-flow/flex-visual-order.html	0/4 error	layout
+shadow-dom/focus-navigation/reading-flow/flex-visual-wrapped-fragmentation.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-auto-flow-reading-order.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-columns-fragmentation.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-columns.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-001.html	0/3 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-002.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-003.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-004.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-006.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-008.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-012.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-column-reading-flow-013.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-002.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-lanes-row-reading-flow-003.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-across-scopes.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-on-shadow-host.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-pseudo-elements.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-display-contents.html	0/3 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-iframe.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-nested-grids.html	0/3 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-popover.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-position-absolute.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-position-fixed.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order-with-slots.html	0/7 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-order.html	0/4 error	layout
+shadow-dom/focus-navigation/reading-flow/grid-rows.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/normal.html	0/2 error	layout
+shadow-dom/focus-navigation/reading-flow/simplified-layout.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/source-order-invalid.html	0/1 error	layout
+shadow-dom/focus-navigation/reading-flow/source-order-valid.html	0/5 error	layout
+shadow-dom/focus-within-shadow.html	1/1
+shadow-dom/focus/DocumentOrShadowRoot-activeElement.html	6/6
+shadow-dom/focus/ShadowRoot-delegatesFocus.html	3/3
+shadow-dom/focus/blur-on-shadow-host-delegatesFocus.html	2/2
+shadow-dom/focus/click-focus-delegatesFocus-click.html	2/6 error	driver
+shadow-dom/focus/click-focus-delegatesFocus-tabindex-varies.html	0/1 error	driver
+shadow-dom/focus/click-focus-delegatesFocus-tabindex-zero.html	0/1 error	driver
+shadow-dom/focus/click-focus-slot-ancestor.html	0/3	driver
+shadow-dom/focus/delegatesFocus-tabindex-change.html	1/1
+shadow-dom/focus/focus-autofocus.html	5/5
+shadow-dom/focus/focus-click-on-shadow-host.html	0/1 error	driver
+shadow-dom/focus/focus-delegatesFocus-display-contents.html	1/4 error	driver
+shadow-dom/focus/focus-method-delegatesFocus-nested-browsing-context.html	1/1
+shadow-dom/focus/focus-method-delegatesFocus.html	15/15
+shadow-dom/focus/focus-method-with-delegatesFocus.html	8/8
+shadow-dom/focus/focus-preserved-on-slot-reorder.html	1/1
+shadow-dom/focus/focus-pseudo-matches-on-shadow-host.html	0/20 error	driver
+shadow-dom/focus/focus-scroll-under-delegatesFocus.html	0/1 error	driver
+shadow-dom/focus/focus-selector-delegatesFocus.html	12/12
+shadow-dom/focus/focus-shadowhost-display-none.html	0/2 error	driver
+shadow-dom/focus/focus-slot-box-generated-tabindex-0.html	0/1 error	driver
+shadow-dom/focus/focus-tab-on-shadow-host.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-negative-delegatesFocus.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-negative.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-slot-one.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-varying-delegatesFocus.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-varying-tabindex-2.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-varying-tabindex-3.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-varying-tabindex.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-delegatesFocus.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-host-negative.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-host-not-set-scrollable.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-host-not-set.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-host-one.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero-host-scrollable.html	0/1 error	driver
+shadow-dom/focus/focus-tabindex-order-shadow-zero.html	0/1 error	driver
+shadow-dom/focus/text-selection-with-delegatesFocus-on-slotted-content.html	0/1	driver
+shadow-dom/focus/text-selection-with-delegatesFocus-text-control.html	0/1	driver
+shadow-dom/focus/text-selection-with-delegatesFocus.html	0/2	driver
+shadow-dom/form-control-form-attribute.html	3/3
+shadow-dom/getElementById-dynamic-001.html	1/1
+shadow-dom/getElementById-dynamic-002.html	1/1
+shadow-dom/historical.html	5/5
+shadow-dom/imperative-slot-api-cross-shadow-root.html	1/2	disputed
+shadow-dom/imperative-slot-api-disconnected.html	1/1
+shadow-dom/imperative-slot-api-slotchange.html	13/13
+shadow-dom/imperative-slot-api.html	16/16
+shadow-dom/imperative-slot-fallback-clear.html	2/2
+shadow-dom/imperative-slot-initial-fallback.html	2/2
+shadow-dom/imperative-slot-removed-slot-focused-host-removal.html	4/4
+shadow-dom/imperative-slot-reorder-after-removal.html	1/1
+shadow-dom/input-element-list.html	2/2
+shadow-dom/input-type-radio.html	1/1
+shadow-dom/inserting-fragment-under-shadow-host.html	1/1
+shadow-dom/leaktests/get-elements.html	5/5
+shadow-dom/leaktests/html-collection.html	7/9	gap
+shadow-dom/leaktests/selection.html	0/1 error	driver
+shadow-dom/leaktests/window-frames.html	0/1	frames
+shadow-dom/manual-slot-assignment-with-details.html	1/1
+shadow-dom/offsetParent-across-shadow-boundaries.html	14/22	layout
+shadow-dom/offsetTop-offsetLeft-across-shadow-boundaries.html	3/3
+shadow-dom/retarget-cross-document-shadow-root.html	0/6	newer
+shadow-dom/scroll-restore-shadow.html	1/1
+shadow-dom/scroll-to-the-fragment-in-shadow-tree.html	10/10
+shadow-dom/shadow-root-clonable.html	6/6
+shadow-dom/slot-assignment-node-moved-by-script-during-insertion.html	1/1
+shadow-dom/slot-moved-across-documents-style-recalc.html	1/3	frames
+shadow-dom/slot-reconciliation-at-node-removal.html	1/1
+shadow-dom/slotchange-customelements.html	1/1
+shadow-dom/slotchange-event.html	32/32
+shadow-dom/slotchange.html	17/17
+shadow-dom/slots-fallback-in-document.html	2/2
+shadow-dom/slots-fallback.html	13/13
+shadow-dom/slots-outside-shadow-dom.html	1/1
+shadow-dom/slots.html	26/26
+shadow-dom/touch-event-retargeting-leak.html	0/2	driver
+shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes/test-006.html	1/1
+shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods/test-001.html	1/1
+shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods/test-002.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/activeElement-confirm-return-null.html	0/3	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-007.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-009.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-010.html	0/2	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-011.html	0/2	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-012.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-013.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-001.html	2/2
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-004.html	0/1	frames
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-006.html	2/2
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-007.html	2/2
+shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-010.html	0/1	frames
+shadow-dom/untriaged/events/event-dispatch/test-002.html	0/1	frames
+shadow-dom/untriaged/events/event-dispatch/test-003.html	0/1	frames
+shadow-dom/untriaged/events/event-retargeting/test-001.html	0/2 error	frames
+shadow-dom/untriaged/events/event-retargeting/test-003.html	0/1	frames
+shadow-dom/untriaged/events/retargeting-focus-events/test-001.html	0/6	frames
+shadow-dom/untriaged/events/retargeting-focus-events/test-002.html	0/1	frames
+shadow-dom/untriaged/events/retargeting-focus-events/test-003.html	0/1	frames
+shadow-dom/untriaged/events/retargeting-relatedtarget/test-001.html	0/1	frames
+shadow-dom/untriaged/events/retargeting-relatedtarget/test-002.html	0/1	frames
+shadow-dom/untriaged/events/retargeting-relatedtarget/test-003.html	0/1	frames
+shadow-dom/untriaged/events/test-001.html	0/1 error	frames
+shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-001.html	2/2
+shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-002.html	3/3
+shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-003.html	0/1	frames
+shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements/test-001.html	0/1	frames
+shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements/test-002.html	0/1	frames
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html	13/14	frames
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-002.html	3/3
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-001.html	6/6
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-002.html	18/18
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/selectors-api-001.html	2/2
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/selectors-api-002.html	2/2
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/shadow-root-001.html	4/4
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-005.html	2/2
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-007.html	2/2
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-009.html	14/14
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-011.html	0/1	frames
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-001.html	1/1
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-002.html	8/8
+shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-003.html	111/111
+shadow-dom/untriaged/styles/test-001.html	0/2	frames
+shadow-dom/untriaged/styles/test-003.html	0/3	frames
+shadow-dom/untriaged/styles/test-005.html	0/1	frames
+shadow-dom/untriaged/styles/test-008.html	0/1	frames
+shadow-dom/untriaged/user-interaction/active-element/test-001.html	0/1	frames
+shadow-dom/untriaged/user-interaction/active-element/test-002.html	0/1	frames
+shadow-dom/untriaged/user-interaction/editing/inheritance-of-content-editable-001.html	0/3	frames
+shadow-dom/untriaged/user-interaction/ranges-and-selections/test-001.html	0/2	frames
+shadow-dom/untriaged/user-interaction/ranges-and-selections/test-002.html	0/2	frames
+shadow-dom/wheel-event-related-target.html	0/1	driver
 url/IdnaTestV2-removed.any.html	14/21	idna
 url/IdnaTestV2.any.html	1701/2676	idna
 url/a-element-origin.html	470/471	idna
