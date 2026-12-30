@@ -532,13 +532,15 @@ const Builder = struct {
                     text = b.doc.attr(id, "value") orelse "";
                 } else if (eq(kind, "file")) {
                     text = "Choose file";
-                } else if (!eq(kind, "password")) {
-                    text = b.doc.attr(id, "value") orelse "";
-                    if (text.len == 0) text = b.doc.attr(id, "placeholder") orelse "";
+                } else {
+                    text = b.doc.liveValue(id) orelse b.doc.attr(id, "value") orelse "";
+                    if (text.len == 0) {
+                        text = b.doc.attr(id, "placeholder") orelse "";
+                    } else if (eq(kind, "password")) text = try b.dots(text);
                 }
             },
             .textarea => {
-                text = try b.doc.textContent(id, b.t.arena);
+                text = b.doc.liveValue(id) orelse try b.doc.textContent(id, b.t.arena);
                 if (text.len == 0) text = b.doc.attr(id, "placeholder") orelse "";
             },
             .select => text = try b.selected(id),
@@ -572,13 +574,21 @@ const Builder = struct {
         return out;
     }
 
+    fn dots(b: *Builder, s: []const u8) Allocator.Error![]const u8 {
+        const n = std.unicode.utf8CountCodepoints(s) catch s.len;
+        const out = try b.t.arena.alloc(u8, n * "\u{2022}".len);
+        for (0..n) |i| out[i * 3 ..][0..3].* = "\u{2022}".*;
+        return out;
+    }
+
     fn selected(b: *Builder, id: NodeId) Allocator.Error![]const u8 {
         var first: NodeId = dom.none;
         var pick: NodeId = dom.none;
         var c = b.doc.nextInTree(id, id);
         while (c != dom.none) : (c = b.doc.nextInTree(c, id)) if (b.doc.isHtml(c, .option)) {
             if (first == dom.none) first = c;
-            if (b.doc.attr(c, "selected") != null) pick = c;
+            if (b.doc.isChecked(c)) pick = c;
+            if (b.doc.controls.get(c)) |x| if (x.indeterminate) return "";
         };
         if (pick == dom.none) pick = first;
         if (pick == dom.none) return "";

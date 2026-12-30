@@ -451,7 +451,8 @@ const Builder = struct {
             } else try b.boxPaint(s, &f, n.node);
         }
         if (visible) try b.borders(n, s, r);
-        if (n.node != dom.none and b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null) try b.add(r, .hit, n.node);
+        // With scripts, anything may be waiting for a click.
+        if (n.node != dom.none and visible and (b.doc.heap != null or b.doc.isHtml(n.node, .a) and b.doc.attr(n.node, "href") != null)) try b.add(r, .hit, n.node);
         if (n.has_marker and visible) try b.marker(n, x, y);
     }
 
@@ -1077,7 +1078,7 @@ const Builder = struct {
             const kind = b.doc.attr(n.node, "type") orelse "";
             const round = std.ascii.eqlIgnoreCase(kind, "radio");
             if (round or std.ascii.eqlIgnoreCase(kind, "checkbox")) {
-                return b.add(r, .{ .checkbox = .{ .round = round, .checked = b.doc.attr(n.node, "checked") != null } }, n.node);
+                return b.add(r, .{ .checkbox = .{ .round = round, .checked = b.doc.isChecked(n.node) } }, n.node);
             }
         }
         if (n.text.len > 0) {

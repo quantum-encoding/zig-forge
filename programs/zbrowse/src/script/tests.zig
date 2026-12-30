@@ -446,14 +446,57 @@ const Live = struct {
         switch (m) {
             .log => |x| try l.log.print(testing.allocator, "{s}{d}:{s}\n", .{ @tagName(x.level)[0..1], x.line, x.text }),
             .ended => |s| try l.log.print(testing.allocator, "ended:{s}\n", .{s}),
+            .navigate => |x| try l.log.print(testing.allocator, "n:go {s}{s}\n", .{ x.url, if (x.replace) " instead" else "" }),
+            .address => |x| try l.log.print(testing.allocator, "a:{t} {s}\n", .{ x.how, x.url }),
+            .go => |n| try l.log.print(testing.allocator, "a:beyond {d}\n", .{n}),
             else => {},
         }
     }
 
-    fn heightOf(l: *Live, id: []const u8) !f32 {
+    fn rectOf(l: *Live, id: []const u8) !@import("view.zig").Rect {
         const d = &l.engine.page.doc;
-        for (d.nodes.items, 0..) |*n, i| if (n.kind == .element) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return (try l.engine.view.rect(@intCast(i))).h;
+        for (d.nodes.items, 0..) |*n, i| if (n.kind == .element) if (d.attr(@intCast(i), "id")) |x| if (std.mem.eql(u8, x, id)) return l.engine.view.rect(@intCast(i));
         return error.NoSuchElement;
+    }
+
+    fn heightOf(l: *Live, id: []const u8) !f32 {
+        return (try l.rectOf(id)).h;
+    }
+
+    /// Click the middle of the element with this `id`, as a user does.
+    fn click(l: *Live, id: []const u8) !void {
+        const r = try l.rectOf(id);
+        const x = r.x + r.w / 2 - l.engine.world.scroll[0];
+        const y = r.y + r.h / 2 - l.engine.world.scroll[1];
+        _ = l.engine.give(.{ .press = .{ .x = x, .y = y } });
+        _ = l.engine.give(.{ .release = .{ .x = x, .y = y } });
+        l.run();
+    }
+
+    fn @"type"(l: *Live, s: []const u8) void {
+        var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+        while (it.nextCodepointSlice()) |c| {
+            _ = l.engine.give(.{ .key_down = .{ .key = c, .text = c } });
+            _ = l.engine.give(.{ .key_up = .{ .key = c } });
+        }
+        l.run();
+    }
+
+    fn press(l: *Live, name: []const u8) void {
+        _ = l.engine.give(.{ .key_down = .{ .key = name } });
+        _ = l.engine.give(.{ .key_up = .{ .key = name } });
+        l.run();
+    }
+
+    /// Everything that is due, without moving the clock.
+    fn run(l: *Live) void {
+        while (l.engine.turn()) {}
+    }
+
+    /// The log since the last call must be `want`, lines ending in `|`.
+    fn expect(l: *Live, want: []const u8) !void {
+        try testing.expectEqualStrings(want, try l.plain());
+        l.log.clearRetainingCapacity();
     }
 };
 
@@ -590,4 +633,147 @@ test "timers, tasks, microtasks and frames in the order of the standard" {
         if (@mod(l.clock, 15) == 0) e.frame();
     }
     try testing.expectEqualStrings("end|micro 1|caught|micro 2|content interactive|load complete|show|t0|micro of t0|t0b arg|message {\"a\":[1,\"1970-01-01T00:00:00.000Z\"]}|Uncaught Error: lost|t10|frame number|t20|frame 2|i1|i2|i3|text|", try l.plain());
+}
+
+const to_console = "<script>const log = (...a) => console.log(...a), $ = id => document.getElementById(id);</script>";
+
+test "the mouse: what is hit, in which order events come, and what a click does" {
+    const l = try Live.open("<!doctype html><style>* { margin: 0 } div, button, a, label { display: block; height: 20px } #over { position: absolute; top: 0; left: 0; width: 400px; height: 300px; pointer-events: none }</style>" ++ to_console ++
+        \\<div id=out><div id=in>text</div></div><button id=b>press</button><a id=a href="/next?x=1#y">link</a><a id=h href="#in">here</a><a id=stop href="/no">no</a>
+        \\<label id=lab>label <input type=checkbox id=c></label><button id=off disabled>off</button><div id=over></div>
+        \\<script>
+        \\for (const k of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) $('out').addEventListener(k, e => log(k, e.target.id, e.currentTarget.id, e.eventPhase, e.isTrusted, e.button, e.buttons));
+        \\$('b').onclick = function (e) { log('b', this === e.target, e instanceof PointerEvent, e.clientX, e.offsetY, e.detail); return false };
+        \\$('stop').addEventListener('click', e => e.preventDefault()); document.addEventListener('click', e => log('doc', e.target.id, e.defaultPrevented), false);
+        \\$('c').addEventListener('change', e => log('change', e.target.checked)); $('c').addEventListener('input', e => log('input', e.target.checked));
+        \\addEventListener('hashchange', e => log('hash', location.hash, new URL(e.oldURL).hash === '')); $('off').onclick = () => log('never');
+        \\</script>
+    );
+    defer l.close();
+    try l.click("in");
+    try l.expect("pointerdown in out 3 true 0 1|mousedown in out 3 true 0 1|pointerup in out 3 true 0 0|mouseup in out 3 true 0 0|click in out 3 true 0 0|doc in false|");
+    try l.click("b");
+    try l.expect("b true true 200 10 1|doc b true|");
+    try l.click("a");
+    try l.expect("doc a false|go http://localhost:3000/next?x=1#y|");
+    try l.click("stop");
+    try l.expect("doc stop true|");
+    try l.click("h");
+    try l.expect("doc h false|push http://localhost:3000/#in|hash #in true|");
+    try l.click("lab");
+    try l.expect("doc lab false|doc c false|input true|change true|");
+    try l.click("c");
+    try l.expect("doc c false|input false|change false|");
+    try l.click("off");
+    try l.expect("");
+}
+
+test "checkboxes and radio buttons go back when the click is refused" {
+    const l = try Live.open("<!doctype html>" ++ to_console ++
+        \\<input type=checkbox id=c><input type=radio name=r id=r1 checked><input type=radio name=r id=r2><details id=d><summary id=s>more</summary><p id=p>x</p></details>
+        \\<script>let no = true; for (const id of ['c', 'r2']) $(id).addEventListener('click', e => { log(id, e.target.checked, $('r1').checked); if (no) e.preventDefault() });
+        \\$('d').addEventListener('toggle', () => log('toggle', $('d').open))</script>
+    );
+    defer l.close();
+    try l.click("c");
+    try l.click("r2");
+    try l.expect("c true true|r2 true false|");
+    const w = &l.engine.world;
+    l.engine.task({}, struct {
+        fn run(_: void, x: *World) bind.Error!void {
+            _ = try x.runSource("log($('c').checked, $('r1').checked, $('r2').checked); no = false", "", 1);
+        }
+    }.run);
+    try l.expect("false true false|");
+    try l.click("r2");
+    try l.expect("r2 true false|");
+    try testing.expect(w.doc.attr(1, "checked") == null);
+    try l.click("s");
+    try l.expect("toggle true|");
+    try testing.expect(try l.heightOf("p") > 0);
+}
+
+test "typing: keys, input, change, focus and forms" {
+    const l = try Live.open("<!doctype html>" ++ to_console ++
+        \\<form id=f action="/find"><input id=q name=q value="a" maxlength=6><input id=n name=n type=number><select id=s name=s><option>one<option value=2 selected>two</select><textarea id=t name=t></textarea>
+        \\<input type=checkbox name=c checked><button id=go name=go value=1>Go</button></form><p id=out></p>
+        \\<script>for (const k of ['focusin', 'focusout', 'input', 'change', 'submit']) document.addEventListener(k, e => log(k, e.target.id, String(e.target.value).replace('\n', '/'), e.data === undefined ? '' : e.data));
+        \\$('q').addEventListener('keydown', e => { log('down', e.key, e.keyCode); if (e.key == 'x') e.preventDefault() }); $('q').addEventListener('input', e => $('out').textContent = $('q').value)</script>
+    );
+    defer l.close();
+    try l.click("q");
+    try l.expect("focusin q a |");
+    l.type("bx\u{e9}");
+    try l.expect("down b 66|input q ab b|down x 88|down \u{e9} 0|input q ab\u{e9} \u{e9}|");
+    l.press("ArrowLeft");
+    l.press("Backspace");
+    try l.expect("down ArrowLeft 37|down Backspace 8|input q a\u{e9} null|");
+    l.type("12345678");
+    l.log.clearRetainingCapacity();
+    try testing.expectEqualStrings("a1234\u{e9}", l.engine.page.doc.liveValue(l.engine.page.doc.deref(l.engine.page.doc.focus)).?);
+    l.press("Tab");
+    try l.expect("down Tab 9|change q a1234\u{e9} |focusout q a1234\u{e9} |focusin n  |");
+    l.type("4");
+    l.press("Tab");
+    l.press("ArrowUp");
+    try l.expect("input n 4 4|change n 4 |focusout n 4 |focusin s 2 |input s one |change s one |");
+    l.press("Tab");
+    l.type("x");
+    l.press("Enter");
+    l.type("y");
+    try l.expect("focusout s one |focusin t  |input t x x|input t x/ null|input t x/y y|");
+    try l.click("go");
+    try l.expect("change t x/y |focusout t x/y |focusin go 1 |submit f undefined |go http://localhost:3000/find?q=a1234%C3%A9&n=4&s=one&t=x%0Ay&c=on&go=1|");
+}
+
+test "history, location and the address of the page" {
+    const l = try Live.from(testing.allocator, "<!doctype html>" ++ to_console ++
+        \\<a id=a href="other">x</a><script>
+        \\addEventListener('popstate', e => log('pop', JSON.stringify(e.state), location.pathname, e.state === history.state));
+        \\log(location.href, location.origin, location.host, location.pathname, location.search, location.hash, history.length, history.state);
+        \\const s = { a: [1] }; history.pushState(s, '', '/one?q=2'); s.a.push(2); log(history.length, JSON.stringify(history.state), document.URL, $('a').href);
+        \\history.replaceState(2, '', 'two#z'); log(history.length, history.state, location.hash);
+        \\for (const u of ['http://localhost:3001/', 'https://localhost:3000/', 'http://example.com/']) try { history.pushState(1, '', u); log('shown', u) } catch (e) { log(e.name) }
+        \\log(String(window.location === location && document.location === location), location.toString()); history.back(); log('not yet');
+        \\</script>
+    , "http://localhost:3000/app/index.html?x#h", .this_computer);
+    defer l.close();
+    l.run();
+    try l.expect("http://localhost:3000/app/index.html?x#h http://localhost:3000 localhost:3000 /app/index.html ?x #h 1 null|" ++
+        "push http://localhost:3000/one?q=2|2 {\"a\":[1]} http://localhost:3000/one?q=2 http://localhost:3000/other|" ++
+        "replace http://localhost:3000/two#z|2 2 #z|SecurityError|SecurityError|SecurityError|true http://localhost:3000/two#z|not yet|" ++
+        "moved http://localhost:3000/app/index.html?x#h|pop null /app/index.html true|");
+    _ = l.engine.give(.{ .go = 1 });
+    try l.expect("pop 2 /two true|");
+}
+
+test "a page cannot fill the memory with addresses, or leave for other schemes" {
+    const l = try Live.open("<!doctype html>" ++ to_console ++
+        \\<script>let n = 0; try { for (;;) { history.replaceState(null, '', '/' + 'x'.repeat(60000) + n); n++ } } catch (e) { log(e.name, n < 200) }
+        \\location.href = 'file:///etc/passwd'; location.href = 'data:text/html,x'; document.cookie = 'a=1'; log(document.cookie === '', typeof localStorage, typeof XMLHttpRequest)</script>
+    );
+    defer l.close();
+    const s = try l.plain();
+    try testing.expect(std.mem.endsWith(u8, s, "SecurityError true|Only http and https addresses are opened|Only http and https addresses are opened|Cookie not set: cookies are not supported|true undefined undefined|"));
+}
+
+test "URL and URLSearchParams" {
+    const p = try Page.open("<!doctype html>", false);
+    defer p.close();
+    try p.run("var u = new URL('../b?x=1&y=2#z', 'https://me:pw@example.com:8080/a/c/d'); [u.href, u.origin, u.protocol, u.username, u.password, u.host, u.hostname, u.port, u.pathname, u.search, u.hash].join(' ')", "https://me:pw@example.com:8080/a/b?x=1&y=2#z https://example.com:8080 https: me pw example.com:8080 example.com 8080 /a/b ?x=1&y=2 #z");
+    try p.run("u.searchParams.append('x', 'a b&\u{e9}'); u.searchParams.delete('y'); [u.search, u.searchParams.getAll('x').join('|'), u.searchParams.has('y')].join(' ')", "?x=1&x=a+b%26%C3%A9 1|a b&\u{e9} false");
+    try p.run("u.search = '?q=2'; u.port = '443'; u.hash = ''; u.pathname = 'k l?'; u.username = ''; u.password = ''; [u.href, [...u.searchParams].join(';')].join(' ')", "https://example.com/k%20l%3F?q=2 q,2");
+    try p.run("[URL.canParse('x'), URL.canParse('x', 'http://a/'), URL.parse('::'), (() => { try { new URL('nope') } catch (e) { return e.name } })()].join()", "false,true,,TypeError");
+    try p.run("var s = new URLSearchParams({ b: 1, a: 'z' }); s.append('b', 2); s.sort(); [s, s.size, [...s.keys()], new URLSearchParams([['x', 'y']]), new URLSearchParams('?a=%zz&b+c=d')].join(' ')", "a=z&b=1&b=2 3 a,b,b x=y a=%25zz&b+c=d");
+}
+
+test "windows: media queries, sizes, and the objects there is one of" {
+    const l = try Live.open("<!doctype html>" ++ to_console ++
+        \\<script>const q = matchMedia('(min-width: 500px)'); q.addEventListener('change', e => log('change', e.matches, q.matches, e.media)); addEventListener('resize', () => log('resize', innerWidth));
+        \\log(q.matches, matchMedia('(prefers-color-scheme: dark)').matches, navigator === window.navigator, performance.now() >= 0, document.defaultView === window, document.activeElement === document.body, new Image(3).width, new Option('t', 'v').value)</script>
+    );
+    defer l.close();
+    try l.expect("false false true true true true 3 v|");
+    l.engine.resize(.{ .width = 600, .height = 300 });
+    try l.expect("resize 600|change true true (min-width: 500px)|");
 }

@@ -227,6 +227,8 @@ pub const Control = struct {
     value: ?[]const u8 = null,
     checked: ?bool = null,
     indeterminate: bool = false,
+    /// A dialog opened with `showModal`.
+    modal: bool = false,
     /// The selected part of the text, in UTF-16 units; null for the end.
     selection: ?[2]u32 = null,
     /// What `setCustomValidity` said. Owned by `Document.heap`.
@@ -266,6 +268,8 @@ pub const Document = struct {
     names: std.StringHashMapUnmanaged(void) = .empty,
     /// State of form controls that is not in the tree. Allocated from `heap`.
     controls: std.AutoHashMapUnmanaged(NodeId, Control) = .empty,
+    /// A `base` element was made at some time, so the tree must be asked for one.
+    has_base: bool = false,
     focus: Ref = .{},
     hover: Ref = .{},
     active: Ref = .{},
@@ -287,6 +291,7 @@ pub const Document = struct {
 
     pub fn create(d: *Document, n: Node) Error!NodeId {
         if (d.alive >= d.max_nodes) return error.TooManyNodes;
+        if (n.tag == .base and n.kind == .element) d.has_base = true;
         d.alive += 1;
         if (d.free != none) {
             const id = d.free;

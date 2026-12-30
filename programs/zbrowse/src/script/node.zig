@@ -10,6 +10,7 @@ const exception = @import("exception.zig");
 const geometry = @import("geometry.zig");
 const handlers = @import("handlers.zig");
 const select = @import("select.zig");
+const window = @import("window.zig");
 const world = @import("world.zig");
 const js = bind.js;
 const World = world.World;
@@ -710,7 +711,7 @@ pub const interfaces = [_]bind.Interface{
     .{ .id = .ProcessingInstruction, .parent = .CharacterData },
     .{ .id = .DocumentType, .parent = .Node, .methods = &child_methods },
     .{ .id = .DocumentFragment, .parent = .Node, .construct = constructData, .construct_magic = @intFromEnum(dom.Kind.fragment), .attributes = &collection.parent_attributes, .methods = &(parent_methods ++ select.parent_methods) },
-    .{ .id = .Document, .parent = .Node, .attributes = &(collection.parent_attributes ++ element.document_attributes ++ handlers.for_document), .methods = &(parent_methods ++ select.parent_methods ++ collection.search_methods ++ element.document_methods) },
+    .{ .id = .Document, .parent = .Node, .attributes = &(collection.parent_attributes ++ element.document_attributes ++ handlers.for_document ++ window.document_attributes), .methods = &(parent_methods ++ select.parent_methods ++ collection.search_methods ++ element.document_methods ++ window.document_methods) },
     .{ .id = .HTMLDocument, .parent = .Document },
     .{
         .id = .Element,

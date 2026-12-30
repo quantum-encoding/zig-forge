@@ -24,6 +24,7 @@ pub const Name = enum(u8) {
     AbortError = 20,
     URLMismatchError = 21,
     QuotaExceededError = 22,
+    TypeMismatchError = 17,
     TimeoutError = 23,
     InvalidNodeTypeError = 24,
     DataCloneError = 25,

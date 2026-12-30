@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
+const render = @import("../paint/render.zig");
 const box = @import("../layout/box.zig");
 const list = @import("../paint/list.zig");
 const effects = @import("../css/effects.zig");
@@ -104,6 +105,7 @@ pub const View = struct {
         const p = v.page;
         const a = p.arena.allocator();
         const d = &p.doc;
+        _ = try v.world.base();
         p.order.clearRetainingCapacity();
         p.node_images.clearRetainingCapacity();
         p.declares_dark = false;
@@ -352,6 +354,30 @@ pub const View = struct {
         if (id >= v.boxes.items.len) return false;
         const f = v.flat.items[id];
         return v.boxes.items[id] != box.none or f.w != 0 or f.h != 0;
+    }
+
+    /// The topmost element at a place in the window, or `none`.
+    pub fn elementAt(v: *View, x: f32, y: f32) !NodeId {
+        const p = try v.fresh();
+        const d = &p.doc;
+        const l = &p.display;
+        const at: render.View = .{ .scale = 1, .x = v.world.scroll[0], .y = v.world.scroll[1], .area = .{ .x = 0, .y = 0, .w = 0, .h = 0 } };
+        const offsets: render.ScrollOffsets = .empty;
+        var n = l.items.len;
+        while (n > 0) {
+            n -= 1;
+            const i = &l.items[n];
+            if (i.node == dom.none or i.kind == .push or i.kind == .pop or i.kind == .shadow) continue;
+            const q = render.fromView(l, i, at, &offsets, x, y) orelse continue;
+            if (!i.rect.contains(q[0], q[1])) continue;
+            var id = i.node;
+            while (id != dom.none and d.get(id).kind != .element) id = d.get(id).parent;
+            if (id == dom.none) continue;
+            if (id < p.styles.of.len) if (p.styles.get(id)) |s| if (s.pointer_events == .none) continue;
+            return id;
+        }
+        const root = d.find(.html);
+        return if (root != dom.none and d.isConnected(root)) root else dom.none;
     }
 
     /// Good until the page changes.

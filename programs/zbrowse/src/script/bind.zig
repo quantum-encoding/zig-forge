@@ -122,6 +122,7 @@ pub const Id = enum {
     History,
     Navigator,
     Screen,
+    VisualViewport,
     Performance,
     MediaQueryList,
     Selection,
@@ -164,6 +165,7 @@ pub const Id = enum {
     URLSearchParams,
     TextEncoder,
     TextDecoder,
+    Crypto,
     Headers,
     Request,
     Response,
@@ -176,6 +178,7 @@ pub const Id = enum {
     CustomElementRegistry,
     ReadableStream,
     ReadableStreamDefaultReader,
+    ReadableStreamDefaultController,
     DOMParser,
     XMLSerializer,
 };

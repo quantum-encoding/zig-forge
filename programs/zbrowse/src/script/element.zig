@@ -716,6 +716,11 @@ fn setTitle(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+/// The `body` or `frameset` of a document, or `none`.
+pub fn bodyOf(d: *const dom.Document, doc: NodeId) NodeId {
+    return childOf(d, doc, .body);
+}
+
 // ---- tables ---------------------------------------------------------------------------------------------------------------
 
 fn method(comptime E: type, comptime f: js.NativeFn, comptime name: []const u8, comptime len: u32) bind.Method {

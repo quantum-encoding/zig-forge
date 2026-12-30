@@ -1,0 +1,698 @@
+//! The window and what hangs on it: `location`, `history`, `navigator`, `screen`, `performance`,
+//! `matchMedia`, and the document's side of the window. HTML §7.
+
+const std = @import("std");
+const dom = @import("../html/dom.zig");
+const url_mod = @import("../url.zig");
+const sheet = @import("../css/sheet.zig");
+const address = @import("address.zig");
+const bind = @import("bind.zig");
+const clone = @import("clone.zig");
+const console = @import("console.zig");
+const element = @import("element.zig");
+const events = @import("events.zig");
+const exception = @import("exception.zig");
+const geometry = @import("geometry.zig");
+const node = @import("node.zig");
+const policy = @import("policy.zig");
+const reflect = @import("reflect.zig");
+const world = @import("world.zig");
+const js = bind.js;
+const World = world.World;
+const Value = js.Value;
+const Runtime = js.Runtime;
+const Call = js.Call;
+const Error = bind.Error;
+const NodeId = dom.NodeId;
+const Url = url_mod.Url;
+const none = dom.none;
+
+/// The entries of the session history this page made, from the one it was loaded into.
+pub const History = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    at: usize = 0,
+    /// Entries of the window before the page's own.
+    before: u32 = 0,
+    /// Bytes of all addresses the page has shown. They stay in the page's memory.
+    bytes: usize = 0,
+
+    pub const Entry = struct {
+        /// From the page's arena.
+        url: Url,
+        state: Value = .null,
+        scroll: [2]f32 = .{ 0, 0 },
+    };
+
+    pub fn trace(h: *const History, heap: *js.Heap) void {
+        for (h.entries.items) |e| heap.visitValue(e.state);
+    }
+
+    pub fn deinit(h: *History, w: *World) void {
+        h.entries.deinit(w.a);
+    }
+};
+
+/// The page's first entry is made when something first asks.
+fn history(w: *World) Error!*History {
+    const h = &w.history;
+    if (h.entries.items.len == 0) try h.entries.append(w.a, .{ .url = w.page_url.* });
+    return h;
+}
+
+/// Show `u` as the page's address.
+fn show(w: *World, u: *const Url) void {
+    const v = w.view orelse return;
+    v.page.url = u.*;
+    w.page_url = &v.page.url;
+    w.base_seen = null;
+    // `:target` and relative addresses may read differently.
+    w.version += 1;
+}
+
+/// Add an entry, or take the place of the present one.
+fn enter(w: *World, u: *const Url, state: Value, replace: bool) Error!void {
+    const v = w.view orelse return;
+    const h = try history(w);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const s = try u.toString(arena.allocator());
+    h.bytes += s.len;
+    if (h.bytes > policy.limits.address_bytes or !replace and h.at + 1 >= policy.limits.history) {
+        return exception.throw(w, .SecurityError, "The page has changed its address too often", .{});
+    }
+    const own = try address.copy(v.page.arena.allocator(), u);
+    if (!replace) {
+        h.entries.items[h.at].scroll = w.scroll;
+        h.entries.shrinkRetainingCapacity(h.at + 1);
+        try h.entries.append(w.a, .{ .url = own, .state = state });
+        h.at += 1;
+    } else {
+        h.entries.items[h.at].url = own;
+        h.entries.items[h.at].state = state;
+    }
+    show(w, &own);
+    try w.host.post(w.host.ctx, .{ .address = .{ .url = s, .how = if (replace) .replace else .push } });
+}
+
+const Move = enum { back, forward, go, pushState, replaceState };
+
+fn move(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const what: Move = @enumFromInt(c.native().magic);
+    switch (what) {
+        .back, .forward, .go => {
+            const by: i32 = switch (what) {
+                .back => -1,
+                .forward => 1,
+                else => try bind.long(rt, c.arg(0)),
+            };
+            if (by == 0) try reload(w) else try w.loop.post(w, .{ .run = traverseTask, .a = bind.number(by) });
+        },
+        .pushState, .replaceState => {
+            try bind.need(rt, c, 2);
+            const state = try clone.copy(w, c.args[0]);
+            try rt.rootValue(state);
+            var arena: std.heap.ArenaAllocator = .init(w.a);
+            defer arena.deinit();
+            const a = arena.allocator();
+            var u = w.page_url.*;
+            if (!c.arg(2).isNullish()) {
+                const t = try bind.text(rt, c.args[2]);
+                defer t.deinit();
+                const want = try reflect.resolve(w, a, t.s);
+                if (want == null or !policy.mayShow(w.page_url, &want.?))
+                    return exception.throw(w, .SecurityError, "'{s}' cannot be shown as the address of this page", .{t.s[0..@min(t.s.len, 200)]});
+                u = want.?;
+            }
+            try enter(w, &u, state, what == .replaceState);
+        },
+    }
+    return .undefined;
+}
+
+fn traverseTask(w: *World, by: Value, _: Value) Error!void {
+    try traverse(w, @intFromFloat(by.number), true);
+}
+
+/// Go to another entry the page made; beyond those the host decides. `tell`: the host does not
+/// know yet.
+pub fn traverse(w: *World, by: i32, tell: bool) Error!void {
+    const h = try history(w);
+    const to = @as(i64, @intCast(h.at)) + by;
+    if (to < 0 or to >= h.entries.items.len) {
+        if (tell) try w.host.post(w.host.ctx, .{ .go = by });
+        return;
+    }
+    const rt = w.rt;
+    h.entries.items[h.at].scroll = w.scroll;
+    const old = w.page_url.*;
+    h.at = @intCast(to);
+    const e = h.entries.items[h.at];
+    show(w, &e.url);
+    if (tell) {
+        var arena: std.heap.ArenaAllocator = .init(w.a);
+        defer arena.deinit();
+        try w.host.post(w.host.ctx, .{ .address = .{ .url = try e.url.toString(arena.allocator()), .how = .moved, .by = by } });
+    }
+    try rt.rootValue(e.state);
+    const ev = try events.create(w, .PopStateEvent, "popstate", .{});
+    ev.set(.PopStateEvent, "state", e.state);
+    _ = try events.dispatch(w, ev, w.window.object);
+    if (!same(old.fragment, e.url.fragment)) try hashChanged(w, &old, &e.url);
+    if (w.scroll_by_page == .auto) try geometry.scrollTo(w, e.scroll[0], e.scroll[1]);
+}
+
+fn same(x: ?[]const u8, y: ?[]const u8) bool {
+    if (x == null or y == null) return x == null and y == null;
+    return std.mem.eql(u8, x.?, y.?);
+}
+
+fn hashChanged(w: *World, old: *const Url, new: *const Url) Error!void {
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const e = try events.create(w, .HashChangeEvent, "hashchange", .{});
+    e.set(.HashChangeEvent, "oldURL", try bind.string(w.rt, try old.toString(arena.allocator())));
+    e.set(.HashChangeEvent, "newURL", try bind.string(w.rt, try new.toString(arena.allocator())));
+    _ = try events.dispatch(w, e, w.window.object);
+}
+
+/// Follow an address, as a link or `location.href = …` does. One that only names another place in
+/// this page stays in it.
+pub fn navigate(w: *World, u: *const Url, replace: bool) Error!void {
+    if (u.fragment != null and u.sameDocument(w.page_url)) {
+        const old = w.page_url.*;
+        const again = same(old.fragment, u.fragment);
+        try enter(w, u, .null, replace or again);
+        try toFragment(w);
+        // The old address lives in the page's arena.
+        if (!again) try hashChanged(w, &old, w.page_url);
+        return;
+    }
+    if (!u.isHttp()) return console.line(w, .warn, "Only http and https addresses are opened", 0);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    try w.host.post(w.host.ctx, .{ .navigate = .{ .url = try u.toString(arena.allocator()), .replace = replace } });
+}
+
+/// Scroll to what the address names.
+pub fn toFragment(w: *World) Error!void {
+    const v = w.view orelse return;
+    const f = w.page_url.fragment orelse return;
+    const p = try v.fresh();
+    if (p.anchor(f)) |y| try geometry.scrollTo(w, null, y);
+}
+
+fn reload(w: *World) Error!void {
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    try w.host.post(w.host.ctx, .{ .navigate = .{ .url = try w.page_url.toString(arena.allocator()), .replace = true } });
+}
+
+fn historyGet(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const h = try history(w);
+    return switch (c.native().magic) {
+        0 => bind.number(h.entries.items.len + h.before),
+        1 => h.entries.items[h.at].state,
+        else => bind.name_(rt, @tagName(w.scroll_by_page)),
+    };
+}
+
+fn setScrollRestoration(rt: *Runtime, c: *const Call) Error!Value {
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    if (std.meta.stringToEnum(world.World.ByPage, t.s)) |x| bind.ofRuntime(rt).scroll_by_page = x;
+    return .undefined;
+}
+
+// ---- location --------------------------------------------------------------------------------------------
+
+fn locationPart(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    return bind.string(rt, try address.partOf(arena.allocator(), w.page_url, @enumFromInt(c.native().magic)));
+}
+
+fn setLocation(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const t = try bind.text(rt, c.arg(0));
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p: address.Part = @enumFromInt(c.native().magic);
+    if (p == .href) {
+        const u = try reflect.resolve(w, a, t.s) orelse return exception.throw(w, .SyntaxError, "'{s}' is not a valid URL", .{t.s[0..@min(t.s.len, 200)]});
+        try navigate(w, &u, false);
+        return .undefined;
+    }
+    var u = try address.with(a, w.page_url, p, t.s) orelse return .undefined;
+    if (p == .hash) {
+        // `location.hash = ''` leaves the page at an empty fragment.
+        if (u.fragment == null) u.fragment = "";
+        if (same(u.fragment, w.page_url.fragment orelse "")) return .undefined;
+    }
+    try navigate(w, &u, false);
+    return .undefined;
+}
+
+fn go(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    if (c.native().magic == 2) {
+        try reload(w);
+        return .undefined;
+    }
+    try bind.need(rt, c, 1);
+    const t = try bind.text(rt, c.args[0]);
+    defer t.deinit();
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const u = try reflect.resolve(w, arena.allocator(), t.s) orelse return exception.throw(w, .SyntaxError, "'{s}' is not a valid URL", .{t.s[0..@min(t.s.len, 200)]});
+    try navigate(w, &u, c.native().magic == 1);
+    return .undefined;
+}
+
+const location_attributes = blk: {
+    const names = [_]address.Part{ .href, .origin, .protocol, .host, .hostname, .port, .pathname, .search, .hash };
+    var out: [names.len]bind.Attribute = undefined;
+    for (names, 0..) |p, i| out[i] = .{ .name = @tagName(p), .get = locationPart, .set = if (p == .origin) null else setLocation, .magic = @intFromEnum(p) };
+    const all = out;
+    break :blk all;
+};
+
+// ---- single objects ---------------------------------------------------------------------------------------------
+
+/// The objects a window has one of each, made when first asked for.
+pub const Single = enum { location, history, navigator, screen, performance, visualViewport };
+
+const One = struct {
+    world: *World,
+    base: bind.Base = .{},
+};
+
+fn single(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    return .{ .object = try only(w, @enumFromInt(c.native().magic)) };
+}
+
+fn only(w: *World, s: Single) Error!*js.Object {
+    if (w.singles.get(s)) |o| return o;
+    const id: bind.Id = switch (s) {
+        .location => .Location,
+        .history => .History,
+        .navigator => .Navigator,
+        .screen => .Screen,
+        .performance => .Performance,
+        .visualViewport => .VisualViewport,
+    };
+    const o = (try bind.makeAs(One, w, id, .{ .world = w })).base.object;
+    w.singles.set(s, o);
+    return o;
+}
+
+const Nav = enum { userAgent, language, languages, onLine, platform, vendor, appName, appVersion, appCodeName, product, cookieEnabled, hardwareConcurrency, maxTouchPoints, webdriver, pdfViewerEnabled, doNotTrack };
+
+/// The same on every computer, so that it tells pages nothing about this one.
+fn navigator(rt: *Runtime, c: *const Call) Error!Value {
+    return switch (@as(Nav, @enumFromInt(c.native().magic))) {
+        .userAgent => bind.name_(rt, "Mozilla/5.0 (compatible) zbrowse"),
+        .appVersion => bind.name_(rt, "5.0 (compatible) zbrowse"),
+        .language => bind.name_(rt, "en-US"),
+        .languages => .{ .object = try rt.newArray(&.{ try bind.name_(rt, "en-US"), try bind.name_(rt, "en") }) },
+        .onLine => .{ .bool = true },
+        .appName => bind.name_(rt, "Netscape"),
+        .appCodeName => bind.name_(rt, "Mozilla"),
+        .product => bind.name_(rt, "Gecko"),
+        .platform, .vendor => bind.string(rt, ""),
+        .cookieEnabled, .webdriver, .pdfViewerEnabled => .{ .bool = false },
+        .hardwareConcurrency => bind.number(4),
+        .maxTouchPoints => bind.number(0),
+        .doNotTrack => .null,
+    };
+}
+
+const Size = enum { width, height, availWidth, availHeight, colorDepth, pixelDepth, availLeft, availTop };
+
+fn screen(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const v = w.view orelse return bind.number(0);
+    return bind.number(@as(f64, switch (@as(Size, @enumFromInt(c.native().magic))) {
+        .width, .availWidth => v.options.width,
+        .height, .availHeight => v.options.height,
+        .colorDepth, .pixelDepth => 24,
+        .availLeft, .availTop => 0,
+    }));
+}
+
+const Viewport = enum { width, height, offsetLeft, offsetTop, pageLeft, pageTop, scale };
+
+fn viewport(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const v = w.view orelse return bind.number(0);
+    return bind.number(@as(f64, switch (@as(Viewport, @enumFromInt(c.native().magic))) {
+        .width => v.options.width,
+        .height => v.options.height,
+        .offsetLeft, .offsetTop => 0,
+        .pageLeft => w.scroll[0],
+        .pageTop => w.scroll[1],
+        .scale => 1,
+    }));
+}
+
+const Perf = enum { now, timeOrigin, mark, measure, clearMarks, clearMeasures, getEntries, getEntriesByName, getEntriesByType, toJSON };
+
+/// Marks and measures are taken and not kept: there is no tool here to look at them.
+fn performance(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const now = @floor(w.host.now(w.host.ctx) * 10) / 10;
+    switch (@as(Perf, @enumFromInt(c.native().magic))) {
+        .now => return bind.number(now),
+        .timeOrigin => return bind.number(w.host.epoch),
+        .getEntries, .getEntriesByName, .getEntriesByType => return .{ .object = try rt.newArray(&.{}) },
+        .clearMarks, .clearMeasures => return .undefined,
+        .mark, .measure, .toJSON => |what| {
+            const o = try js.Object.create(rt, rt.realm.get(.object_prototype), .ordinary);
+            try rt.heap.root(&o.cell);
+            if (what == .toJSON) {
+                try o.put(rt, try bind.keyOf(rt, "timeOrigin"), bind.number(w.host.epoch), .all);
+                return .{ .object = o };
+            }
+            try bind.need(rt, c, 1);
+            try o.put(rt, try bind.keyOf(rt, "name"), .{ .string = try rt.toStr(c.args[0]) }, .all);
+            try o.put(rt, try bind.keyOf(rt, "entryType"), try bind.name_(rt, @tagName(what)), .all);
+            try o.put(rt, try bind.keyOf(rt, "startTime"), bind.number(now), .all);
+            try o.put(rt, try bind.keyOf(rt, "duration"), bind.number(0), .all);
+            try o.put(rt, try bind.keyOf(rt, "detail"), .null, .all);
+            return .{ .object = o };
+        },
+    }
+}
+
+// ---- matchMedia ----------------------------------------------------------------------------------------------------
+
+pub const Query = struct {
+    world: *World,
+    base: bind.Base = .{},
+    text: []const u8,
+    was: bool = false,
+
+    pub fn deinit(q: *Query) void {
+        q.world.a.free(q.text);
+        for (q.world.queries.items, 0..) |x, i| if (x == q) {
+            _ = q.world.queries.swapRemove(i);
+            break;
+        };
+    }
+
+    fn matches(q: *const Query) Error!bool {
+        const v = q.world.view orelse return false;
+        var arena: std.heap.ArenaAllocator = .init(q.world.a);
+        defer arena.deinit();
+        const o = v.options;
+        return sheet.mediaText(arena.allocator(), q.text, .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density });
+    }
+};
+
+fn matchMedia(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    const t = try bind.text(rt, c.args[0]);
+    defer t.deinit();
+    const q = try bind.makeAs(Query, w, .MediaQueryList, .{ .world = w, .text = try w.a.dupe(u8, std.mem.trim(u8, t.s, " \t\n")) });
+    q.was = try q.matches();
+    try w.queries.append(w.a, q);
+    return .{ .object = q.base.object };
+}
+
+fn queryGet(rt: *Runtime, c: *const Call) Error!Value {
+    const q = try bind.self(Query, rt, c);
+    return if (c.native().magic == 0) bind.boolean(try q.matches()) else bind.string(rt, q.text);
+}
+
+/// `addListener` and `removeListener`, from before media queries were event targets.
+fn queryListen(rt: *Runtime, c: *const Call) Error!Value {
+    const q = try bind.self(Query, rt, c);
+    if (c.arg(0) != .object) return .undefined;
+    const f = try q.base.object.get(rt, try bind.keyOf(rt, if (c.native().magic == 0) "addEventListener" else "removeEventListener"));
+    _ = try rt.call(f, c.this, &.{ try bind.name_(rt, "change"), c.args[0] });
+    return .undefined;
+}
+
+/// The window has another size or colour scheme.
+pub fn resized(w: *World) Error!void {
+    _ = try events.dispatch(w, try events.create(w, .UIEvent, "resize", .{}), w.window.object);
+    var i: usize = 0;
+    while (i < w.queries.items.len) : (i += 1) {
+        const q = w.queries.items[i];
+        const m = w.rt.heap.mark();
+        defer w.rt.heap.release(m);
+        try w.rt.heap.root(&q.base.object.cell);
+        const is = try q.matches();
+        if (is == q.was) continue;
+        q.was = is;
+        const e = try events.create(w, .MediaQueryListEvent, "change", .{});
+        e.set(.MediaQueryListEvent, "matches", bind.boolean(is));
+        e.set(.MediaQueryListEvent, "media", try bind.string(w.rt, q.text));
+        _ = try events.dispatch(w, e, q.base.object);
+    }
+}
+
+// ---- the window itself ---------------------------------------------------------------------------------------------------
+
+const Win = enum { event, isSecureContext, origin, closed, length, name, crossOriginIsolated, frames, top, parent, opener, frameElement, status };
+
+fn windowGet(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    return switch (@as(Win, @enumFromInt(c.native().magic))) {
+        .event => if (w.event) |o| .{ .object = o } else .undefined,
+        .isSecureContext => bind.boolean(std.mem.eql(u8, w.page_url.scheme, "https") or policy.isThisComputer(w.page_url.host orelse "") or std.mem.endsWith(u8, w.page_url.host orelse "", ".localhost")),
+        .origin => {
+            const s = try w.page_url.originString(w.a);
+            defer w.a.free(s);
+            return bind.string(rt, s);
+        },
+        .closed, .crossOriginIsolated => .{ .bool = false },
+        .length => bind.number(0),
+        .name, .status => bind.string(rt, ""),
+        .frames, .top, .parent => .{ .object = rt.realm.global_this },
+        .opener, .frameElement => .null,
+    };
+}
+
+/// `alert`, `confirm`, `prompt`, `print`, `open` and the like need a user to answer. The page is
+/// told that nobody did, and the console says so.
+fn unanswered(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const names = [_][]const u8{ "alert", "confirm", "prompt", "print", "open" };
+    const what = names[c.native().magic];
+    const t: bind.Text = if (c.args.len > 0) try bind.text(rt, c.args[0]) else .{ .s = "", .a = w.a };
+    defer t.deinit();
+    const s = try std.mem.concat(w.a, u8, &.{ what, "() not shown: ", t.s });
+    defer w.a.free(s);
+    try console.line(w, .warn, s, 0);
+    return switch (c.native().magic) {
+        1 => .{ .bool = false },
+        2, 4 => .null,
+        else => .undefined,
+    };
+}
+
+fn nothing(_: *Runtime, _: *const Call) Error!Value {
+    return .undefined;
+}
+
+// ---- the document's side -------------------------------------------------------------------------------------------------------
+
+const Doc = enum { URL, documentURI, baseURI, domain, referrer, cookie, lastModified, currentScript, defaultView, activeElement, visibilityState, hidden, implementation, scrollingElement, forms, images, links, scripts, dir, designMode, fullscreenElement, pointerLockElement };
+
+fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const d = w.doc;
+    const id = try node.this(rt, c);
+    const own = id == dom.Document.root;
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const a = arena.allocator();
+    switch (@as(Doc, @enumFromInt(c.native().magic))) {
+        .URL, .documentURI => return bind.string(rt, if (own) try w.page_url.toString(a) else "about:blank"),
+        .baseURI => return bind.string(rt, try (try w.base()).toString(a)),
+        .domain => return bind.string(rt, w.page_url.host orelse ""),
+        // A page is not told how it was reached, and there are no cookies.
+        .referrer, .cookie => return bind.string(rt, ""),
+        .lastModified => return bind.string(rt, "01/01/1970 00:00:00"),
+        .currentScript => return w.value(d.deref(w.current_script)),
+        .defaultView => return if (own) .{ .object = rt.realm.global_this } else .null,
+        .activeElement => {
+            const f = d.deref(d.focus);
+            if (f != none and d.isConnected(f)) return w.value(f);
+            return w.value(element.bodyOf(d, id));
+        },
+        .visibilityState => return bind.name_(rt, "visible"),
+        .hidden => return .{ .bool = false },
+        .scrollingElement => {
+            var x = d.get(id).first;
+            while (x != none and d.get(x).kind != .element) x = d.get(x).next;
+            return w.value(x);
+        },
+        .fullscreenElement, .pointerLockElement => return .null,
+        .designMode => return bind.name_(rt, "off"),
+        .dir => return bind.string(rt, ""),
+        .implementation => {
+            if (w.implementation) |o| return .{ .object = o };
+            const o = (try bind.makeAs(One, w, .DOMImplementation, .{ .world = w })).base.object;
+            w.implementation = o;
+            return .{ .object = o };
+        },
+        .forms => return part(w, id, isForm),
+        .images => return part(w, id, isImage),
+        .links => return part(w, id, isLink),
+        .scripts => return part(w, id, isScript),
+    }
+}
+
+fn isForm(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return d.isHtml(id, .form);
+}
+fn isImage(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return d.isHtml(id, .img);
+}
+fn isLink(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return (d.isHtml(id, .a) or d.isHtml(id, .area)) and d.attr(id, "href") != null;
+}
+fn isScript(d: *const dom.Document, _: NodeId, id: NodeId) bool {
+    return d.isHtml(id, .script);
+}
+
+fn part(w: *World, top: NodeId, comptime f: fn (*const dom.Document, NodeId, NodeId) bool) Error!Value {
+    return .{ .object = try @import("collection.zig").live(w, top, .{ .where = f }) };
+}
+
+fn setCookie(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    _ = try rt.toStr(c.arg(0));
+    if (!w.told_cookies) {
+        w.told_cookies = true;
+        try console.line(w, .warn, "Cookie not set: cookies are not supported", 0);
+    }
+    return .undefined;
+}
+
+fn hasFocus(_: *Runtime, _: *const Call) Error!Value {
+    return .{ .bool = true };
+}
+
+fn createEvent(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 1);
+    const t = try bind.text(rt, c.args[0]);
+    defer t.deinit();
+    const e = try events.createLegacy(w, t.s) orelse return exception.throw(w, .NotSupportedError, "The event type '{s}' is not supported", .{t.s[0..@min(t.s.len, 100)]});
+    return e.value();
+}
+
+fn hasFeature(_: *Runtime, _: *const Call) Error!Value {
+    return .{ .bool = true };
+}
+
+fn elementFromPoint(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 2);
+    const x = try bind.finite(rt, c.args[0]);
+    const y = try bind.finite(rt, c.args[1]);
+    const v = w.view orelse return .null;
+    if (x < 0 or y < 0 or x > v.options.width or y > v.options.height) return .null;
+    return w.value(try v.elementAt(@floatCast(x), @floatCast(y)));
+}
+
+// ---- tables ----------------------------------------------------------------------------------------------------------------------
+
+fn table(comptime E: type, comptime get: js.NativeFn) [std.enums.values(E).len]bind.Attribute {
+    var out: [std.enums.values(E).len]bind.Attribute = undefined;
+    for (std.enums.values(E), 0..) |x, i| out[i] = .{ .name = @tagName(x), .get = get, .magic = @intFromEnum(x) };
+    return out;
+}
+
+fn perf(comptime p: Perf, comptime len: u32) bind.Method {
+    return .{ .name = @tagName(p), .f = performance, .len = len, .magic = @intFromEnum(p) };
+}
+
+fn step(comptime m: Move, comptime len: u32) bind.Method {
+    return .{ .name = @tagName(m), .f = move, .len = len, .magic = @intFromEnum(m) };
+}
+
+pub const document_attributes = blk: {
+    var out = table(Doc, documentGet);
+    out[@intFromEnum(Doc.cookie)].set = setCookie;
+    const all = out;
+    break :blk all ++ [_]bind.Attribute{.{ .name = "location", .get = single, .set = setLocation, .magic = @intFromEnum(Single.location), .set_magic = @intFromEnum(address.Part.href) }};
+};
+
+pub const document_methods = [_]bind.Method{
+    .{ .name = "hasFocus", .f = hasFocus },
+    .{ .name = "createEvent", .f = createEvent, .len = 1 },
+    .{ .name = "elementFromPoint", .f = elementFromPoint, .len = 2 },
+};
+
+pub const window_attributes = blk: {
+    var out = table(Single, single);
+    out[@intFromEnum(Single.location)].set = setLocation;
+    out[@intFromEnum(Single.location)].set_magic = @intFromEnum(address.Part.href);
+    const all = out;
+    break :blk all ++ table(Win, windowGet);
+};
+
+pub const window_methods = [_]bind.Method{
+    .{ .name = "matchMedia", .f = matchMedia, .len = 1 },
+    .{ .name = "alert", .f = unanswered, .magic = 0 },
+    .{ .name = "confirm", .f = unanswered, .magic = 1 },
+    .{ .name = "prompt", .f = unanswered, .magic = 2 },
+    .{ .name = "print", .f = unanswered, .magic = 3 },
+    .{ .name = "open", .f = unanswered, .magic = 4 },
+    .{ .name = "focus", .f = nothing },
+    .{ .name = "blur", .f = nothing },
+    .{ .name = "stop", .f = nothing },
+    .{ .name = "close", .f = nothing },
+};
+
+pub const interfaces = [_]bind.Interface{
+    .{
+        .id = .Location,
+        .attributes = &location_attributes,
+        .methods = &.{
+            .{ .name = "assign", .f = go, .len = 1, .magic = 0 },
+            .{ .name = "replace", .f = go, .len = 1, .magic = 1 },
+            .{ .name = "reload", .f = go, .magic = 2 },
+            .{ .name = "toString", .f = locationPart, .magic = @intFromEnum(address.Part.href) },
+        },
+    },
+    .{
+        .id = .History,
+        .attributes = &.{
+            .{ .name = "length", .get = historyGet, .magic = 0 },
+            .{ .name = "state", .get = historyGet, .magic = 1 },
+            .{ .name = "scrollRestoration", .get = historyGet, .set = setScrollRestoration, .magic = 2 },
+        },
+        .methods = &.{ step(.back, 0), step(.forward, 0), step(.go, 0), step(.pushState, 2), step(.replaceState, 2) },
+    },
+    .{ .id = .Navigator, .attributes = &table(Nav, navigator), .methods = &.{.{ .name = "javaEnabled", .f = javaEnabled }} },
+    .{ .id = .Screen, .attributes = &table(Size, screen) },
+    .{ .id = .VisualViewport, .parent = .EventTarget, .attributes = &table(Viewport, viewport) },
+    .{
+        .id = .Performance,
+        .parent = .EventTarget,
+        .attributes = &.{.{ .name = "timeOrigin", .get = performance, .magic = @intFromEnum(Perf.timeOrigin) }},
+        .methods = &.{ perf(.now, 0), perf(.mark, 1), perf(.measure, 1), perf(.clearMarks, 0), perf(.clearMeasures, 0), perf(.getEntries, 0), perf(.getEntriesByName, 1), perf(.getEntriesByType, 1), perf(.toJSON, 0) },
+    },
+    .{
+        .id = .MediaQueryList,
+        .parent = .EventTarget,
+        .attributes = &.{ .{ .name = "matches", .get = queryGet, .magic = 0 }, .{ .name = "media", .get = queryGet, .magic = 1 } },
+        .methods = &.{ .{ .name = "addListener", .f = queryListen, .len = 1, .magic = 0 }, .{ .name = "removeListener", .f = queryListen, .len = 1, .magic = 1 } },
+    },
+    .{ .id = .DOMImplementation, .methods = &.{.{ .name = "hasFeature", .f = hasFeature }} },
+};
+
+fn javaEnabled(_: *Runtime, _: *const Call) Error!Value {
+    return .{ .bool = false };
+}

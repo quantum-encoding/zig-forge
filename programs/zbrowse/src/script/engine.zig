@@ -14,8 +14,10 @@ const bind = @import("bind.zig");
 const console = @import("console.zig");
 const events = @import("events.zig");
 const host = @import("host.zig");
+const input = @import("input.zig");
 const interfaces = @import("interfaces.zig");
 const policy = @import("policy.zig");
+const window = @import("window.zig");
 const World = @import("world.zig").World;
 const View = @import("view.zig").View;
 const js = bind.js;
@@ -151,6 +153,31 @@ pub const Engine = struct {
             _ = try events.dispatch(w, ev, target);
         }
     };
+
+    /// Tell the page what the user did. True when the page dealt with it.
+    pub fn give(e: *Engine, i: host.Input) bool {
+        const Give = struct { i: host.Input, handled: *bool };
+        var handled = false;
+        e.task(Give{ .i = i, .handled = &handled }, struct {
+            fn run(g: Give, w: *World) bind.Error!void {
+                const m = w.pins.items.len;
+                defer w.pins.shrinkRetainingCapacity(@min(m, w.pins.items.len));
+                g.handled.* = try input.give(w, g.i);
+            }
+        }.run);
+        return handled;
+    }
+
+    /// The window has another size, density or colour scheme.
+    pub fn resize(e: *Engine, o: page_mod.Options) void {
+        if (std.meta.eql(o, e.view.options)) return;
+        e.view.resize(o);
+        e.task({}, struct {
+            fn run(_: void, w: *World) bind.Error!void {
+                try window.resized(w);
+            }
+        }.run);
+    }
 
     // ---- later ---------------------------------------------------------------------------------------------
 

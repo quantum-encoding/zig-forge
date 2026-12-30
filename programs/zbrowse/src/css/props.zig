@@ -66,7 +66,7 @@ pub const Kw = enum(u8) {
 pub const Prop = enum(u8) {
     // Resolved before the rest, because other values depend on them.
     font_size, color, line_height,
-    display, position, float, clear, box_sizing, visibility, opacity, overflow_x, overflow_y, z_index, clip_hidden,
+    display, position, float, clear, box_sizing, visibility, pointer_events, opacity, overflow_x, overflow_y, z_index, clip_hidden,
     width, height, min_width, min_height, max_width, max_height, aspect_ratio,
     margin_top, margin_right, margin_bottom, margin_left,
     padding_top, padding_right, padding_bottom, padding_left,
@@ -95,7 +95,7 @@ pub const Prop = enum(u8) {
 
     pub fn inherited(p: Prop) bool {
         return switch (p) {
-            .font_size, .color, .line_height, .visibility, .font_family, .font_weight, .font_style, .font_variant, .text_shadow => true,
+            .font_size, .color, .line_height, .visibility, .pointer_events, .font_family, .font_weight, .font_style, .font_variant, .text_shadow => true,
             .text_align, .text_transform, .text_indent, .letter_spacing, .word_spacing, .white_space, .overflow_wrap, .word_break => true,
             .list_style_type, .list_style_position, .list_style_image, .quotes, .text_underline_offset => true,
             .border_collapse, .border_spacing_x, .border_spacing_y, .caption_side => true,
@@ -352,6 +352,7 @@ fn keywords(p: Prop) []const Kw {
         .clear => &.{ .none, .left, .right, .both },
         .box_sizing => &.{ .content_box, .border_box },
         .visibility => &.{ .visible, .hidden, .collapse },
+        .pointer_events => &.{ .auto, .none },
         .overflow_x, .overflow_y => &.{ .visible, .hidden, .scroll, .auto, .clip },
         .z_index, .aspect_ratio => &.{.auto},
         .width, .height, .min_width, .min_height, .flex_basis => &.{ .auto, .min_content, .max_content, .fit_content },

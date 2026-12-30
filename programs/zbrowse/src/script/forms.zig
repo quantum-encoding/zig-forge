@@ -271,6 +271,58 @@ pub fn selectedOption(d: *const Document, select: NodeId) NodeId {
     return if (size > 1) none else first;
 }
 
+/// Its number, or -1.
+pub fn selectedIndex(d: *const Document, select: NodeId) i32 {
+    const o = selectedOption(d, select);
+    return if (o == none) -1 else @intCast(indexOf(d, select, o));
+}
+
+pub fn optionAt(d: *const Document, select: NodeId, n: i32) NodeId {
+    if (n < 0) return none;
+    var o = nextOption(d, select, select);
+    var left = n;
+    while (o != none and left > 0) : (left -= 1) o = nextOption(d, select, o);
+    return o;
+}
+
+/// The members of a radio button's group in tree order, itself among them. Owned by the caller.
+fn group(w: *World, id: NodeId) Error![]NodeId {
+    const d = w.doc;
+    var out: std.ArrayList(NodeId) = .empty;
+    errdefer out.deinit(w.a);
+    const name = d.attr(id, "name") orelse "";
+    const form = formOf(d, id);
+    var top = id;
+    while (d.get(top).parent != none) top = d.get(top).parent;
+    var c = if (name.len == 0) none else d.nextInTree(top, top);
+    while (c != none) : (c = d.nextInTree(c, top)) {
+        try w.rt.tick(1);
+        if (isInput(d, c, .radio) and std.mem.eql(u8, d.attr(c, "name") orelse "", name) and formOf(d, c) == form) try out.append(w.a, c);
+    }
+    if (out.items.len == 0) try out.append(w.a, id);
+    return out.toOwnedSlice(w.a);
+}
+
+/// The one of a group that is on.
+pub fn chosen(w: *World, id: NodeId) Error!NodeId {
+    const all = try group(w, id);
+    defer w.a.free(all);
+    for (all) |x| if (w.doc.isChecked(x)) return x;
+    return none;
+}
+
+/// The next or previous one of a group that is not disabled, round the ends; `none` when alone.
+pub fn neighbour(w: *World, id: NodeId, back: bool) Error!NodeId {
+    const all = try group(w, id);
+    defer w.a.free(all);
+    const at = std.mem.indexOfScalar(NodeId, all, id) orelse return none;
+    for (1..all.len) |k| {
+        const x = all[(if (back) at + all.len - k else at + k) % all.len];
+        if (!isDisabled(w.doc, x)) return x;
+    }
+    return none;
+}
+
 pub fn selectOf(d: *const Document, option: NodeId) NodeId {
     const p = d.get(option).parent;
     if (d.isHtml(p, .select)) return p;
@@ -314,17 +366,11 @@ pub fn setChecked(w: *World, id: NodeId, on: bool) Error!void {
     w.version += 1;
     if (!on or !isInput(d, id, .radio)) return;
     // One radio button of a group is on.
-    const name = d.attr(id, "name") orelse return;
-    if (name.len == 0) return;
-    const form = formOf(d, id);
-    var top = id;
-    while (d.get(top).parent != none) top = d.get(top).parent;
-    var c = d.nextInTree(top, top);
-    while (c != none) : (c = d.nextInTree(c, top)) {
-        try w.rt.tick(1);
-        if (c == id or !isInput(d, c, .radio) or !std.mem.eql(u8, d.attr(c, "name") orelse "", name)) continue;
-        if (formOf(d, c) == form and d.isChecked(c)) (try node.grow(w, d.control(c))).checked = false;
-    }
+    const all = try group(w, id);
+    defer w.a.free(all);
+    for (all) |c| if (c != id and d.isChecked(c)) {
+        (try node.grow(w, d.control(c))).checked = false;
+    };
 }
 
 // ---- the text cursor -------------------------------------------------------------------------------------------
@@ -404,7 +450,7 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
     if (d.attr(id, "required") != null) switch (tag) {
         .input => switch (t) {
             .checkbox => if (!d.isChecked(id)) f.insert(.valueMissing),
-            .radio => if (!try groupChecked(w, id)) f.insert(.valueMissing),
+            .radio => if (try chosen(w, id) == none) f.insert(.valueMissing),
             else => if ((t.isText() or t == .file) and v.len == 0) f.insert(.valueMissing),
         },
         .textarea, .select => if (v.len == 0) f.insert(.valueMissing),
@@ -446,21 +492,6 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
     }
     if (d.attr(id, "pattern")) |p| if (t.isText() and p.len > 0) if (!try matchesPattern(w, p, v)) f.insert(.patternMismatch);
     return f;
-}
-
-fn groupChecked(w: *World, id: NodeId) Error!bool {
-    const d = w.doc;
-    if (d.isChecked(id)) return true;
-    const name = d.attr(id, "name") orelse return false;
-    const form = formOf(d, id);
-    var top = id;
-    while (d.get(top).parent != none) top = d.get(top).parent;
-    var c = d.nextInTree(top, top);
-    while (c != none) : (c = d.nextInTree(c, top)) {
-        try w.rt.tick(1);
-        if (isInput(d, c, .radio) and d.isChecked(c) and std.mem.eql(u8, d.attr(c, "name") orelse "", name) and formOf(d, c) == form) return true;
-    }
-    return false;
 }
 
 /// The pattern of the standard: letters, digits and a few marks, then labels between dots.
@@ -675,7 +706,7 @@ fn putValue(rt: *Runtime, c: *const Call) Error!Value {
         .output => {
             const text = try node.grow(w, d.createData(.text, t.s));
             try node.removeChildren(w, id);
-            try node.insert(w, id, none, text);
+            try node.insert(w, id, text, none);
         },
         else => try setValue(w, id, t.s),
     }
@@ -830,7 +861,7 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             _ = try w.pin(text);
             defer w.pins.items.len -= 1;
             try node.removeChildren(w, id);
-            try node.insert(w, id, none, text);
+            try node.insert(w, id, text, none);
         },
         .label => {
             const t = try bind.text(rt, v);
@@ -870,7 +901,7 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             _ = try w.pin(text);
             defer w.pins.items.len -= 1;
             try node.removeChildren(w, id);
-            try node.insert(w, id, none, text);
+            try node.insert(w, id, text, none);
         },
         .action => {
             const t = try bind.text(rt, v);
@@ -970,7 +1001,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
                     break :blk x;
                 },
             };
-            try node.insert(w, if (before == none) id else d.get(before).parent, before, o);
+            try node.insert(w, if (before == none) id else d.get(before).parent, o, before);
         },
         .item => {
             var n = try rt.toUint32(c.arg(0));

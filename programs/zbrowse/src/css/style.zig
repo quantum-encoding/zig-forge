@@ -127,6 +127,7 @@ pub const Style = struct {
     color: Color = Color.black,
     line_height: LineHeight = .normal,
     visibility: Kw = .visible,
+    pointer_events: Kw = .auto,
     families: []const []const u8 = &.{"serif"},
     weight: u16 = 400,
     italic: bool = false,
@@ -275,7 +276,7 @@ pub const Style = struct {
 };
 
 const inherited_fields = .{
-    "font_size",      "color",       "line_height",   "visibility",  "families",     "weight",         "italic",      "face",
+    "font_size",      "color",       "line_height",   "visibility",  "pointer_events", "families",     "weight",         "italic",      "face",
     "small_caps",     "text_align",  "text_transform", "text_indent", "letter_spacing", "word_spacing", "white_space",
     "break_words",    "break_all",   "list_type",     "list_string", "list_inside",  "collapse",       "spacing_x",
     "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "ink",
@@ -1347,6 +1348,7 @@ fn copyFrom(s: *Style, from: *const Style, p: Prop) void {
         .clear => s.clear = from.clear,
         .box_sizing => s.border_box = from.border_box,
         .visibility => s.visibility = from.visibility,
+        .pointer_events => s.pointer_events = from.pointer_events,
         .opacity => s.opacity = from.opacity,
         .overflow_x => s.overflow_x = from.overflow_x,
         .overflow_y => s.overflow_y = from.overflow_y,
@@ -1475,6 +1477,7 @@ fn apply(s: *Style, parent: *const Style, p: Prop, v: *const props.Value, ctx: v
         .clear => s.clear = kwOf(v, .none),
         .box_sizing => s.border_box = kwOf(v, .content_box) == .border_box,
         .visibility => s.visibility = kwOf(v, .visible),
+        .pointer_events => s.pointer_events = kwOf(v, .auto),
         .opacity => s.opacity = std.math.clamp(if (v.* == .num) v.num else 1, 0, 1),
         .overflow_x => s.overflow_x = kwOf(v, .visible),
         .overflow_y => s.overflow_y = kwOf(v, .visible),

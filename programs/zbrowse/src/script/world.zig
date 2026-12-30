@@ -12,6 +12,9 @@ const bind = @import("bind.zig");
 const policy = @import("policy.zig");
 const host = @import("host.zig");
 const abort = @import("abort.zig");
+const address = @import("address.zig");
+const input = @import("input.zig");
+const window = @import("window.zig");
 const console = @import("console.zig");
 const events = @import("events.zig");
 const Loop = @import("loop.zig").Loop;
@@ -26,6 +29,8 @@ pub const Wrap = struct {
     world: *World,
     base: bind.Base = .{},
     id: NodeId,
+    /// `click()` is under way.
+    clicking: bool = false,
     /// Objects that belong to the node and are the same each time: `style`, `classList`, …
     extra: std.EnumArray(Extra, ?*js.Object) = .initFill(null),
 
@@ -91,6 +96,20 @@ pub const World = struct {
     /// Where the source of each script came from.
     scripts: std.ArrayList(Script) = .empty,
     view: ?*View = null,
+    history: window.History = .{},
+    singles: std.EnumArray(window.Single, ?*js.Object) = .initFill(null),
+    implementation: ?*js.Object = null,
+    /// Of `matchMedia`, while a script holds them.
+    queries: std.ArrayList(*window.Query) = .empty,
+    /// Who puts the window back where it was when the page moves in its history.
+    scroll_by_page: ByPage = .auto,
+    /// The document's base address, and the version it is from.
+    base_seen: ?u64 = null,
+    input: input.State = .{},
+    /// The focused field was typed in since its last `change`.
+    input_typed: bool = false,
+    told_cookies: bool = false,
+    told_canvas: bool = false,
     /// How far the window is scrolled, and whether that is still to be told to the page.
     scroll: [2]f32 = .{ 0, 0 },
     scrolled: bool = false,
@@ -99,6 +118,8 @@ pub const World = struct {
     on_abort: ?*const fn (w: *World, s: *abort.Signal) bind.Error!void = null,
     /// Told of exceptions no script caught.
     on_error: ?*const fn (w: *World, v: js.Value) bind.Error!void = null,
+
+    pub const ByPage = enum { auto, manual };
 
     /// `document.readyState`.
     pub const Ready = enum { loading, interactive, complete };
@@ -158,11 +179,45 @@ pub const World = struct {
         w.window.listeners.deinit(w.a);
         w.selectors.deinit();
         w.loop.deinit(w);
+        w.history.deinit(w);
+        w.input.deinit(w);
+        const queries = w.queries;
+        w.queries = .empty;
+        var q = queries;
+        q.deinit(w.a);
         w.rejections.deinit(w.a);
         for (w.scripts.items) |s| w.a.free(s.name);
         w.scripts.deinit(w.a);
         console.deinit(w);
         w.rt.destroy();
+    }
+
+    /// What addresses in the page are relative to: the first `base` with an `href`, or the page.
+    pub fn base(w: *World) error{OutOfMemory}!*const Url {
+        const v = w.view orelse return w.page_url;
+        const p = v.page;
+        if (w.base_seen == w.version) return &p.base;
+        const d = w.doc;
+        var href: ?[]const u8 = null;
+        if (d.has_base) {
+            var c = d.nextInTree(dom.Document.root, dom.Document.root);
+            while (c != dom.none and href == null) : (c = d.nextInTree(c, dom.Document.root)) if (d.isHtml(c, .base)) {
+                href = d.attr(c, "href");
+            };
+        }
+        var arena: std.heap.ArenaAllocator = .init(w.a);
+        defer arena.deinit();
+        const want = if (href) |s| @import("../url.zig").parse(arena.allocator(), s, w.page_url) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidUrl => w.page_url.*,
+        } else w.page_url.*;
+        const now_ = try p.base.toString(arena.allocator());
+        const new = try want.toString(arena.allocator());
+        w.base_seen = w.version;
+        if (std.mem.eql(u8, now_, new) or w.history.bytes + new.len > policy.limits.address_bytes) return &p.base;
+        w.history.bytes += new.len;
+        p.base = try address.copy(p.arena.allocator(), &want);
+        return &p.base;
     }
 
     /// Run a classic script whose first line is line `line` of the file `name`.
@@ -348,6 +403,11 @@ pub const World = struct {
         w.window.trace(h);
         for (w.scripts.items) |s| h.visit(&s.source.cell);
         w.loop.trace(h);
+        w.history.trace(h);
+        for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);
+        if (w.implementation) |o| h.visit(&o.cell);
+        // One that listens may be all that is left of what a script asked for.
+        for (w.queries.items) |q| if (q.base.listeners.items.len > 0) h.visit(&q.base.object.cell);
         for (w.rejections.items) |r| {
             h.visitValue(r.promise);
             h.visitValue(r.reason);
@@ -355,7 +415,7 @@ pub const World = struct {
         if (w.event) |o| h.visit(&o.cell);
         w.keepTree(h, 0);
         for (w.pins.items) |id| w.keepTree(h, id);
-        for ([_]dom.Ref{ w.doc.focus, w.doc.hover, w.doc.active, w.current_script }) |r| w.keepTree(h, w.doc.deref(r));
+        for ([_]dom.Ref{ w.doc.focus, w.doc.hover, w.doc.active, w.current_script, w.input.pressed, w.input.armed }) |r| w.keepTree(h, w.doc.deref(r));
         if (w.parser) |p| {
             const held = p.held();
             for (held.lists) |l| for (l) |id| w.keepTree(h, id);

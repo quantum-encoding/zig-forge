@@ -30,12 +30,13 @@ pub const Request = struct {
     method: []const u8 = "GET",
     headers: []const Header = &.{},
     body: ?[]const u8 = null,
-    /// Answers of other origins are for the page only when they say so.
-    cross_origin: bool = false,
+    /// `no_cors`: an answer of another origin may be there, but not read.
+    mode: enum { cors, no_cors, same_origin } = .cors,
     redirect: enum { follow, @"error", manual } = .follow,
 };
 
 pub const Answer = struct {
+    kind: enum { basic, cors, @"opaque", opaque_redirect } = .basic,
     /// 0 when there was none.
     status: u16 = 0,
     status_text: []const u8 = "",
@@ -56,7 +57,7 @@ pub const Message = union(enum) {
     cancel: u32,
     log: struct { level: Level, text: []const u8, line: u32 = 0 },
     /// The page's address has changed without a load.
-    address: struct { url: []const u8, replace: bool },
+    address: struct { url: []const u8, how: enum { push, replace, moved }, by: i32 = 0 },
     /// Load another page.
     navigate: struct { url: []const u8, replace: bool },
     /// Move in the window's history, beyond what the page made itself.
@@ -80,14 +81,8 @@ pub const Input = union(enum) {
     /// Text from an input method or the clipboard, put in the focused field.
     text: []const u8,
     scroll: struct { x: f32, y: f32 },
+    /// Option number so many of the focused `select`, chosen by the user.
+    pick: i32,
     /// Back or forward to an entry the page made with `pushState`.
     go: i32,
-};
-
-/// What the page made of an input.
-pub const Outcome = struct {
-    /// The page called `preventDefault`, or the default action is already done.
-    handled: bool = false,
-    /// A link was followed: the address, valid until the next input.
-    follow: ?[]const u8 = null,
 };

@@ -16,24 +16,26 @@ const geometry = @import("geometry.zig");
 const html_elements = @import("html.zig");
 const loop = @import("loop.zig");
 const message = @import("message.zig");
+const input = @import("input.zig");
 const node = @import("node.zig");
 const reflect = @import("reflect.zig");
+const window = @import("window.zig");
 const World = @import("world.zig").World;
 
 const styled = [_]bind.Attribute{
     .{ .name = "dataset", .get = element.dataset },
     .{ .name = "style", .get = css_decl.style, .set = css_decl.setStyle },
-} ++ handlers.for_elements;
-const html = styled ++ geometry.html_attributes ++ reflect.of(.HTMLElement)[0..].*;
+} ++ handlers.for_elements ++ html_elements.for_all;
+const html = styled ++ html_elements.for_elements ++ geometry.html_attributes ++ reflect.of(.HTMLElement)[0..].*;
 
 const plain = [_]bind.Interface{
-    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods) },
-    .{ .id = .HTMLElement, .parent = .Element, .attributes = &html },
-    .{ .id = .SVGElement, .parent = .Element, .attributes = &styled },
+    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ window.window_methods) },
+    .{ .id = .HTMLElement, .parent = .Element, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements) },
+    .{ .id = .SVGElement, .parent = .Element, .attributes = &styled, .methods = &html_elements.methods_for_all },
     .{ .id = .SVGGraphicsElement, .parent = .SVGElement },
     .{ .id = .SVGSVGElement, .parent = .SVGGraphicsElement },
     .{ .id = .MathMLElement, .parent = .Element },
-    .{ .id = .HTMLMediaElement, .parent = .HTMLElement, .attributes = reflect.of(.HTMLMediaElement) },
+    .{ .id = .HTMLMediaElement, .parent = .HTMLElement, .attributes = reflect.of(.HTMLMediaElement) ++ html_elements.attributesOf(.HTMLMediaElement), .methods = html_elements.methodsOf(.HTMLMediaElement) },
 };
 
 fn isLink(id: bind.Id) bool {
@@ -66,13 +68,15 @@ const elements = blk: {
     break :blk found;
 };
 
-const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ plain ++ elements;
+const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ plain ++ elements;
 
 /// Give the page its interfaces, and make the global object its window.
 pub fn install(w: *World) bind.Error!void {
     try bind.install(w, &all);
     if (!try w.rt.realm.global.setProto(w.rt, w.protos.get(.Window).?)) unreachable;
     try console.install(w);
+    try html_elements.installNamed(w);
+    w.activation = &input.activation;
     const rt = w.rt;
     const g = rt.realm.global;
     try g.put(rt, try bind.keyOf(rt, "document"), .{ .object = (try w.wrap(0)).base.object }, .{ .enumerable = true });

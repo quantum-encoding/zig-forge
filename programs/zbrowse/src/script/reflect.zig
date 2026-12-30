@@ -271,7 +271,7 @@ pub fn of(comptime id: bind.Id) []const bind.Attribute {
 
 /// An address in the page, resolved. Null when it is none. Owned by `a`.
 pub fn resolve(w: *World, a: std.mem.Allocator, s: []const u8) error{OutOfMemory}!?url_mod.Url {
-    const base = if (w.view) |v| &v.page.base else w.page_url;
+    const base = try w.base();
     return url_mod.parse(a, s, base) catch |e| switch (e) {
         error.InvalidUrl => null,
         error.OutOfMemory => error.OutOfMemory,

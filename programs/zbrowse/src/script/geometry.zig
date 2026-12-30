@@ -223,6 +223,15 @@ fn scrollIntoView(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+/// Scroll no further than it takes to see the element.
+pub fn reveal(w: *World, id: NodeId) Error!void {
+    const v = w.view orelse return;
+    const r = try v.rect(id);
+    if (!v.isShown(id)) return;
+    const high = v.options.height;
+    if (r.y < w.scroll[1]) try scrollTo(w, null, r.y) else if (r.y + r.h > w.scroll[1] + high) try scrollTo(w, null, r.y + r.h - high);
+}
+
 const Pane = enum { innerWidth, innerHeight, outerWidth, outerHeight, devicePixelRatio, scrollX, scrollY, pageXOffset, pageYOffset, screenX, screenY };
 
 fn pane(rt: *Runtime, c: *const Call) Error!Value {
@@ -316,7 +325,7 @@ const fixed = std.StaticStringMap([]const u8).initComptime(.{
     .{ "transition-duration", "0s" },   .{ "transition-delay", "0s" }, .{ "transition-property", "all" }, .{ "transition-timing-function", "ease" },
     .{ "transition", "all" },           .{ "animation-name", "none" }, .{ "animation-duration", "0s" },   .{ "animation-delay", "0s" },
     .{ "animation-iteration-count", "1" }, .{ "animation", "none" },   .{ "animation-play-state", "running" }, .{ "direction", "ltr" },
-    .{ "writing-mode", "horizontal-tb" }, .{ "pointer-events", "auto" }, .{ "user-select", "auto" },      .{ "cursor", "auto" },
+    .{ "writing-mode", "horizontal-tb" }, .{ "user-select", "auto" },      .{ "cursor", "auto" },
     .{ "zoom", "1" },                   .{ "will-change", "auto" },    .{ "contain", "none" },            .{ "perspective", "none" },
     .{ "scroll-behavior", "auto" },     .{ "content-visibility", "visible" },
 });
@@ -356,7 +365,7 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
         return o.length(s.inset[i], null);
     };
     const P = enum {
-        display, position, float, clear, visibility, opacity, color, @"background-color", @"font-size", @"font-weight", @"font-style", @"font-family",
+        display, position, float, clear, visibility, @"pointer-events", opacity, color, @"background-color", @"font-size", @"font-weight", @"font-style", @"font-family",
         @"line-height", @"text-align", @"text-transform", @"white-space", @"letter-spacing", @"word-spacing", @"text-indent", width, height,
         @"min-width", @"min-height", @"max-width", @"max-height", margin, padding, @"border-width", overflow, @"overflow-x", @"overflow-y",
         @"z-index", @"box-sizing", @"flex-direction", @"flex-wrap", @"flex-grow", @"flex-shrink", @"flex-basis", @"justify-content",
@@ -370,6 +379,7 @@ fn resolved(o: *Out, s: *const style.Style, b: ?*const box.Box, name: []const u8
         .float => try o.kw(s.float),
         .clear => try o.kw(s.clear),
         .visibility => try o.kw(s.visibility),
+        .@"pointer-events" => try o.kw(s.pointer_events),
         .opacity => try o.num(s.opacity),
         .color => try o.color(s.color),
         .@"background-color" => try o.color(s.background_color),

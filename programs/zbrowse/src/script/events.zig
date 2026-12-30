@@ -260,6 +260,35 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
     };
 }
 
+/// Of a mouse, a pointer or a wheel.
+pub fn isMouse(e: *const Event) bool {
+    return isA(e.shape, comptime shapeIndex(.MouseEvent));
+}
+
+const Spot = enum { x, y, pageX, pageY, offsetX, offsetY, layerX, layerY };
+
+/// Places that follow from `clientX` and `clientY`.
+fn spot(rt: *Runtime, c: *const Call) Error!Value {
+    const e = try bind.self(Event, rt, c);
+    if (!isMouse(e)) return rt.throwType("Illegal invocation", .{});
+    const w = e.world;
+    const what: Spot = @enumFromInt(c.native().magic);
+    const down = @intFromEnum(what) & 1 == 1;
+    const at = e.fields[if (down) comptime slot(.MouseEvent, "clientY") else comptime slot(.MouseEvent, "clientX")].number;
+    const scrolled = w.scroll[@intFromBool(down)];
+    switch (what) {
+        .x, .y => return bind.number(at),
+        .pageX, .pageY, .layerX, .layerY => return bind.number(at + scrolled),
+        .offsetX, .offsetY => {
+            const o = e.target orelse return bind.number(at);
+            const n = bind.cast(world.Wrap, .{ .object = o }) orelse return bind.number(at);
+            const v = w.view orelse return bind.number(at);
+            const r = try v.rect(n.id);
+            return bind.number(at + scrolled - @as(f64, if (down) r.y else r.x));
+        },
+    }
+}
+
 fn cancel(e: *Event) void {
     if (e.cancelable and !e.in_passive) e.canceled = true;
 }
@@ -591,7 +620,11 @@ pub const interfaces = blk: {
     for (shapes, 0..) |s, i| {
         var fields: [s.fields.len]bind.Attribute = undefined;
         for (s.fields, 0..) |f, k| fields[k] = .{ .name = f[0], .get = getField, .magic = i << 8 | (starts[i] + k) };
-        const own = fields;
+        const own = fields ++ if (s.id == .MouseEvent) blk2: {
+            var more: [std.enums.values(Spot).len]bind.Attribute = undefined;
+            for (std.enums.values(Spot), 0..) |x, k| more[k] = .{ .name = @tagName(x), .get = spot, .magic = @intFromEnum(x) };
+            break :blk2 more;
+        } else [_]bind.Attribute{};
         out[i] = .{ .id = s.id, .parent = s.parent, .construct = construct, .construct_magic = i, .len = 1, .attributes = &own };
     }
     var attributes: [@typeInfo(Get).@"enum".field_names.len]bind.Attribute = undefined;

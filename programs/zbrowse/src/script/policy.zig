@@ -28,9 +28,13 @@ pub const limits = struct {
     pub const calls = 10_000;
     pub const native_stack = 4 << 20;
     pub const timers = 10_000;
+    /// Entries a page may add to its history, and bytes of all addresses it shows in its life.
+    pub const history = 1_000;
+    pub const address_bytes = 8 << 20;
     pub const requests_at_once = 32;
     pub const requests = 1_000;
     pub const answer_bytes = 24 << 20;
+    pub const sent_bytes = 8 << 20;
     pub const console_lines = 1_000;
     pub const console_bytes = 4_000;
     /// Events dispatched from inside events.
