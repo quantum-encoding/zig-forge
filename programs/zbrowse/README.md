@@ -149,8 +149,9 @@ Two refusals are stricter than in other browsers, each one value in `src/script/
 - a page cannot reach any other port of this computer, not even where CORS would let it.
 
 Limits for each page: 256 MiB of script memory, a time limit for each task and for all of them,
-which counts processor time and, more generously, the clock, a limit on nested calls, and limits on requests, timers, nodes and what is written to the console. A
-page that breaks one loses its scripts and stays readable. Scripts reach no programs, and these files:
+which counts processor time and, more generously, the clock, a limit on nested calls, and limits on
+requests, timers, nodes and what is written to the console. A page that breaks one loses its scripts
+and stays readable. Scripts reach no programs, and these files:
 
 - with a folder as the target, all of it is one origin: scripts on its pages can read every file in
   it that is not hidden, and send what they read to the public web;
