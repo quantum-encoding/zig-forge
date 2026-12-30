@@ -28,6 +28,7 @@ pub const Name = enum(u8) {
     TimeoutError = 23,
     InvalidNodeTypeError = 24,
     DataCloneError = 25,
+    NotAllowedError = 0,
 };
 
 pub const DOMException = struct {

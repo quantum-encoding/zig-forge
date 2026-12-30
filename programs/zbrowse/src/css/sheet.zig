@@ -273,7 +273,7 @@ const Parser = struct {
 
     fn emit(p: *Parser, sels: []const selector.Complex, decls: []const props.Decl, order: u32, scope: Scope) Allocator.Error!void {
         for (sels) |s| {
-            if (s.pseudo == .other) continue;
+            if (s.pseudo == .other and s.across == null) continue;
             if (p.rules.list.items.len >= limits.max_rules) return;
             try p.rules.list.append(p.rules.gpa, .{ .selector = s, .decls = decls, .order = order, .layer = scope.layer, .container = scope.container });
         }

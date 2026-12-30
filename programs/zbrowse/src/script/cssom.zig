@@ -29,7 +29,7 @@ const Sheet = struct {
     /// Owned; of one that was made.
     media: []const u8 = "",
     /// What the addresses in it go by when that is not the page's. Owned.
-    base: []const u8 = "",
+    from_url: []const u8 = "",
     /// The element's own text that the rules were read from.
     from: []const u8,
     rules: std.ArrayList(Rule) = .empty,
@@ -56,7 +56,7 @@ const Sheet = struct {
         if (s.joined) |*j| j.deinit(a);
         a.free(s.from);
         a.free(s.media);
-        a.free(s.base);
+        a.free(s.from_url);
     }
 
     fn join(s: *Sheet) Error!void {
@@ -197,7 +197,7 @@ fn make(rt: *Runtime, c: *const Call) Error!Value {
 /// The sheet a CSS module gives, from the file at `base`.
 pub fn ofText(w: *World, text: []const u8, base: []const u8) Error!Value {
     const at = try w.a.dupe(u8, base);
-    const s = bind.makeAs(Sheet, w, .CSSStyleSheet, .{ .world = w, .owner = .{}, .from = &.{}, .made = true, .base = at }) catch |e| {
+    const s = bind.makeAs(Sheet, w, .CSSStyleSheet, .{ .world = w, .owner = .{}, .from = &.{}, .made = true, .from_url = at }) catch |e| {
         w.a.free(at);
         return e;
     };
@@ -286,7 +286,7 @@ pub fn adoptedBy(w: *World, root: NodeId, out: *std.ArrayList(Adopted)) error{Ou
     for (o.elements.items[0..@min(o.elements.items.len, most_adopted)]) |v| {
         const s = bind.cast(Sheet, v) orelse continue;
         if (!s.made or s.disabled) continue;
-        try out.append(w.a, .{ .text = if (s.joined) |j| j.items else "", .media = s.media, .base = s.base });
+        try out.append(w.a, .{ .text = if (s.joined) |j| j.items else "", .media = s.media, .base = s.from_url });
     }
 }
 const most_adopted = 256;

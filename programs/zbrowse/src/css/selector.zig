@@ -418,7 +418,7 @@ pub const Parser = struct {
         if (eq(name, "state")) {
             var r: Reader = .{ .toks = args };
             const t = r.next() orelse return null;
-            return if (t.kind == .ident and r.next() == null) .{ .named = t.text } else null;
+            return if (t.kind == .ident and r.next() == null) .{ .pseudo = .{ .named = t.text } } else null;
         }
         if (eq(name, "lang")) {
             var r: Reader = .{ .toks = args };
