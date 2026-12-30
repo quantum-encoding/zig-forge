@@ -79,18 +79,18 @@ test "a page that needs scripts is never a pass" {
 
 /// One small folder in the temporary directory, outside the repository. Every run writes the
 /// same files over again, and they are left there.
-const Scratch = struct {
+pub const Scratch = struct {
     a: std.mem.Allocator,
     path: []const u8,
 
-    fn init(a: std.mem.Allocator) !Scratch {
+    pub fn init(a: std.mem.Allocator) !Scratch {
         const base = if (std.c.getenv("TMPDIR")) |t| std.mem.span(t) else "/tmp";
         const s: Scratch = .{ .a = a, .path = try std.fmt.allocPrint(a, "{s}/zbrowse-agent-tests", .{std.mem.trimEnd(u8, base, "/")}) };
         try std.Io.Dir.cwd().createDirPath(testing.io, try s.at("site/sub"));
         return s;
     }
 
-    fn at(s: Scratch, name: []const u8) ![:0]const u8 {
+    pub fn at(s: Scratch, name: []const u8) ![:0]const u8 {
         return std.fmt.allocPrintSentinel(s.a, "{s}/{s}", .{ s.path, name }, 0);
     }
 
