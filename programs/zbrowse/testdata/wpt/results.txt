@@ -34,7 +34,6 @@
 # write: text given to document.write is read when the script has ended, not at once
 # svg: needs scripts or measured shapes inside SVG
 # idna: needs the full Unicode tables for international host names
-# time: changes the prototype of every list; zbrowse stops the page after its time limit
 # idl: checks every interface of a standard; some are not there
 # newer: a feature newer than what current frameworks call
 # gap: behaves differently from the standard; not built yet
@@ -768,12 +767,12 @@ dom/nodes/Node-replaceChild.html	29/29
 dom/nodes/Node-textContent.html	81/81
 dom/nodes/NodeList-Iterable.html	8/8
 dom/nodes/NodeList-live-mutations.window.html	4/4
-dom/nodes/NodeList-static-length-getter-tampered-1.html	0/0 unfinished	time
-dom/nodes/NodeList-static-length-getter-tampered-2.html	0/0 unfinished	time
-dom/nodes/NodeList-static-length-getter-tampered-3.html	0/0 unfinished	time
-dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html	0/0 unfinished	time
-dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html	0/0 unfinished	time
-dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html	0/0 unfinished	time
+dom/nodes/NodeList-static-length-getter-tampered-1.html	1/1
+dom/nodes/NodeList-static-length-getter-tampered-2.html	1/1
+dom/nodes/NodeList-static-length-getter-tampered-3.html	1/1
+dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html	1/1
+dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html	1/1
+dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html	1/1
 dom/nodes/NonDocumentTypeChildNode-sibling-element.html	6/6
 dom/nodes/ParentNode-append.html	25/25
 dom/nodes/ParentNode-children.html	1/1

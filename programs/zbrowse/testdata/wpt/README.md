@@ -33,7 +33,9 @@ with their `.headers`, templates, pipes, and an answer written by hand for each 
 chosen tests ask for. It has two origins, by port, and listens on this computer only; no test needs a
 network and nothing runs Python. Where the original waits seconds, it waits a fifth of a second at
 most, and an answer without an end stops after a hundred pieces. A page's clock in these tests stands
-still while it waits, so that they end the same way on a busy computer.
+still while it waits, and scripts may take ten times as long as in the browser, so that they end the
+same way on a busy or a slow computer. Six files of `dom/nodes`, `NodeList-static-length-getter-tampered-*`,
+need that: in the browser a script is stopped at about the time they take.
 
 Pages may ask only their own origin, and no switch changes that. So the tests are opened by a program
 of their own, `src/wpt_page.zig`, whose one difference is that a page may ask the other port; CORS
@@ -72,7 +74,7 @@ itself, not percentages of the total.
 | `dom/collections` | 12 of 12 | 60 of 60 |
 | `dom/events` | 81 of 180 | 677 of 889 |
 | `dom/lists` | 4 of 5 | 188 of 189 |
-| `dom/nodes` | 214 of 310 | 7,971 of 10,376 |
+| `dom/nodes` | 220 of 310 | 7,977 of 10,382 |
 | `dom/ranges` | 37 of 45 | 40,276 of 40,816 |
 | `dom/traversal` | 15 of 18 | 1,602 of 1,610 |
 | `fetch` | 92 of 170 | 1,942 of 2,405 |
@@ -92,7 +94,7 @@ itself, not percentages of the total.
 | `url` | 18 of 33 | 7,557 of 9,327 |
 | `webmessaging` | 72 of 139 | 147 of 235 |
 | `xhr` | 155 of 332 | 975 of 1,456 |
-| all | 1,793 of 3,514 | 84,256 of 95,308 |
+| all | 1,799 of 3,514 | 84,262 of 95,314 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 653, newer 245, driver 206, sync 93, layout 59, workers 49, builtins 47, gap 44, xml 34, referrer 31, whole 31, svg 29, animation 27, origin 18, cache 14, disputed 13, write 12, password 11, idna 11, import 11, streams 8, media 7, cookies 7, time 6, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.
+frames 653, newer 245, driver 206, sync 93, layout 59, workers 49, builtins 47, gap 44, xml 34, referrer 31, whole 31, svg 29, animation 27, origin 18, cache 14, disputed 13, write 12, password 11, idna 11, import 11, streams 8, media 7, cookies 7, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.

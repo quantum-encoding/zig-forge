@@ -188,7 +188,7 @@ call). Pages of random markup whose scripts change the tree from inside of every
 back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,514 files of web-platform-tests on the DOM, shadow trees, events, timers, modules, forms,
-history, `fetch` and more: 1,793 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+history, `fetch` and more: 1,799 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

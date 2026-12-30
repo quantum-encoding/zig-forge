@@ -25,7 +25,13 @@ pub fn main(init: std.process.Init) !void {
     const l = try s.load(s.address);
     defer s.close(l.page);
     // The slow tests give up after 40 seconds of the page's time.
-    if (s.live) |live| live.ahead_ms = 45_000;
+    if (s.live) |live| {
+        live.ahead_ms = 45_000;
+        // Some need five seconds of a fast processor, and more than twenty of a slow one. What a test
+        // does comes after its first file, and that has not come yet.
+        live.engine.task_ms *= 10;
+        if (live.engine.total_limit) |*t| t.* *= 10;
+    }
     try s.layout(l.page, options);
 
     var buffer: [64 << 10]u8 = undefined;
