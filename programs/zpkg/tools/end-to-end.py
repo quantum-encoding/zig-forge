@@ -48,6 +48,21 @@ def repo_tool(*args):
         sys.exit(f"zpkg-repo {args}: {out}")
 
 
+def make_root(*args):
+    code, out = run(sys.executable, "-I", f"{HERE}/tools/throwaway-root.py", f"{BIN}/zpkg-repo", *args)
+    if code != 0:
+        sys.exit(out)
+
+
+def shown(*args):
+    """What a signer is shown, and the --yes that goes with it."""
+    code, out = run(f"{BIN}/zpkg-repo", *args)
+    digest = re.search(r"--yes ([0-9a-f]{64})", out)
+    if code != 0 or not digest:
+        sys.exit(f"zpkg-repo {args}: {out}")
+    return out, ("--yes", digest.group(1))
+
+
 def refused(what, word, *args):
     code, out = run(os.path.join(BIN, "zpkg-repo"), *args)
     check(what, code == 1 and word in out, f"exit {code}: {out}")
@@ -91,17 +106,34 @@ def apart():
     """The targets key on a machine of its own, and a root key that is not there when the root is made."""
     here = f"{work}/apart"
     day, now = 86400, int(time.time())
-    for d in ("all", "root", "online", "signer"):
+    for d in ("all", "halves", "online", "signer"):
         os.makedirs(f"{here}/{d}")
     for role in ("root-a", "root-b", "root-c", "targets", "snapshot", "timestamp"):
         repo_tool("keygen", f"{here}/all/{role}.key")
-    for role, place in ("root-a", "root"), ("root-b", "root"), ("targets", "signer"), ("snapshot", "online"), ("timestamp", "online"):
+    for role, place in ("targets", "signer"), ("snapshot", "online"), ("timestamp", "online"):
         shutil.copy(f"{here}/all/{role}.key", f"{here}/{place}/{role}.key")
-    for role in ("root-c", "targets", "snapshot", "timestamp"):
-        repo_tool("public", f"{here}/all/{role}.key", f"{here}/root/{role}.pub")
+    for role in ("root-a", "root-b", "root-c", "targets", "snapshot", "timestamp"):
+        repo_tool("public", f"{here}/all/{role}.key", f"{here}/halves/{role}.pub")
     repo, online, signer = f"{here}/repo", ("--keys", f"{here}/online"), f"{here}/signer"
-    refused("a first root without a name", "usage", "root", repo, "--keys", f"{here}/root", "--threshold", "2")
-    repo_tool("root", repo, "--keys", f"{here}/root", "--threshold", "2", "--name", "stable")
+    halves = ("--keys", f"{here}/halves")
+    refused("a first root without a name", "usage", "root", repo, f"{here}/r0", *halves, "--threshold", "2")
+    refused("three root keys and no word of how many sign", "NoThreshold", "root", repo, f"{here}/r0", *halves, "--name", "stable")
+    repo_tool("root", repo, f"{here}/r0", *halves, "--threshold", "2", "--name", "stable")
+
+    def key(name):
+        return "--key", f"{here}/all/{name}.key"
+    # One key after the other, each in a command of its own.
+    out, yes = shown("sign-root", f"{here}/r0", f"{here}/r1", *key("root-a"), "--first", "--only")
+    check("a signer sees name and threshold, and nothing is signed", "stable, root 1" in out and "root: 2 of 3" in out and not os.path.exists(f"{here}/r1"), out)
+    refused("a signer says whether there are other repositories", "usage", "sign-root", f"{here}/r0", f"{here}/r1", *key("root-a"), "--first", *yes)
+    refused("a root is signed by the digest shown only", "NotWhatWasShown", "sign-root", f"{here}/r0", f"{here}/r1", *key("root-a"), "--first", "--only", "--yes", "0" * 64)
+    refused("a key that is no root key", "NotARootKey", "sign-root", f"{here}/r0", f"{here}/r1", *key("targets"), "--first", "--only", *yes)
+    repo_tool("sign-root", f"{here}/r0", f"{here}/r1", *key("root-a"), "--first", "--only", *yes)
+    refused("one signature of two", "Unsigned", "publish", repo, "--root", f"{here}/r1")
+    repo_tool("sign-root", f"{here}/r1", f"{here}/r1-again", *key("root-a"), "--first", "--only", *yes)
+    refused("the same key twice is one signature", "Unsigned", "publish", repo, "--root", f"{here}/r1-again")
+    repo_tool("sign-root", f"{here}/r1", f"{here}/r2", *key("root-b"), "--first", "--only", *yes)
+    repo_tool("publish", repo, "--root", f"{here}/r2")
 
     def load(path):
         with open(path, encoding="utf-8") as f:
@@ -109,7 +141,7 @@ def apart():
     root = load(f"{repo}/metadata/1.root.json")
     keys = root["signed"]["keys"]
     check("a root names three root keys, two of which signed", len(root["signed"]["roles"]["root"]["keyids"]) == 3 and len(root["signatures"]) == 2)
-    signatures("a root made of public halves", root, keys)
+    signatures("a root signed by one key after the other", root, keys)
     shutil.copy(f"{repo}/metadata/1.root.json", f"{signer}/root.json")
     own = ("--keys", signer, "--root", f"{signer}/root.json")
     lib, one, two = (f"{work}/pkg/{n}-any.zpk" for n in ("libgreet-1.0.0", "hello-1.0.0", "hello-2.0.0"))
@@ -118,13 +150,14 @@ def apart():
     check("a proposal has no signature", load(f"{here}/p1")["signatures"] == [])
     refused("an unsigned list is not published", "Unsigned", "publish", repo, *online, "--targets", f"{here}/p1")
     refused("a signer says whether it has signed before", "usage", "sign", f"{here}/p1", f"{here}/s1", *own, lib, one)
-    refused("a package that the signer does not have", "NotInHand", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib)
-    refused("a package that was not proposed", "NotProposed", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib, one, two)
-    code, out = run(f"{BIN}/zpkg-repo", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", lib, one)
+    refused("a package that the signer does not have", "NotInHand", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", lib)
+    refused("a package that was not proposed", "NotProposed", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", lib, one, two)
+    out, yes = shown("sign", f"{here}/p1", f"{here}/s1", *own, "--first", lib, one)
     with open(one, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
-    check("without --yes the list is shown and nothing is signed", code == 0 and digest in out and "hello 1.0.0" in out and not os.path.exists(f"{here}/s1"), out)
-    repo_tool("sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", lib, one)
+    check("what is to be signed is shown, with what it needs", digest in out and "hello 1.0.0" in out and "needs libgreet >=1.0.0,<2.0.0" in out and not os.path.exists(f"{here}/s1"), out)
+    refused("a list is signed by the digest shown only", "NotWhatWasShown", "sign", f"{here}/p1", f"{here}/s1", *own, "--first", "--yes", "0" * 64, lib, one)
+    repo_tool("sign", f"{here}/p1", f"{here}/s1", *own, "--first", *yes, lib, one)
     signatures("a list signed apart", load(f"{here}/s1"), keys)
     ends = calendar.timegm(time.strptime(load(f"{here}/s1")["signed"]["expires"], "%Y-%m-%dT%H:%M:%SZ"))
     check("a list is good for 90 days", 0 <= ends - now - 90 * day < 600)
@@ -149,13 +182,13 @@ def apart():
     def machine(what, word, *args):
         code, out = run(f"{BIN}/zpkg", "--root", f"{here}/machine", *args)
         check(what, code == 0 and word in out, f"exit {code}: {out}")
-    machine("a machine is set up with that root", "", "init", f"{signer}/root.json")
+    machine("a machine is set up with that root, and says whose it is", "repository: stable", "init", f"{signer}/root.json")
     machine("and installs from that list", "+ hello 1.0.0", "install", "hello")
 
     repo_tool("propose", repo, f"{here}/p2", two)
     good = load(f"{here}/p2")
     path = next(p for p in good["signed"]["targets"] if "hello-1" in p)
-    last = ("--last", f"{here}/s1", "--yes", two)
+    last = ("--last", f"{here}/s1", two)
 
     def spoilt(what, word, change):
         doc = json.loads(json.dumps(good))
@@ -166,7 +199,13 @@ def apart():
     spoilt("a published package that is gone", "TargetRemoved", lambda s: s["targets"].pop(path))
     spoilt("a key slipped in", "NotPlain", lambda s: s.update(delegations={"keys": {}, "roles": []}))
     check("none of them was signed", not os.path.exists(f"{here}/s2"))
-    repo_tool("sign", f"{here}/p2", f"{here}/s2", *own, *last)
+    out, yes = shown("sign", f"{here}/p2", f"{here}/s2", *own, *last)
+    check("the version before is shown", "was 1.0.0" in out, out)
+    # Between looking and signing the list on the stick becomes another: the same package with other words.
+    repo_tool("pack", f"{work}/src/hello2", f"{here}", "--name", "hello", "--version", "2.0.0", "--arch", "any", "--description", "Says other things")
+    repo_tool("propose", repo, f"{here}/p2-other", f"{here}/hello-2.0.0-any.zpk")
+    refused("a list that is not the one shown", "NotWhatWasShown", "sign", f"{here}/p2-other", f"{here}/s2", *own, "--last", f"{here}/s1", *yes, f"{here}/hello-2.0.0-any.zpk")
+    repo_tool("sign", f"{here}/p2", f"{here}/s2", *own, *last, *yes)
     repo_tool("publish", repo, *online, "--targets", f"{here}/s2")
     refused("the list before is not published again", "OldTargets", "publish", repo, *online, "--targets", f"{here}/s1")
     machine("the next list is taken", "hello 1.0.0 -> 2.0.0", "upgrade")
@@ -177,12 +216,19 @@ def apart():
         shutil.copy(f"{here}/all/{role}.key", f"{here}/other/{role}.key")
     for role in ("targets", "snapshot", "timestamp"):
         repo_tool("keygen", f"{here}/other/{role}.key")
-    second = ("--keys", f"{here}/other", "--threshold", "2")
-    refused("a key that another repository has is refused", "SharedKey", "root", f"{here}/repo2", *second, "--name", "testing", "--other", f"{signer}/root.json")
-    check("and no root is left", os.listdir(f"{here}/repo2/metadata") == [])
-    repo_tool("root", f"{here}/repo2", *second, "--name", "testing")
-    repo_tool("root", f"{here}/repo2", *second)
-    refused("a repository does not change its name", "OtherRepository", "root", f"{here}/repo2", *second, "--name", "stable")
+    repo_tool("root", f"{here}/repo2", f"{here}/o0", "--keys", f"{here}/other", "--threshold", "2", "--name", "testing")
+    refused("a key that another repository has is refused", "SharedKey", "sign-root", f"{here}/o0", f"{here}/o1", *key("root-a"), "--first", "--other", f"{signer}/root.json")
+    make_root(f"{here}/repo2", f"{here}/other", "--", "--threshold", "2", "--name", "testing")
+    refused("a repository does not change its name", "OtherRepository", "root", f"{here}/repo2", f"{here}/o2", "--name", "stable")
+    repo_tool("root", f"{here}/repo2", f"{here}/o3")
+    at = f"{here}/o3"
+    for name in "root-a", "root-b":
+        renewal = ("sign-root", at, f"{at}-{name}", *key(name), "--last", f"{here}/repo2/metadata/1.root.json", "--only")
+        out, yes = shown(*renewal)
+        check("a renewal without a word changes no key and no threshold", "root: 2 of 2" in out and not any(w in out for w in ("NEW", "GONE", "WAS")), out)
+        repo_tool(*renewal, *yes)
+        at = f"{at}-{name}"
+    repo_tool("publish", f"{here}/repo2", "--root", at)
     check("a root keeps its repository's name", load(f"{here}/repo2/metadata/2.root.json")["signed"]["x-zpkg-repository"] == "testing")
     shutil.copy(f"{here}/repo2/metadata/2.root.json", f"{repo}/metadata/2.root.json")
     code, out = run(f"{BIN}/zpkg", "--root", f"{here}/machine", "update")
@@ -190,10 +236,37 @@ def apart():
     os.unlink(f"{repo}/metadata/2.root.json")
     machine("and the machine goes on with its own", "", "update")
 
+    # The targets key is lost. Two root keys name another, and the list goes on under it.
+    os.makedirs(f"{here}/signer2")
+    os.makedirs(f"{here}/half2")
+    repo_tool("keygen", f"{here}/signer2/targets.key")
+    repo_tool("public", f"{here}/signer2/targets.key", f"{here}/half2/targets.pub")
+    refused("keys are not replaced without a word", "usage", "root", repo, f"{here}/n0", "--keys", f"{here}/half2")
+    repo_tool("root", repo, f"{here}/n0", "--keys", f"{here}/half2", "--replace", "targets")
+    at = f"{here}/n0"
+    for name in "root-a", "root-c":
+        change = ("sign-root", at, f"{at}-{name}", *key(name), "--last", f"{signer}/root.json", "--other", f"{here}/repo2/metadata/2.root.json")
+        if name == "root-a":
+            refused("the other repository has root keys in common here", "SharedKey", *change)
+        change = (*change[:-2], "--only")
+        out, yes = shown(*change)
+        check("a new key and the one that goes are shown", out.count("NEW") == out.count("GONE") == 1 and "root: 2 of 3\n" in out, out)
+        repo_tool(*change, *yes)
+        at = f"{at}-{name}"
+    repo_tool("publish", repo, "--root", at)
+    later = ("--keys", f"{here}/signer2", "--root", at, "--last", f"{here}/s2")
+    repo_tool("propose", repo, f"{here}/p3")
+    refused("the last list has the old key's signature", "Unsigned", "sign", f"{here}/p3", f"{here}/s3", *later)
+    later = (*later, "--last-root", f"{signer}/root.json")
+    repo_tool("sign", f"{here}/p3", f"{here}/s3", *later, *shown("sign", f"{here}/p3", f"{here}/s3", *later)[1])
+    repo_tool("publish", repo, *online, "--targets", f"{here}/s3")
+    machine("a machine takes the next list, by the new key", "2 packages verified", "update")
+    keys = {**keys, **load(at)["signed"]["keys"]}
+
     # The snapshot ends after 30 days and the list after 90: the weekly timestamp has to carry on between.
     timestamp = lambda: load(f"{repo}/metadata/timestamp.json")["signed"]["meta"]["snapshot.json"]["version"]
     repo_tool("timestamp", repo, *online, "--now", now + 7 * day)
-    check("a timestamp alone while the snapshot is good", timestamp() == 2)
+    check("a timestamp alone while the snapshot is good", timestamp() == 3)
     for days in range(14, 64, 7):
         repo_tool("timestamp", repo, *online, "--now", now + days * day)
         doc = load(f"{repo}/metadata/{timestamp()}.snapshot.json")
@@ -254,7 +327,7 @@ def main():
         check("GNU tar writes the same bytes from the unpacked files", ours == theirs)
 
     repo = f"{work}/repo"
-    repo_tool("root", repo, "--keys", f"{work}/keys", "--threshold", "2", "--name", "test")
+    make_root(repo, f"{work}/keys", "--", "--threshold", "2", "--name", "test")
     repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/libgreet-1.0.0-any.zpk", f"{work}/pkg/hello-1.0.0-any.zpk")
 
     def load(name):
@@ -372,7 +445,7 @@ def main():
     os.mkdir(f"{work}/keys2")
     for role in ("root-c", "root-d", "targets", "snapshot", "timestamp"):
         repo_tool("keygen", f"{work}/keys2/{role}.key")
-    repo_tool("root", repo, "--keys", f"{work}/keys2", "--old-keys", f"{work}/keys", "--threshold", "2")
+    make_root(repo, f"{work}/keys2", f"{work}/keys", "--", *(x for role in ("root", "targets", "snapshot", "timestamp") for x in ("--replace", role)))
     signatures("2.root.json", load("2.root.json"), {**keys, **load("2.root.json")["signed"]["keys"]})
     repo_tool("publish", repo, "--keys", f"{work}/keys2")
     expect("a change of all keys is followed", ["install", "hello"], 0, "+ hello 2.0.0")

@@ -144,3 +144,74 @@ test "a root names keys that are elsewhere, and only those present sign it" {
     in.root = .{ .signers = &.{x}, .threshold = 2, .absent = &.{z} };
     try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try zpkg.repo.root(a, in, &.{}), .strict));
 }
+
+test "the digest is of the list and its number, and of nothing else" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = try offline.digest(a, 5, &.{ one, two });
+    try testing.expectEqualStrings(&d, &try offline.digest(a, 5, &.{ two, one }));
+    try testing.expect(!std.mem.eql(u8, &d, &try offline.digest(a, 6, &.{ one, two })));
+    var words = two;
+    words.info.description = "Another";
+    try testing.expect(!std.mem.eql(u8, &d, &try offline.digest(a, 5, &.{ one, words })));
+}
+
+test "the version that a new one takes the place of" {
+    const old = [_]Target{ package("one", "9.0.0", "any", 1), package("one", "10.0.0", "any", 2), package("one", "11.0.0", "aarch64", 3) };
+    try testing.expectEqualStrings("10.0.0", (try offline.highest(&old, package("one", "12.0.0", "x86_64", 4).info)).?);
+    try testing.expectEqualStrings("11.0.0", (try offline.highest(&old, package("one", "12.0.0", "any", 4).info)).?);
+    try testing.expectEqual(null, try offline.highest(&old, two.info));
+    try testing.expect(try offline.lower("9.0.0", "10.0.0") and !try offline.lower("10.0.0", "10.0.0"));
+}
+
+fn half(a: std.mem.Allocator, seed: u8) !zpkg.repo.Public {
+    const s: zpkg.repo.Signer = try .fromSeed(a, @splat(seed));
+    return .{ .id = s.id, .object = s.object };
+}
+
+fn draftOf(a: std.mem.Allocator, version: i64, name: ?[]const u8, seeds: []const u8, threshold: usize) ![]u8 {
+    const keys = try a.alloc(zpkg.repo.Public, seeds.len);
+    for (seeds, keys) |s, *k| k.* = try half(a, s);
+    const other: zpkg.repo.RoleKeys = .{ .signers = &.{}, .threshold = 1, .absent = try a.dupe(zpkg.repo.Public, &.{try half(a, 0x70)}) };
+    return offline.draftRoot(a, .{ .version = version, .expires = now + day, .repository = name, .root = .{ .signers = &.{}, .threshold = threshold, .absent = keys }, .timestamp = other, .snapshot = other, .targets = other });
+}
+
+test "a root is signed by one key after the other" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const draft = try draftOf(a, 1, "stable", &.{ 1, 2, 3 }, 2);
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, draft, .strict));
+    const first = try zpkg.repo.cosign(a, draft, try .fromSeed(a, @splat(1)));
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, first, .strict));
+    try testing.expectError(error.Unsigned, zpkg.tuf.loadRoot(a, try zpkg.repo.cosign(a, first, try .fromSeed(a, @splat(1))), .strict));
+    const both = try zpkg.repo.cosign(a, first, try .fromSeed(a, @splat(3)));
+    const root = try zpkg.tuf.loadRoot(a, both, .strict);
+    try testing.expectEqualStrings("stable", root.repository.?);
+    // What is shown and signed stays the same whoever has signed already.
+    try testing.expectEqualStrings(&try offline.rootDigest(a, draft), &try offline.rootDigest(a, both));
+}
+
+test "a draft of a root says nothing else, and follows the one before" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bytes = try zpkg.json.canonical(a, try zpkg.json.parse(a, try draftOf(a, 1, "stable", &.{ 1, 2 }, 2)));
+    const one_ = try offline.reviewRoot(a, bytes);
+    for ([_][2][]const u8{
+        .{ "\"_type\":\"root\"", "\"_type\":\"root\",\"note\":1" },
+        .{ "\"consistent_snapshot\":true", "\"consistent_snapshot\":false" },
+        .{ "\"threshold\":2", "\"threshold\":3" },
+        .{ "\"stable\"", "\"st\\u001bable\"" },
+    }) |change| try testing.expectError(error.NotPlain, offline.reviewRoot(a, try with(a, bytes, change[0], change[1])));
+
+    const next = try offline.reviewRoot(a, try draftOf(a, 2, "stable", &.{ 1, 2 }, 2));
+    try offline.follows(null, one_);
+    try offline.follows(one_, next);
+    try testing.expectError(error.VersionMismatch, offline.follows(null, next));
+    try testing.expectError(error.VersionMismatch, offline.follows(one_, one_));
+    try testing.expectError(error.OtherRepository, offline.follows(one_, try offline.reviewRoot(a, try draftOf(a, 2, "testing", &.{ 1, 2 }, 2))));
+    try testing.expectError(error.NoName, offline.follows(null, try offline.reviewRoot(a, try draftOf(a, 1, null, &.{1}, 1))));
+    try testing.expectEqualStrings((try half(a, 0x70)).id, offline.shared(one_, try offline.reviewRoot(a, try draftOf(a, 1, "testing", &.{ 4, 5 }, 2))).?);
+}

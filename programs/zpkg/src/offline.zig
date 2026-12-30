@@ -23,6 +23,8 @@ pub const Error = tuf.Error || repo.Error || manifest.Error || error{
     NotInHand,
     /// The signer has a package that is not among the new targets.
     NotProposed,
+    /// A first root without a name.
+    NoName,
 };
 
 /// The packages that a targets file lists.
@@ -99,6 +101,75 @@ pub fn review(a: Allocator, bytes: []const u8, last: []const PackageTarget, blam
     }
     blame.* = null;
     return .{ .list = list, .new = new.items };
+}
+
+/// What a signer was shown, whatever the time: the canonical signed part with 1970 for its end.
+pub fn digest(a: Allocator, number: i64, list: []const PackageTarget) Error![64]u8 {
+    return json.hexDigest(try signedPart(a, try proposal(a, number, 0, list)));
+}
+
+/// The highest version in `list` that a machine could have in place of `i`.
+pub fn highest(list: []const PackageTarget, i: manifest.Info) Error!?[]const u8 {
+    var out: ?[]const u8 = null;
+    for (list) |p| {
+        if (!std.mem.eql(u8, p.info.name, i.name)) continue;
+        if (!std.mem.eql(u8, p.info.arch, i.arch) and !std.mem.eql(u8, p.info.arch, "any") and !std.mem.eql(u8, i.arch, "any")) continue;
+        if (out == null or try lower(out.?, p.info.version)) out = p.info.version;
+    }
+    return out;
+}
+
+pub fn lower(x: []const u8, y: []const u8) Error!bool {
+    return version.order(version.parse(x) catch return error.InvalidManifest, version.parse(y) catch return error.InvalidManifest) == .lt;
+}
+
+/// The keys that `root` gives `role`.
+pub fn publics(a: Allocator, root: tuf.Root, role: tuf.Role) Error![]const repo.Public {
+    const out = try a.alloc(repo.Public, role.keyids.len);
+    for (role.keyids, out) |id, *k| {
+        const key = root.keys.get(id) orelse return error.NotPlain;
+        k.* = try .fromBytes(a, try json.unhex(32, key.public));
+    }
+    return out;
+}
+
+/// A root that nobody has to have signed yet, if it says nothing but what `draftRoot` writes.
+pub fn reviewRoot(a: Allocator, bytes: []const u8) Error!tuf.Root {
+    const root = try tuf.readRoot(a, bytes);
+    var in: repo.RootInput = .{ .version = root.version, .expires = root.expires, .repository = root.repository, .root = undefined, .timestamp = undefined, .snapshot = undefined, .targets = undefined };
+    inline for (.{ "root", "timestamp", "snapshot", "targets" }) |name| {
+        const role = @field(root, name);
+        if (role.threshold > role.keyids.len) return error.NotPlain;
+        @field(in, name) = .{ .signers = &.{}, .threshold = role.threshold, .absent = try publics(a, root, role) };
+    }
+    if (!std.mem.eql(u8, try signedPart(a, bytes), try signedPart(a, try draftRoot(a, in)))) return error.NotPlain;
+    if (root.repository) |n| if (!manifest.validName(n)) return error.NotPlain;
+    return root;
+}
+
+pub fn draftRoot(a: Allocator, in: repo.RootInput) Error![]u8 {
+    return repo.root(a, in, &.{});
+}
+
+/// Whether machines that have `last` could take `new`, once it is signed.
+pub fn follows(last: ?tuf.Root, new: tuf.Root) Error!void {
+    if (last) |l| {
+        if (new.version != l.version + 1) return error.VersionMismatch;
+        if (!tuf.sameRepository(l.repository, new.repository)) return error.OtherRepository;
+    } else {
+        if (new.version != 1) return error.VersionMismatch;
+        if (new.repository == null) return error.NoName;
+    }
+}
+
+/// A key that both have, for whatever role.
+pub fn shared(x: tuf.Root, y: tuf.Root) ?[]const u8 {
+    for (x.keys.keys()) |id| if (y.keys.contains(id)) return id;
+    return null;
+}
+
+pub fn rootDigest(a: Allocator, bytes: []const u8) Error![64]u8 {
+    return json.hexDigest(try signedPart(a, bytes));
 }
 
 /// The new targets are exactly the packages the signer has read.

@@ -16,10 +16,16 @@ const usage =
     \\        [--description TEXT] [--system] [--depends "NAME CONSTRAINT"]...
     \\      a package of what is below DIR
     \\  zpkg-repo public KEYFILE OUT
-    \\      the public half of a key, for a root made where the key is not
-    \\  zpkg-repo root REPO --keys DIR [--name NAME] [--old-keys DIR] [--threshold N] [--other ROOT]...
-    \\      the first root, which needs the repository's name, or the next one after a change of keys.
-    \\      Refuses keys that a root of another repository, given with --other, has too
+    \\      the public half of a key, OUT ending in .pub
+    \\  zpkg-repo root REPO DRAFT [--keys DIR] [--name NAME] [--threshold N] [--replace ROLE]...
+    \\      a draft of the first root, which needs a name and all keys, or of the next one, which has the
+    \\      keys and the threshold of the one before. --replace ROLE gives ROLE the keys in DIR instead
+    \\  zpkg-repo sign-root DRAFT OUT --key KEYFILE (--last ROOT | --first) (--other ROOT... | --only)
+    \\        [--yes DIGEST]
+    \\      show it, and how it differs from the root before; with the digest shown, add one signature.
+    \\      --other: roots of the other repositories there are, which may have no key in common with it
+    \\  zpkg-repo publish REPO --root FILE
+    \\      publish a root that enough keys have signed
     \\  zpkg-repo publish REPO --keys DIR [PACKAGE...]
     \\      add packages and sign targets, snapshot and timestamp
     \\  zpkg-repo timestamp REPO --keys DIR
@@ -30,16 +36,18 @@ const usage =
     \\With the targets key on a machine of its own:
     \\  zpkg-repo propose REPO OUT [PACKAGE...]
     \\      add packages, and write the list to be signed; needs no key
-    \\  zpkg-repo sign PROPOSAL OUT --keys DIR --root FILE (--last FILE | --first) [--yes] [PACKAGE...]
-    \\      show what is new since the list signed last; with --yes, sign it. Takes the signer's own
-    \\      root, own last list, and own copy of every new package
+    \\  zpkg-repo sign PROPOSAL OUT --keys DIR --root FILE (--last FILE [--last-root FILE] | --first)
+    \\        [--yes DIGEST] [PACKAGE...]
+    \\      show what is new since the list signed last; with the digest shown, sign it. Takes the
+    \\      signer's own root, own last list, and own copy of every new package. --last-root is the root
+    \\      that the last list was signed under, if the targets key is another since
     \\  zpkg-repo publish REPO --keys DIR --targets FILE
     \\      publish a signed list: sign snapshot and timestamp
     \\  zpkg-repo check PACKAGE
     \\      read a package as an installer would
     \\
-    \\A key directory has root*.key, targets*.key, snapshot*.key and timestamp*.key. For `root`, a .pub
-    \\file does for a key that does not sign there.
+    \\A key directory has root*.key, targets*.key, snapshot*.key and timestamp*.key. `root` reads no
+    \\secret from it that a .pub file could not stand for, and signs nothing.
     \\--now SECONDS stands for the clock, for output that can be repeated.
     \\--days N is how long the timestamp is good for (7).
     \\
@@ -49,6 +57,8 @@ const day = 86400;
 /// How long a list of packages is good for. Whoever holds the online keys can hide newer lists from
 /// clients until the one they show expires.
 const targets_days = 90;
+const root_days = 365;
+const roles = [_][]const u8{ "root", "timestamp", "snapshot", "targets" };
 
 const Args = struct {
     words: std.ArrayList([]const u8) = .empty,
@@ -56,8 +66,9 @@ const Args = struct {
     depends: std.ArrayList(zpkg.manifest.Depend) = .empty,
     system: bool = false,
     others: std.ArrayList([]const u8) = .empty,
+    replace: std.ArrayList([]const u8) = .empty,
     first: bool = false,
-    yes: bool = false,
+    only: bool = false,
 
     fn parse(a: Allocator, argv: []const [:0]const u8) !Args {
         var out: Args = .{};
@@ -70,8 +81,8 @@ const Args = struct {
                 out.system = true;
             } else if (std.mem.eql(u8, arg, "--first")) {
                 out.first = true;
-            } else if (std.mem.eql(u8, arg, "--yes")) {
-                out.yes = true;
+            } else if (std.mem.eql(u8, arg, "--only")) {
+                out.only = true;
             } else {
                 i += 1;
                 if (i == argv.len) return error.Usage;
@@ -79,12 +90,19 @@ const Args = struct {
                     try out.others.append(a, argv[i]);
                     continue;
                 }
+                if (std.mem.eql(u8, arg, "--replace")) {
+                    for (roles) |role| {
+                        if (std.mem.eql(u8, role, argv[i])) break;
+                    } else return error.Usage;
+                    try out.replace.append(a, argv[i]);
+                    continue;
+                }
                 if (std.mem.eql(u8, arg, "--depends")) {
                     const space = std.mem.indexOfScalar(u8, argv[i], ' ') orelse argv[i].len;
                     try out.depends.append(a, .{ .name = argv[i][0..space], .version = if (space == argv[i].len) "*" else argv[i][space + 1 ..] });
                     continue;
                 }
-                for ([_][]const u8{ "--name", "--version", "--arch", "--description", "--keys", "--old-keys", "--threshold", "--now", "--days", "--warn-days", "--targets", "--root", "--last" }) |known| {
+                for ([_][]const u8{ "--name", "--version", "--arch", "--description", "--keys", "--threshold", "--now", "--days", "--warn-days", "--targets", "--root", "--last", "--last-root", "--key", "--yes" }) |known| {
                     if (std.mem.eql(u8, known, arg)) break;
                 } else return error.Usage;
                 try out.values.put(a, arg, argv[i]);
@@ -155,10 +173,17 @@ fn run(init: std.process.Init) !void {
         _ = try readPackage(a, fs, words[0]);
     } else if (std.mem.eql(u8, command, "root")) {
         var r: Repo = .{ .a = a, .fs = fs, .io = io, .dir = words[0], .now = now, .days = days };
-        const threshold = if (args.values.get("--threshold")) |t| try std.fmt.parseInt(usize, t, 10) else 1;
-        try r.newRoot(try args.need("--keys"), args.values.get("--old-keys"), threshold, args.values.get("--name"), args.others.items);
+        if (words.len != 2) return error.Usage;
+        try r.draft(words[1], args);
+    } else if (std.mem.eql(u8, command, "sign-root")) {
+        if (words.len != 2 or args.first == (args.values.get("--last") != null) or args.only == (args.others.items.len != 0)) return error.Usage;
+        try signRoot(a, fs, args, now);
     } else if (std.mem.eql(u8, command, "publish")) {
         var r: Repo = .{ .a = a, .fs = fs, .io = io, .dir = words[0], .now = now, .days = days };
+        if (args.values.get("--root")) |file| {
+            if (words.len != 1) return error.Usage;
+            return r.publishRoot(file);
+        }
         if (args.values.get("--targets")) |file| {
             if (words.len != 1) return error.Usage;
             try r.publishSigned(try args.need("--keys"), file);
@@ -208,16 +233,83 @@ fn noKey(role: []const u8, keys: []const u8) error{NoKey} {
     return error.NoKey;
 }
 
+fn readRoot(a: Allocator, fs: zpkg.vfs.Fs, path: []const u8) !zpkg.tuf.Root {
+    return zpkg.tuf.loadRoot(a, try fs.readFile(a, path, zpkg.limits.max_root) orelse return error.FileNotFound, .strict);
+}
+
+/// Somebody else's text, for a terminal.
+fn ascii(a: Allocator, text: []const u8) ![]const u8 {
+    const out = try a.dupe(u8, text);
+    for (out) |*c| if (c.* < 0x20 or c.* > 0x7e) {
+        c.* = '?';
+    };
+    return out;
+}
+
+/// Whether --yes has the digest of what was shown. Files may have become others since.
+fn agreed(args: Args, digest: []const u8) !bool {
+    const said = args.values.get("--yes") orelse {
+        std.debug.print("nothing signed. To sign this: --yes {s}\n", .{digest});
+        return false;
+    };
+    if (!std.mem.eql(u8, said, digest)) return error.NotWhatWasShown;
+    return true;
+}
+
+fn has(list: []const []const u8, id: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, id)) return true;
+    return false;
+}
+
+fn showRoot(root: zpkg.tuf.Root, last: ?zpkg.tuf.Root) void {
+    std.debug.print("{s}, root {d}, good until {s}\n", .{ root.repository orelse "a repository without a name", root.version, zpkg.time.format(root.expires) });
+    inline for (roles) |name| {
+        const role = @field(root, name);
+        const was = if (last) |l| @field(l, name) else role;
+        std.debug.print("{s}: {d} of {d}", .{ name, role.threshold, role.keyids.len });
+        if (was.threshold != role.threshold or was.keyids.len != role.keyids.len) std.debug.print("  WAS {d} of {d}", .{ was.threshold, was.keyids.len });
+        std.debug.print("\n", .{});
+        for (role.keyids) |id| std.debug.print("  {s}{s}\n", .{ id, if (has(was.keyids, id)) "" else "  NEW" });
+        for (was.keyids) |id| if (!has(role.keyids, id)) std.debug.print("  {s}  GONE\n", .{id});
+    }
+}
+
+/// Runs where one root key is, and adds its signature.
+fn signRoot(a: Allocator, fs: zpkg.vfs.Fs, args: Args, now: i64) !void {
+    const words = args.words.items;
+    const bytes = try fs.readFile(a, words[0], zpkg.limits.max_root) orelse return error.FileNotFound;
+    const root = try zpkg.offline.reviewRoot(a, bytes);
+    const last = if (args.values.get("--last")) |f| try readRoot(a, fs, f) else null;
+    try zpkg.offline.follows(last, root);
+    // A day for clocks that differ.
+    if (root.expires <= now or root.expires > now + (root_days + 1) * day) return error.BadEnd;
+    for (args.others.items) |file| {
+        const other = try readRoot(a, fs, file);
+        if (zpkg.offline.shared(root, other)) |id| {
+            std.debug.print("zpkg-repo: {s} has key {s} too\n", .{ file, id });
+            return error.SharedKey;
+        }
+    }
+    const by: repo.Signer = try .fromSeed(a, try readKey(a, fs, try args.need("--key")));
+    if (!has(root.root.keyids, by.id) and !(last != null and has(last.?.root.keyids, by.id))) return error.NotARootKey;
+    showRoot(root, last);
+    if (!try agreed(args, &try zpkg.offline.rootDigest(a, bytes))) return;
+    try fs.writeNew(words[1], 0o644, try repo.cosign(a, bytes, by));
+}
+
 /// Runs where the targets key is. Reads nothing of the server's but the proposal.
 fn signProposal(a: Allocator, fs: zpkg.vfs.Fs, args: Args, now: i64) !void {
     const words = args.words.items;
-    const root = try zpkg.tuf.loadRoot(a, try fs.readFile(a, try args.need("--root"), zpkg.limits.max_root) orelse return error.FileNotFound, .strict);
+    const root = try readRoot(a, fs, try args.need("--root"));
     if (root.expires <= now) return error.RootExpired;
     var last: []const repo.PackageTarget = &.{};
     var number: i64 = 1;
     if (args.values.get("--last")) |file| {
         const bytes = try fs.readFile(a, file, zpkg.limits.max_targets) orelse return error.FileNotFound;
-        const t = try zpkg.tuf.loadTargets(a, root.keys, root.targets, bytes, .strict);
+        const by = if (args.values.get("--last-root")) |f| try readRoot(a, fs, f) else root;
+        if (by.version > root.version or !zpkg.tuf.sameRepository(by.repository, root.repository)) return error.OtherRepository;
+        const t = try zpkg.tuf.loadTargets(a, by.keys, by.targets, bytes, .strict);
+        std.debug.print("the list before: {d}, good until {s}\n", .{ t.version, zpkg.time.format(t.expires) });
         last = try zpkg.offline.packages(a, t);
         number = t.version + 1;
     }
@@ -228,16 +320,18 @@ fn signProposal(a: Allocator, fs: zpkg.vfs.Fs, args: Args, now: i64) !void {
     var blame: ?zpkg.manifest.Info = null;
     errdefer if (blame) |i| std.debug.print("zpkg-repo: {s} {s} {s}:\n", .{ i.name, i.version, i.arch });
     const got = try zpkg.offline.review(a, bytes, last, &blame);
+    // Before anything of it is shown.
+    try zpkg.offline.inHand(got.new, have.items, &blame);
     const expires = now + targets_days * day;
     std.debug.print("{s}, list {d}: {d} packages, {d} new, good until {s}\n", .{ root.repository orelse "a repository without a name", number, got.list.len, got.new.len, zpkg.time.format(expires) });
-    for (got.new) |p| std.debug.print("new  {s} {s} {s}{s}  {d} bytes\n     sha256 {s}\n     {s}\n", .{
-        p.info.name, p.info.version, p.info.arch, if (p.info.system) " (system)" else "", p.length, std.fmt.bytesToHex(p.sha256, .lower), p.info.description,
-    });
-    try zpkg.offline.inHand(got.new, have.items, &blame);
-    if (!args.yes) {
-        std.debug.print("nothing signed: --yes signs this list\n", .{});
-        return;
+    for (got.new) |p| {
+        std.debug.print("new  {s} {s} {s}{s}  {d} bytes", .{ p.info.name, p.info.version, p.info.arch, if (p.info.system) " (system)" else "", p.length });
+        if (try zpkg.offline.highest(last, p.info)) |was|
+            std.debug.print("  {s} {s}", .{ if (try zpkg.offline.lower(p.info.version, was)) "LOWER THAN" else "was", was });
+        std.debug.print("\n     sha256 {s}\n     {s}\n", .{ std.fmt.bytesToHex(p.sha256, .lower), try ascii(a, p.info.description) });
+        for (p.info.depends) |d| std.debug.print("     needs {s} {s}\n", .{ d.name, d.version });
     }
+    if (!try agreed(args, &try zpkg.offline.digest(a, number, got.list))) return;
     const keys = try args.need("--keys");
     const by = try signersIn(a, fs, keys, "targets");
     if (by.len == 0) return noKey("targets", keys);
@@ -263,19 +357,20 @@ const Repo = struct {
         return if (out.len == 0) noKey(role, keys) else out;
     }
 
-    /// Everybody who is to have `role`: those whose key is here, and those with a .pub file only.
-    fn members(r: *Repo, keys: []const u8, role: []const u8, threshold: usize) !repo.RoleKeys {
-        const here = try signersIn(r.a, r.fs, keys, role);
-        var absent: std.ArrayList(repo.Public) = .empty;
+    /// The public halves of a role's keys in a directory, from .pub files and from keys.
+    fn halves(r: *Repo, keys: []const u8, role: []const u8) ![]const repo.Public {
+        var out: std.ArrayList(repo.Public) = .empty;
         files: for (try r.fs.list(r.a, keys)) |e| {
-            if (!std.mem.startsWith(u8, e.name, role) or !std.mem.endsWith(u8, e.name, ".pub")) continue;
-            const k: repo.Public = try .fromBytes(r.a, try readKey(r.a, r.fs, try std.fmt.allocPrint(r.a, "{s}/{s}", .{ keys, e.name })));
-            for (here) |s| if (std.mem.eql(u8, s.id, k.id)) continue :files;
-            for (absent.items) |s| if (std.mem.eql(u8, s.id, k.id)) continue :files;
-            try absent.append(r.a, k);
+            if (!std.mem.startsWith(u8, e.name, role)) continue;
+            const file = try std.fmt.allocPrint(r.a, "{s}/{s}", .{ keys, e.name });
+            const k: repo.Public = if (std.mem.endsWith(u8, e.name, ".pub")) try .fromBytes(r.a, try readKey(r.a, r.fs, file)) else if (std.mem.endsWith(u8, e.name, ".key")) key: {
+                const s: repo.Signer = try .fromSeed(r.a, try readKey(r.a, r.fs, file));
+                break :key .{ .id = s.id, .object = s.object };
+            } else continue;
+            for (out.items) |had| if (std.mem.eql(u8, had.id, k.id)) continue :files;
+            try out.append(r.a, k);
         }
-        if (here.len + absent.items.len == 0) return noKey(role, keys);
-        return .{ .signers = here, .threshold = threshold, .absent = absent.items };
+        return if (out.items.len == 0) noKey(role, keys) else out.items;
     }
 
     fn latestRoot(r: *Repo) !?zpkg.tuf.Root {
@@ -286,34 +381,52 @@ const Repo = struct {
         return root;
     }
 
-    fn newRoot(r: *Repo, keys: []const u8, old: ?[]const u8, threshold: usize, name: ?[]const u8, others: []const []const u8) !void {
-        try r.fs.mkdirAll(try r.path("metadata", .{}));
-        try r.fs.mkdirAll(try r.path("targets", .{}));
+    fn draft(r: *Repo, out: []const u8, args: Args) !void {
         const prev = try r.latestRoot();
-        const version = if (prev) |p| p.version + 1 else 1;
+        const name = args.values.get("--name");
         const repository = if (prev) |p| p.repository else name orelse return error.Usage;
         // Clients take no root with another name than the one before it, and none has gained a name.
         if (name) |n| if (repository == null or !std.mem.eql(u8, n, repository.?)) return error.OtherRepository;
-        if (repository) |n| if (!zpkg.manifest.validName(n)) return error.BadName;
-        const bytes = try repo.root(r.a, .{
-            .version = version,
+        if (prev == null and args.replace.items.len != 0) return error.Usage;
+        if (prev != null and (args.values.get("--keys") != null) != (args.replace.items.len != 0)) return error.Usage;
+
+        var in: repo.RootInput = .{
+            .version = if (prev) |p| p.version + 1 else 1,
+            .expires = r.now + root_days * day,
             .repository = repository,
-            .expires = r.now + 365 * day,
-            .root = try r.members(keys, "root", threshold),
-            .timestamp = try r.members(keys, "timestamp", 1),
-            .snapshot = try r.members(keys, "snapshot", 1),
-            .targets = try r.members(keys, "targets", 1),
-        }, if (old) |o| try r.signers(o, "root") else &.{});
-        // Nobody could follow a root that the one before it does not vouch for.
-        const new = if (prev) |p| try zpkg.tuf.nextRoot(r.a, p, bytes, .strict) else try zpkg.tuf.loadRoot(r.a, bytes, .strict);
-        for (others) |file| {
-            const other = try zpkg.tuf.loadRoot(r.a, try r.fs.readFile(r.a, file, zpkg.limits.max_root) orelse return error.FileNotFound, .strict);
-            for (new.keys.keys()) |id| if (other.keys.contains(id)) {
-                std.debug.print("zpkg-repo: {s} has key {s} too\n", .{ file, id });
-                return error.SharedKey;
-            };
+            .root = undefined,
+            .timestamp = undefined,
+            .snapshot = undefined,
+            .targets = undefined,
+        };
+        inline for (roles) |role| {
+            const fresh = prev == null or has(args.replace.items, role);
+            const members = if (fresh) try r.halves(try args.need("--keys"), role) else try zpkg.offline.publics(r.a, prev.?, @field(prev.?, role));
+            @field(in, role) = .{ .signers = &.{}, .absent = members, .threshold = if (prev) |p| @field(p, role).threshold else 1 };
         }
-        try r.fs.writeNew(try r.path("metadata/{d}.root.json", .{version}), 0o644, bytes);
+        if (args.values.get("--threshold")) |t| {
+            in.root.threshold = try std.fmt.parseInt(usize, t, 10);
+        } else if (prev == null and in.root.absent.len > 1) {
+            std.debug.print("zpkg-repo: {d} root keys: say with --threshold how many have to sign\n", .{in.root.absent.len});
+            return error.NoThreshold;
+        }
+        const bytes = try zpkg.offline.draftRoot(r.a, in);
+        const new = try zpkg.offline.reviewRoot(r.a, bytes);
+        try zpkg.offline.follows(prev, new);
+        showRoot(new, prev);
+        try r.fs.writeNew(out, 0o644, bytes);
+    }
+
+    fn publishRoot(r: *Repo, file: []const u8) !void {
+        const bytes = try r.fs.readFile(r.a, file, zpkg.limits.max_root) orelse return error.FileNotFound;
+        const new = try zpkg.offline.reviewRoot(r.a, bytes);
+        const prev = try r.latestRoot();
+        try zpkg.offline.follows(prev, new);
+        // Nobody could follow a root that the one before it does not vouch for.
+        if (prev) |p| _ = try zpkg.tuf.nextRoot(r.a, p, bytes, .strict) else _ = try zpkg.tuf.loadRoot(r.a, bytes, .strict);
+        try r.fs.mkdirAll(try r.path("metadata", .{}));
+        try r.fs.mkdirAll(try r.path("targets", .{}));
+        try r.replace(try r.path("metadata/{d}.root.json", .{new.version}), bytes);
     }
 
     const Now = struct { root: zpkg.tuf.Root, timestamp: ?zpkg.tuf.Timestamp = null, targets: ?zpkg.tuf.Targets = null, snapshot_version: i64 = 0, snapshot_expires: i64 = 0 };
@@ -416,6 +529,7 @@ const Repo = struct {
     fn status(r: *Repo, warn: i64) !void {
         const s = try r.load();
         const t = s.targets orelse return error.NothingPublished;
+        std.debug.print("{s}\n", .{s.root.repository orelse "a repository without a name"});
         var soon = false;
         // The first two take a person with an offline key, so there has to be time to fetch one.
         for ([_]struct { []const u8, i64, i64 }{

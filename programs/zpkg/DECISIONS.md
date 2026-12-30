@@ -51,9 +51,10 @@ there is no Secure Boot on Zigix; hiding *which* packages a machine downloads.
   the online keys can hide newer targets until those shown expire, so their life is the bound on that.
 - `zpkg-repo sign` runs apart from the server. The version and the end are the signer's, everything else has to be what
   `propose` would have written: compared as canonical JSON, so a field nobody thought of is refused too.
+- No command reads two root keys. What is signed is what was shown: `--yes` takes its digest, and files may change meanwhile.
 - A root names its repository (`x-zpkg-repository`; TUF has no such field), and each new root has to name the same one.
-  The other files have no name in them, so each repository has keys of its own: `zpkg-repo root --other ROOT` refuses
-  keys that another one has. A root without a name, made before there were names, still works, and is followed only by
+  The other files have no name in them, so each repository has keys of its own: `zpkg-repo sign-root` asks for
+  the roots of the others and refuses keys in common. A root without a name, made before there were names, still works, and is followed only by
   roots without one. To gain a name a repository starts with a new first root, which each machine is given by hand.
 - Every key in the tests and the test images is a throwaway, made from a public seed that says so.
   **Creating real keys and hosting a repository are operator work.** Nothing here does either.

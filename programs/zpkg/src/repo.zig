@@ -71,13 +71,32 @@ pub fn sign(a: Allocator, signed: json.Value, signers: []const Signer) Error![]u
         for (signers[0..i]) |e| {
             if (std.mem.eql(u8, e.id, s.id)) break;
         } else {
-            const sig = s.pair.sign(canonical, null) catch return error.SigningFailed;
-            var o: json.ObjectMap = .empty;
-            try put(a, &o, "keyid", .{ .string = s.id });
-            try put(a, &o, "sig", .{ .string = try a.dupe(u8, &std.fmt.bytesToHex(sig.toBytes(), .lower)) });
-            try sigs.array.append(.{ .object = o });
+            try sigs.array.append(try signature(a, canonical, s));
         }
     }
+    return document(a, signed, sigs);
+}
+
+/// A signed document with one more signature, by a key that may be on another machine than the others.
+pub fn cosign(a: Allocator, bytes: []const u8, by: Signer) Error![]u8 {
+    const doc = try json.object(try json.parse(a, bytes));
+    const signed = try json.get(doc, "signed");
+    var sigs: json.Value = .{ .array = .init(a) };
+    for (try json.getArray(doc, "signatures")) |s|
+        if (!std.mem.eql(u8, try json.getString(try json.object(s), "keyid"), by.id)) try sigs.array.append(s);
+    try sigs.array.append(try signature(a, try json.canonical(a, signed), by));
+    return document(a, signed, sigs);
+}
+
+fn signature(a: Allocator, canonical: []const u8, by: Signer) Error!json.Value {
+    const sig = by.pair.sign(canonical, null) catch return error.SigningFailed;
+    var o: json.ObjectMap = .empty;
+    try put(a, &o, "keyid", .{ .string = by.id });
+    try put(a, &o, "sig", .{ .string = try a.dupe(u8, &std.fmt.bytesToHex(sig.toBytes(), .lower)) });
+    return .{ .object = o };
+}
+
+fn document(a: Allocator, signed: json.Value, sigs: json.Value) Error![]u8 {
     var doc: json.ObjectMap = .empty;
     try put(a, &doc, "signatures", sigs);
     try put(a, &doc, "signed", signed);

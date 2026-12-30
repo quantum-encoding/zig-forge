@@ -1467,3 +1467,21 @@ if (running) |r| !c.sameSystem(r, new) else false;
     return std.mem.eql(u8, a orelse return b == null, b orelse return false);
 --->
     return std.mem.eql(u8, a orelse return b == null, b orelse return true);
+
+=== root-plain offline.zig a draft of a root may say things that are not shown
+    if (!std.mem.eql(u8, try signedPart(a, bytes), try signedPart(a, try draftRoot(a, in)))) return error.NotPlain;
+--->
+
+=== root-follows offline.zig a first root is signed whatever its number
+        if (new.version != 1) return error.VersionMismatch;
+--->
+
+=== digest-number offline.zig the digest is the same for a list with another number
+    return json.hexDigest(try signedPart(a, try proposal(a, number, 0, list)));
+--->
+    _ = number;
+    return json.hexDigest(try signedPart(a, try proposal(a, 1, 0, list)));
+=== cosign-twice repo.zig a key that signs again has two signatures
+        if (!std.mem.eql(u8, try json.getString(try json.object(s), "keyid"), by.id)) try sigs.array.append(s);
+--->
+        try sigs.array.append(s);

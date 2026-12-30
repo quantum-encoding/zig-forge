@@ -303,8 +303,14 @@ fn parseRoot(arena: Allocator, e: Envelope, policy: Policy) Error!Root {
     };
 }
 
-fn sameRepository(a: ?[]const u8, b: ?[]const u8) bool {
+pub fn sameRepository(a: ?[]const u8, b: ?[]const u8) bool {
     return std.mem.eql(u8, a orelse return b == null, b orelse return false);
+}
+
+/// What `bytes` says, whoever wrote it: for the eyes of somebody who is to sign it.
+pub fn readRoot(arena: Allocator, bytes: []const u8) Error!Root {
+    if (bytes.len > limits.max_root) return error.TooLarge;
+    return parseRoot(arena, try Envelope.parse(arena, bytes, "root"), .strict);
 }
 
 /// A root that is signed by its own keys, as the first one has to be.
