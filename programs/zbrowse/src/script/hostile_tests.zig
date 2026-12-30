@@ -419,6 +419,23 @@ test "reactions run when an assignment by name throws" {
     try testing.expectEqualStrings("told|", s);
 }
 
+test "shadow trees made while one is taken over, and slots whose nodes go" {
+    try expect(
+        \\<body><div id=h><template shadowrootmode=open><x-a></x-a><i></i></template></div><script>
+        \\customElements.define('x-a', class extends HTMLElement { disconnectedCallback() { for (let i = 0; i < 40; i++) document.createElement('div').attachShadow({ mode: 'open' }); gc() } });
+        \\const was = h.shadowRoot, s = h.attachShadow({ mode: 'open' }); gc(); console.log(s === was, s === h.shadowRoot, s.childNodes.length, s.host === h);
+        \\const m = document.createElement('div'), r = m.attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.innerHTML = '<slot></slot><slot></slot>'; const [a, b] = r.children;
+        \\let x = document.createElement('b'); m.append(x); a.assign(x, x); b.assign(x); console.log(a.assignedNodes().length, b.assignedNodes()[0] === x);
+        \\x.remove(); x = null; gc(); m.append(document.createElement('u')); console.log(b.assignedNodes().length); b.assign(); b.remove(); gc(); a.assign(m.firstChild); console.log(a.assignedNodes().length)</script>
+    , "true true 0 true|0 true|0|1|");
+}
+
+test "slots and trees in great number end by the limit on time" {
+    const many = "const h = document.body.appendChild(document.createElement('div')), s = h.attachShadow({ mode: 'open' }), f = document.createDocumentFragment(); for (let i = 0; i < 3e4; i++) f.append(document.createElement('b'), document.createElement('slot')); s.append(f); const l = document.createDocumentFragment(); for (let i = 0; i < 3e4; i++) { const e = document.createElement('i'); e.slot = 'none'; l.append(e) }";
+    try expectStopped("", many, "h.append(l)");
+    try expectStopped("", many, "h.append('x'); s.append(...Array.from(s.querySelectorAll('slot'), (x, i) => (x.name = 'n' + i, x)))");
+}
+
 /// Every node that is there is linked the same way from all sides, and nothing is under itself.
 fn checkTree(d: *const dom.Document) !void {
     for (d.nodes.items, 0..) |*n, i| {

@@ -157,6 +157,7 @@ fn flattened(w: *World, slot: NodeId, out: *std.ArrayList(NodeId), depth: usize)
 /// "Signal a slot change": it is told with the mutations.
 fn signal(w: *World, slot: NodeId) Error!void {
     const r = w.doc.ref(slot);
+    try w.rt.tick(w.slots_changed.items.len / 4);
     for (w.slots_changed.items) |x| if (std.meta.eql(x, r)) return;
     try w.slots_changed.append(w.a, r);
     try observer.queue(w);
@@ -186,6 +187,7 @@ pub fn childChanged(w: *World, parent: NodeId, child: NodeId) Error!void {
     const d = w.doc;
     if (d.shadows.count() == 0) return;
     const s = slotOf(d, child);
+    try w.worked();
     if (s != none) return signal(w, s);
     // A slot that shows its own children tells of them.
     if (!d.isHtml(parent, .slot) or !isInShadow(d, parent)) return;
@@ -248,6 +250,7 @@ pub fn after(w: *World, b: *Before) Error!void {
     var now: Before = .{};
     defer now.deinit(w);
     try note(w, b.root, &now);
+    try w.rt.tick(b.slots.items.len *| now.slots.items.len);
     for (now.slots.items) |x| {
         const was = for (b.slots.items) |y| {
             if (y.slot == x.slot) break y.hash;
@@ -323,9 +326,9 @@ fn assign(rt: *Runtime, c: *const Call) Error!Value {
             x.* = .{};
         };
     }
+    try d.handed.ensureUnusedCapacity(h, 1);
     const own = try h.dupe(dom.Ref, list.items);
-    errdefer h.free(own);
-    const g = try d.handed.getOrPut(h, id);
+    const g = d.handed.getOrPutAssumeCapacity(id);
     if (g.found_existing) h.free(g.value_ptr.*);
     g.value_ptr.* = own;
     w.version += 1;
@@ -353,8 +356,10 @@ pub fn attach(w: *World, id: NodeId, s: dom.Shadow) Error!NodeId {
         if (!had.declared or had.closed != s.closed) return exception.throw(w, .NotSupportedError, "The element has a shadow root already", .{});
         had.declared = false;
         had.internal = true;
-        try node.replaceAll(w, had.root, none);
-        return had.root;
+        // Emptying it may make other trees, and that moves this table.
+        const root = try w.pin(had.root);
+        try node.replaceAll(w, root, none);
+        return root;
     }
     var own = s;
     own.internal = (try w.wrap(id)).begun;

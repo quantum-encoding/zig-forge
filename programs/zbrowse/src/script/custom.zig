@@ -445,6 +445,7 @@ fn noteForm(w: *World, id: NodeId) Error!void {
     const c = customAt(w, id) orelse return;
     const form = d.ref(@import("forms.zig").formOf(d, id));
     const off = d.isDisabled(id);
+    try w.worked();
     const x = d.associated.getPtr(id) orelse return;
     const was = x.*;
     x.* = .{ .form = form, .disabled = off };

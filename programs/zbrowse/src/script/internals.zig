@@ -235,6 +235,7 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, name: []const u8) bool {
     const i = of(w, id) orelse return false;
     const set = (i.states orelse return false).data.set;
     for (set.entries.items) |e| {
+        w.doc.walked();
         if (!e.live) continue;
         const t = bind.text(w.rt, e.key) catch return false;
         defer t.deinit();

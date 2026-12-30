@@ -680,6 +680,7 @@ fn throughTrees(w: *World, e: *const Event, start: NodeId, related: NodeId, path
     var at = start;
     while (true) {
         try w.rt.tick(1);
+        try w.worked();
         const shown_by = shadow.slotOf(d, at);
         var up = shown_by;
         if (up == dom.none) up = d.get(at).parent;

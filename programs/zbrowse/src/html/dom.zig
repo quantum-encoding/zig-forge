@@ -913,6 +913,7 @@ pub const Document = struct {
         while (n != top and n != none) {
             if (d.get(n).next != none) return d.get(n).next;
             const p = d.get(n).parent;
+            d.walked();
             if (p != none) {
                 n = p;
                 continue;
