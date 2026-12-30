@@ -20,6 +20,8 @@ pub const What = union(enum) {
     children,
     /// Descendants by tag name; `*` for all. Owned.
     tag: []const u8,
+    /// Descendants by namespace and local name, each `*` for all: "name\nnamespace". Owned.
+    tag_ns: []const u8,
     /// Descendants that have every class of a list. Owned.
     class: []const u8,
     /// Descendants that pass a test.
@@ -51,9 +53,17 @@ pub const List = struct {
     pub fn deinit(l: *List) void {
         l.items.deinit(l.world.a);
         switch (l.what) {
-            .tag, .class => |s| l.world.a.free(s),
+            .tag, .tag_ns, .class => |s| l.world.a.free(s),
             else => {},
         }
+    }
+
+    /// On HTML elements capitals in what is looked for count as small letters.
+    fn sameName(n: *const dom.Node, own: []const u8, want: []const u8) bool {
+        if (n.ns != .html) return std.mem.eql(u8, own, want);
+        if (own.len != want.len) return false;
+        for (own, want) |a, b| if (a != std.ascii.toLower(b)) return false;
+        return true;
     }
 
     fn holds(l: *List, id: NodeId) bool {
@@ -61,7 +71,17 @@ pub const List = struct {
         const n = d.get(id);
         if (n.kind != .element) return false;
         switch (l.what) {
-            .tag => |want| return std.mem.eql(u8, want, "*") or if (n.ns == .html) std.ascii.eqlIgnoreCase(n.data, want) else std.mem.eql(u8, n.data, want),
+            .tag => |want| {
+                if (std.mem.eql(u8, want, "*")) return true;
+                const p = n.extra2;
+                if (p.len > 0 and (want.len <= p.len or !sameName(n, p, want[0..p.len]) or want[p.len] != ':')) return false;
+                return sameName(n, n.data, if (p.len > 0) want[p.len + 1 ..] else want);
+            },
+            .tag_ns => |want| {
+                const i = std.mem.indexOfScalar(u8, want, '\n').?;
+                const uri = if (n.ns == .other) n.extra else @import("element.zig").uriOf(n.ns);
+                return (std.mem.eql(u8, want[0..i], "*") or std.mem.eql(u8, want[0..i], n.data)) and (std.mem.eql(u8, want[i + 1 ..], "*") or std.mem.eql(u8, want[i + 1 ..], uri));
+            },
             .class => |want| {
                 const have = d.attr(id, "class") orelse return false;
                 var any = false;
@@ -105,7 +125,7 @@ pub const List = struct {
                     if (forms.isListed(d, c) and forms.formOf(d, c) == l.top) try l.items.append(w.a, c);
                 }
             },
-            .tag, .class, .where, .label_of => {
+            .tag, .tag_ns, .class, .where, .label_of => {
                 var c = d.nextInTree(l.top, l.top);
                 while (c != dom.none) : (c = d.nextInTree(c, l.top)) {
                     try w.rt.tick(2);
@@ -232,8 +252,16 @@ fn search(rt: *js.Runtime, c: *const js.Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try node.this(rt, c);
     try bind.need(rt, c, 1);
-    const t = try bind.text(rt, c.args[0]);
+    const by_ns = c.native().magic == 2;
+    if (by_ns) try bind.need(rt, c, 2);
+    const t: bind.Text = if (by_ns) try bind.textOrEmpty(rt, c.args[0]) else try bind.text(rt, c.args[0]);
     defer t.deinit();
+    if (by_ns) {
+        const name = try bind.text(rt, c.args[1]);
+        defer name.deinit();
+        if (std.mem.indexOfScalar(u8, name.s, '\n') != null) return fixed(w, &.{});
+        return .{ .object = try live(w, id, .{ .tag_ns = try std.mem.concat(w.a, u8, &.{ name.s, "\n", t.s }) }) };
+    }
     const s = try w.a.dupe(u8, t.s);
     return .{ .object = try live(w, id, if (c.native().magic == 0) .{ .tag = s } else .{ .class = s }) };
 }
@@ -277,6 +305,7 @@ pub const parent_attributes = [_]bind.Attribute{ attribute(.children), attribute
 pub const sibling_attributes = [_]bind.Attribute{ attribute(.previousElementSibling), attribute(.nextElementSibling) };
 pub const search_methods = [_]bind.Method{
     .{ .name = "getElementsByTagName", .f = search, .len = 1, .magic = 0 },
+    .{ .name = "getElementsByTagNameNS", .f = search, .len = 2, .magic = 2 },
     .{ .name = "getElementsByClassName", .f = search, .len = 1, .magic = 1 },
 };
 

@@ -19,11 +19,13 @@ test {
     _ = fetch;
     _ = @import("svg_tests.zig");
     _ = agent;
+    _ = frameworks;
     _ = @import("agent/describe.zig");
     _ = @import("agent/compare.zig");
 }
 
 const agent = @import("agent/tests.zig");
+const frameworks = @import("script/frameworks_tests.zig");
 
 test "headless: only the origin named may be local" {
     const s = try Server.start(testing.io);

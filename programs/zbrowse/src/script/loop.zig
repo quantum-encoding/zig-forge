@@ -35,6 +35,7 @@ pub const Task = struct {
 };
 
 const Frame = struct { id: u32, callback: Value };
+const Idle = struct { id: u32, callback: Value, due: ?f64 };
 
 pub const Loop = struct {
     timers: std.ArrayList(Timer) = .empty,
@@ -42,6 +43,8 @@ pub const Loop = struct {
     /// The first of `tasks` that has not run.
     head: usize = 0,
     frames: std.ArrayList(Frame) = .empty,
+    /// From `requestIdleCallback`: they run when nothing else is due.
+    idle: std.ArrayList(Idle) = .empty,
     last_id: u32 = 0,
     last_frame: u32 = 0,
     order: u64 = 0,
@@ -60,6 +63,7 @@ pub const Loop = struct {
             h.visitValue(t.b);
         }
         for (l.frames.items) |f| h.visitValue(f.callback);
+        for (l.idle.items) |f| h.visitValue(f.callback);
     }
 
     pub fn deinit(l: *Loop, w: *World) void {
@@ -67,6 +71,7 @@ pub const Loop = struct {
         l.timers.deinit(w.a);
         l.tasks.deinit(w.a);
         l.frames.deinit(w.a);
+        l.idle.deinit(w.a);
     }
 
     pub fn post(l: *Loop, w: *World, t: Task) Error!void {
@@ -100,7 +105,7 @@ pub const Loop = struct {
     /// Milliseconds until there is something to do; null when nothing is waiting. Frames are not
     /// counted.
     pub fn wait(l: *const Loop, now: f64) ?f64 {
-        if (l.head < l.tasks.items.len) return 0;
+        if (l.head < l.tasks.items.len or l.idle.items.len > 0) return 0;
         const i = l.soonest() orelse return null;
         return @max(0, l.timers.items[i].due - now);
     }
@@ -116,7 +121,7 @@ pub const Loop = struct {
                 return true;
             }
         }
-        const t = task orelse return false;
+        const t = task orelse return l.runIdle(w, now);
         const rt = w.rt;
         try rt.rootValue(t.a);
         try rt.rootValue(t.b);
@@ -163,6 +168,16 @@ pub const Loop = struct {
         const level = t.level +| 1;
         try l.timers.append(w.a, .{ .id = t.id, .due = w.host.now(w.host.ctx) + clamped(every, level), .order = l.order, .every = every, .level = level, .callback = t.callback, .args = t.args });
         kept = true;
+    }
+
+    fn runIdle(l: *Loop, w: *World, now: f64) Error!bool {
+        if (l.idle.items.len == 0) return false;
+        const f = l.idle.orderedRemove(0);
+        try w.rt.rootValue(f.callback);
+        const next = if (l.soonest()) |i| l.timers.items[i].due else now + 50;
+        const d = try bind.makeAs(Deadline, w, .IdleDeadline, .{ .world = w, .end = @min(next, now + 50), .late = f.due != null and f.due.? <= now });
+        _ = try w.callback(f.callback, .undefined, &.{.{ .object = d.object }});
+        return true;
     }
 
     /// Run the callbacks asked for with `requestAnimationFrame`. What they ask for in turn waits
@@ -246,6 +261,45 @@ fn cancelAnimationFrame(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+const Deadline = struct { world: *World, object: *js.Object = undefined, end: f64, late: bool };
+
+fn requestIdleCallback(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const f = try callable(rt, c);
+    const l = &w.loop;
+    const t = try bind.member(rt, c.arg(1), "timeout");
+    const due: ?f64 = if (t == .undefined) null else w.host.now(w.host.ctx) + @as(f64, @floatFromInt(try rt.toUint32(t)));
+    if (l.idle.items.len >= policy.limits.timers) return rt.throwRange("The page has too many idle callbacks waiting", .{});
+    l.last_frame += 1;
+    try l.idle.append(w.a, .{ .id = l.last_frame, .callback = f, .due = due });
+    return bind.number(l.last_frame);
+}
+
+fn cancelIdleCallback(rt: *Runtime, c: *const Call) Error!Value {
+    const l = &bind.ofRuntime(rt).loop;
+    const id = try bind.long(rt, c.arg(0));
+    for (l.idle.items, 0..) |f, i| if (f.id == id) {
+        _ = l.idle.orderedRemove(i);
+        break;
+    };
+    return .undefined;
+}
+
+fn didTimeout(rt: *Runtime, c: *const Call) Error!Value {
+    return bind.boolean((try bind.self(Deadline, rt, c)).late);
+}
+
+fn timeRemaining(rt: *Runtime, c: *const Call) Error!Value {
+    const d = try bind.self(Deadline, rt, c);
+    return bind.number(@max(0, d.end - d.world.host.now(d.world.host.ctx)));
+}
+
+pub const interfaces = [_]bind.Interface{.{
+    .id = .IdleDeadline,
+    .attributes = &.{.{ .name = "didTimeout", .get = didTimeout }},
+    .methods = &.{.{ .name = "timeRemaining", .f = timeRemaining }},
+}};
+
 fn queueMicrotask(rt: *Runtime, c: *const Call) Error!Value {
     const f = try callable(rt, c);
     // An exception in it is reported, where one in a promise's job settles the promise.
@@ -272,6 +326,8 @@ pub const window_methods = [_]bind.Method{
     .{ .name = "clearInterval", .f = clear },
     .{ .name = "requestAnimationFrame", .f = requestAnimationFrame, .len = 1 },
     .{ .name = "cancelAnimationFrame", .f = cancelAnimationFrame, .len = 1 },
+    .{ .name = "requestIdleCallback", .f = requestIdleCallback, .len = 1 },
+    .{ .name = "cancelIdleCallback", .f = cancelIdleCallback, .len = 1 },
     .{ .name = "queueMicrotask", .f = queueMicrotask, .len = 1 },
     .{ .name = "reportError", .f = reportError, .len = 1 },
 };

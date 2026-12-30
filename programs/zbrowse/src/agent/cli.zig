@@ -37,6 +37,7 @@ pub const Args = struct {
     scale: f32 = 1,
     strict: bool = false,
     scripts: bool = false,
+    do: std.ArrayList([]const u8) = .empty,
     external: bool = false,
     links: bool = true,
     max: usize = 300,
@@ -84,7 +85,10 @@ const Run = struct {
             },
         };
         errdefer s.deinit();
-        if (r.args.scripts) s.scripts = r.options(r.args.widths[0]);
+        if (r.args.scripts) {
+            s.scripts = r.options(r.args.widths[0]);
+            s.steps = r.args.do.items;
+        }
         const where = try r.address(s);
         const l = s.load(where) catch |e| {
             defer s.deinit();
@@ -555,10 +559,12 @@ const Run = struct {
                 }
                 try j.endArray();
             }
+            if (r.args.scripts) try scripts.reportJson(&j, r.a, l.s.live);
             try j.endObject();
             try r.out.writeByte('\n');
             return exit;
         }
+        if (r.args.scripts) try scripts.report(r.out, r.a, l.s.live);
         if (!verdict.ok) try r.out.print("CANNOT JUDGE: {s}.\n", .{verdict.reason});
         try r.out.print("{s} width {d}, page {d:.0} high. Boxes are [x,y wxh]. {s}\n", .{ try describe.quoted(r.a, l.p.title, 100), w, l.p.display.height, describe.notice });
         for (shown) |n| {
@@ -857,7 +863,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
             continue;
         }
         const name = if (std.mem.eql(u8, s, "-o")) "out" else std.mem.trimStart(u8, s, "-");
-        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, scripts, @"external-links", @"no-links", max, tolerance, @"max-changed" };
+        const Opt = enum { out, width, height, path, dark, json, full, element, scale, strict, scripts, do, @"external-links", @"no-links", max, tolerance, @"max-changed" };
         const opt = std.meta.stringToEnum(Opt, name) orelse {
             problem.* = try std.fmt.allocPrint(a, "unknown option {s}", .{s});
             return error.Bad;
@@ -878,6 +884,7 @@ pub fn parse(a: Allocator, list: []const [:0]const u8, problem: *[]const u8) Par
                 switch (opt) {
                     .out => o.out = v,
                     .path => o.path = v,
+                    .do => try o.do.append(a, v),
                     .element => o.element = v,
                     .width => {
                         var w: std.ArrayList(u32) = .empty;

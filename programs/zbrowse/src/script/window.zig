@@ -591,6 +591,60 @@ fn createEvent(rt: *Runtime, c: *const Call) Error!Value {
     return e.value();
 }
 
+fn createHTMLDocument(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const markup = @import("markup.zig");
+    const id = try markup.document(w, "<!doctype html><html><head></head><body></body></html>");
+    if (c.arg(0) != .undefined) {
+        const t = try bind.text(rt, c.arg(0));
+        defer t.deinit();
+        const title = try w.pin(try node.grow(w, w.doc.createElement(.html, "title")));
+        try node.insert(w, title, try w.pin(try node.grow(w, w.doc.createData(.text, t.s))), dom.none);
+        const html = w.doc.get(id).last;
+        try node.insert(w, w.doc.get(html).first, title, dom.none);
+    }
+    return w.value(id);
+}
+
+fn createDocumentType(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 3);
+    var t: [3]bind.Text = undefined;
+    var n: usize = 0;
+    defer for (t[0..n]) |x| x.deinit();
+    while (n < 3) : (n += 1) t[n] = try bind.text(rt, c.args[n]);
+    if (std.mem.indexOfAny(u8, t[0].s, " \t\n\x0c\r\x00>") != null) return exception.throw(w, .InvalidCharacterError, "Not a valid doctype name", .{});
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    const id = try w.pin(try node.grow(w, w.doc.createData(.doctype, t[0].s)));
+    try node.grow(w, w.doc.setExtra(id, t[1].s));
+    try node.grow(w, w.doc.setExtra2(id, t[2].s));
+    return w.value(id);
+}
+
+/// The document works as an HTML one does: names in it lose their capitals.
+fn createDocument(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try bind.need(rt, c, 2);
+    const uri: bind.Text = try bind.optionalText(rt, c.args[0]) orelse .{ .s = "", .a = w.a };
+    defer uri.deinit();
+    const name = try bind.textOrEmpty(rt, c.args[1]);
+    defer name.deinit();
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    w.more_documents = true;
+    const id = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .document })));
+    if (!c.arg(2).isNullish()) {
+        const t = try node.argument(rt, c.args[2]);
+        if (w.doc.get(t).kind != .doctype) return rt.throwType("parameter 3 is not of type 'DocumentType'", .{});
+        try node.insert(w, id, t, dom.none);
+    }
+    if (name.s.len > 0) try node.insert(w, id, try element.elementNs(w, uri.s, name.s), dom.none);
+    return w.value(id);
+}
+
 fn hasFeature(_: *Runtime, _: *const Call) Error!Value {
     return .{ .bool = true };
 }
@@ -628,7 +682,39 @@ pub const document_attributes = blk: {
     break :blk all ++ [_]bind.Attribute{.{ .name = "location", .get = single, .set = setLocation, .magic = @intFromEnum(Single.location), .set_magic = @intFromEnum(address.Part.href) }};
 };
 
+/// `write` and `writeln`, for the parser to read once the script is done. Later the page would be
+/// thrown away for the new text; it is left as it is, and the console says so.
+fn write(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    if (!w.may_write) {
+        try console.line(w, .warn, "document.write() ignored: the page has been read already", 0);
+        return .undefined;
+    }
+    for (c.args) |v| {
+        const t = try bind.text(rt, v);
+        defer t.deinit();
+        w.written_total += t.s.len;
+        if (w.written_total > policy.limits.written) return rt.throwRange("document.write() has written too much", .{});
+        try w.written.ensureUnusedCapacity(w.a, t.s.len);
+        for (t.s, 0..) |ch, i| {
+            if (ch == '\n' and i > 0 and t.s[i - 1] == '\r') continue;
+            try w.written.append(w.a, if (ch == '\r') '\n' else ch);
+        }
+    }
+    if (c.native().magic == 1) try w.written.append(w.a, '\n');
+    return .undefined;
+}
+
+/// `open` and `close` around such writes change nothing.
+fn openOrClose(_: *Runtime, c: *const Call) Error!Value {
+    return if (c.native().magic == 1) c.this else .undefined;
+}
+
 pub const document_methods = [_]bind.Method{
+    .{ .name = "write", .f = write, .magic = 0 },
+    .{ .name = "writeln", .f = write, .magic = 1 },
+    .{ .name = "open", .f = openOrClose, .magic = 1 },
+    .{ .name = "close", .f = openOrClose, .magic = 2 },
     .{ .name = "hasFocus", .f = hasFocus },
     .{ .name = "createEvent", .f = createEvent, .len = 1 },
     .{ .name = "elementFromPoint", .f = elementFromPoint, .len = 2 },
@@ -690,7 +776,7 @@ pub const interfaces = [_]bind.Interface{
         .attributes = &.{ .{ .name = "matches", .get = queryGet, .magic = 0 }, .{ .name = "media", .get = queryGet, .magic = 1 } },
         .methods = &.{ .{ .name = "addListener", .f = queryListen, .len = 1, .magic = 0 }, .{ .name = "removeListener", .f = queryListen, .len = 1, .magic = 1 } },
     },
-    .{ .id = .DOMImplementation, .methods = &.{.{ .name = "hasFeature", .f = hasFeature }} },
+    .{ .id = .DOMImplementation, .methods = &.{ .{ .name = "hasFeature", .f = hasFeature }, .{ .name = "createHTMLDocument", .f = createHTMLDocument }, .{ .name = "createDocument", .f = createDocument, .len = 2 }, .{ .name = "createDocumentType", .f = createDocumentType, .len = 3 } } },
 };
 
 fn javaEnabled(_: *Runtime, _: *const Call) Error!Value {

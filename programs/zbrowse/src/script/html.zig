@@ -303,8 +303,7 @@ fn setInnerText(rt: *Runtime, c: *const Call) Error!Value {
         try node.insert(w, f, try node.grow(w, w.doc.createElement(.html, "br")), none);
         rest = rest[at + @as(usize, if (std.mem.startsWith(u8, rest[at..], "\r\n")) 2 else 1) ..];
     }
-    try node.removeChildren(w, id);
-    try node.insert(w, id, f, none);
+    try node.replaceAll(w, id, f);
     return .undefined;
 }
 
@@ -337,8 +336,7 @@ fn setText(rt: *Runtime, c: *const Call) Error!Value {
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     const s = if (t.s.len > 0) try w.pin(try node.grow(w, w.doc.createData(.text, t.s))) else none;
-    try node.removeChildren(w, id);
-    if (s != none) try node.insert(w, id, s, none);
+    try node.replaceAll(w, id, s);
     return .undefined;
 }
 

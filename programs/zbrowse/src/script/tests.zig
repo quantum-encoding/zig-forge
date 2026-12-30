@@ -619,6 +619,8 @@ test "hostile scripts cost their page its scripts, and nothing else" {
         .{ "var t = document.body; t.addEventListener('x', function f() { t.dispatchEvent(new Event('x')) }); t.dispatchEvent(new Event('x'));", "" },
         .{ "var d = document.body; for (let i = 0; i < 3e4; i++) { const n = document.createElement('div'); d.append(n); d = n }", "" },
         .{ "document.documentElement.remove(); document.append(document.createElement('html'))", "" },
+        .{ "new MutationObserver(() => document.body.append('x')).observe(document.body, { childList: true }); document.body.append('x')", "ended:Scripts stopped: they ran for too long\n" },
+        .{ "const o = new MutationObserver(() => 1); for (let i = 0, d = document.body; i < 3e3; i++) { o.observe(d, { attributes: true, subtree: true }); d = d.appendChild(document.createElement('i')); d.id = 1 }", "" },
         .{ "(async function f() { for (;;) await 0 })()", "ended:Scripts stopped: they ran for too long\n" },
     };
     for (cases) |c| {
@@ -987,4 +989,151 @@ test "text and bytes: encoders, decoders, blobs, base64, random" {
     try p.run("var b = new Blob(['ab', new Uint8Array([99]), new Blob(['d'])], { type: 'Text/X' }); [b.size, b.type, b.slice(1, -1).size, new File(['x'], 'n').name, b instanceof Blob].join()", "4,text/x,2,n,true");
     try p.run("/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()) + ',' + crypto.getRandomValues(new Uint8Array(32)).some(x => x)", "true,true");
     try p.run("var f = new FormData(); f.append('a', 1); f.append('a', 2); f.set('b', 3); f.set('a', 4); JSON.stringify([...f])", "[[\"a\",\"4\"],[\"b\",\"3\"]]");
+}
+
+test "mutation observers: records, filters, old values and nodes that were taken out" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<div id=a class=x><p id=p>text</p></div><script>
+        \\const show = r => [r.type, r.target.id || r.target.nodeName, r.attributeName, r.oldValue, [...r.addedNodes].map(n => n.id || n.nodeName).join('+'), [...r.removedNodes].map(n => n.id || n.nodeName).join('+'), r.previousSibling && r.previousSibling.nodeName, r.nextSibling && r.nextSibling.nodeName].join(',');
+        \\const o = new MutationObserver((l, me) => { log('told', me === o, l.length); l.forEach(r => log(show(r))) }), a = $('a'), p = $('p');
+        \\o.observe(a, { childList: true, attributeOldValue: true, characterDataOldValue: true, subtree: true });
+        \\a.className = 'y'; a.className = 'y'; p.firstChild.data = 'other'; const b = document.createElement('b'); a.append(b, 'tail'); a.insertBefore(p, b); p.textContent = 'new'; a.removeChild(p); p.id = 'q'; Promise.resolve().then(() => log('later'));
+        \\setTimeout(() => { p.title = 'unseen'; a.replaceChildren(); a.innerHTML = '<i id=i></i>'; log(o.takeRecords().map(show).join(' ')); o.observe(a, { attributeFilter: ['title'] }); a.id = 'z'; a.title = 't'; a.append('unseen') });
+        \\setTimeout(() => { o.disconnect(); a.title = 'u' }, 5); for (const x of [{}, { attributes: false, attributeOldValue: true }]) try { o.observe(a, x) } catch (e) { log(e.name) }</script>
+    , &.{});
+    defer l.close();
+    try l.expect("TypeError|TypeError|told true 9|attributes,a,class,x,,,,|attributes,a,class,y,,,,|characterData,#text,,text,,,,|childList,a,,,B+#text,,P,|childList,a,,,,q,,B|childList,a,,,q,,,B|childList,q,,,#text,#text,,|childList,a,,,,q,,B|attributes,q,id,p,,,,|later|" ++
+        "childList,a,,,,B+#text,, childList,a,,,i,,,|told true 1|attributes,z,title,,,,,|");
+}
+
+test "resize and intersection observers" {
+    const l = try Live.serve("<!doctype html><style>body { margin: 0 } #a { width: 100px; height: 50px; padding: 5px; border: 1px solid } #low { height: 40px; margin-top: 500px } #clip { overflow: hidden; height: 10px } #in { margin-top: 20px; height: 10px }</style><div id=a></div><div id=clip><div id=in></div></div><div id=low></div>" ++ to_console ++
+        \\<script>const r = new ResizeObserver(l => l.forEach(e => { log(e.target.id, e.contentRect.width, e.contentRect.height, e.contentRect.x, e.borderBoxSize[0].inlineSize, e.contentBoxSize[0].blockSize); if (e.contentRect.width === 60) $('low').style.height = '80px' }));
+        \\r.observe($('a')); const i = new IntersectionObserver(l => l.forEach(e => log('seen', e.target.id, e.isIntersecting, e.intersectionRatio, e.boundingClientRect.top)), { threshold: [0, 0.5, 1] });
+        \\log(i.rootMargin, i.thresholds.join(), i.root); i.observe($('a')); i.observe($('low')); i.observe($('in'));
+        \\setTimeout(() => $('a').style.width = '60px', 100); setTimeout(() => scrollTo(0, 300), 200); setTimeout(() => { r.disconnect(); $('a').style.width = '10px' }, 300);
+        \\new IntersectionObserver(l => log('margin', l[0].isIntersecting, l[0].rootBounds.height), { rootMargin: '0px 0px 300px' }).observe($('low'))</script>
+    , &.{});
+    defer l.close();
+    for (0..5) |_| {
+        l.engine.frame();
+        l.run();
+        l.clock += 100;
+        l.run();
+    }
+    try l.expect("0px 0px 0px 0px 0,0.5,1 null|a 100 50 5 112 50|seen a true 1 0|seen low false 0 572|seen in false 0 82|margin true 600|a 60 50 5 72 50|seen a false 0 -300|seen low true 0.35 272|");
+}
+
+test "animations take their time and tell of their end" {
+    const l = try Live.serve("<!doctype html><p id=p>" ++ to_console ++
+        \\<script>const a = $('p').animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100, delay: 20, fill: 'forwards' }); log(a.playState, a.currentTime, document.getAnimations().length, $('p').getAnimations()[0] === a);
+        \\a.onfinish = e => log('finish', e.currentTime, a.playState, document.getAnimations().length); a.finished.then(x => log('finished', x === a));
+        \\const b = $('p').animate(null, 50); b.oncancel = () => log('cancel', b.playState); b.finished.catch(e => log(e.name)); b.cancel(); $('p').animate({}, { duration: 10, iterations: Infinity });
+        \\setTimeout(() => { log(a.currentTime); a.pause() }, 60); setTimeout(() => a.play(), 200)</script>
+    , &.{});
+    defer l.close();
+    try l.expect("running 0 1 true|AbortError|cancel idle|");
+    for ([_]f64{ 60, 200, 259, 260 }) |t| {
+        l.clock = t;
+        l.run();
+    }
+    try l.expect("60|finished true|finish 120 finished 1|");
+}
+
+test "observers end with what they look at, and a page of them cannot crash" {
+    const p = try Page.open("<!doctype html><div id=a></div>", false);
+    defer p.close();
+    try p.run("var a = document.getElementById('a'); for (var i = 0; i < 2000; i++) { var d = document.createElement('div'); new MutationObserver(() => d).observe(d, { childList: true, subtree: true }); new ResizeObserver(() => d).observe(d); d.append('x') } d = null; 1", "1");
+    try p.run("for (var i = 0; i < 200; i++) new MutationObserver(l => a.title = l.length).observe(a, { childList: true }); a.append('x'); 1", "1");
+}
+
+test "custom elements: definitions, upgrades, reactions, and what goes wrong" {
+    const l = try Live.serve("<!doctype html><x-early id=e at=1></x-early>" ++ to_console ++
+        \\<script>class X extends HTMLElement { static observedAttributes = ['at']; constructor() { super(); this.n = 1; log('made', this.localName, this.id) }
+        \\connectedCallback() { log('in', this.id, this.isConnected) } disconnectedCallback() { log('out', this.id, this.isConnected) } attributeChangedCallback(...a) { log(...a) } }
+        \\customElements.whenDefined('x-early').then(c => log('defined', c === X)); customElements.define('x-early', X); log($('e') instanceof X, $('e').n, customElements.get('x-early') === X, customElements.getName(X));
+        \\const b = document.createElement('x-early'); b.id = 'b'; b.setAttribute('at', '2'); b.setAttribute('at', '2'); b.removeAttribute('at'); document.body.append(b); document.body.prepend(b); b.remove();
+        \\const d = document.createElement('div'); d.innerHTML = '<x-early id=i></x-early>'; log(d.firstChild instanceof X); document.body.append(d); d.textContent = ''; const n = new X(); log(n.outerHTML);
+        \\for (const f of [() => customElements.define('x-early', class extends HTMLElement {}), () => customElements.define('nodash', class extends HTMLElement {}), () => customElements.define('x-y', X), () => new HTMLElement(), () => new (class extends HTMLElement {})()]) try { f() } catch (e) { log(e.name) }
+        \\customElements.define('x-bad', class extends HTMLElement { constructor() { super(); throw new Error('no') } }); const w = document.createElement('x-bad'); log(w.localName)</script><x-early id=late></x-early><p id=p></p>
+    , &.{});
+    defer l.close();
+    try l.expect("made x-early e|at null 1 null|in e true|true 1 true x-early|made x-early |at null 2 null|at 2 2 null|at 2 null null|in b true|out b true|in b true|out b false|false|made x-early i|in i true|out i false|made x-early |<x-early></x-early>|" ++
+        "NotSupportedError|SyntaxError|NotSupportedError|TypeError|TypeError|Uncaught Error: no|x-bad|defined true|made x-early late|in late true|");
+}
+
+test "SVG elements have their interfaces" {
+    const p = try Page.open("<!doctype html><svg id=s class=c><a id=a xlink:href=#x><path id=p /></a></svg>", false);
+    defer p.close();
+    try p.run("var $ = i => document.getElementById(i); [$('s') instanceof SVGSVGElement, $('a') instanceof SVGAElement, $('a').href.baseVal, $('p') instanceof SVGPathElement, $('p') instanceof SVGGraphicsElement, $('p').ownerSVGElement === $('s'), $('s').className.baseVal, document.createElementNS('http://www.w3.org/2000/svg', 'g') instanceof SVGGElement].join()", "true,true,#x,true,true,true,c,true");
+}
+
+test "ranges and the selection follow the tree" {
+    const p = try Page.open("<!doctype html><p id=a>Hello <b id=b>bold</b> end</p><p id=c>second</p>", false);
+    defer p.close();
+    try p.run("var $ = i => document.getElementById(i), a = $('a'), b = $('b'), r = document.createRange(); r.setStart(a.firstChild, 3); r.setEnd(b.firstChild, 2); [String(r), r.collapsed, r.commonAncestorContainer.id, r.intersectsNode(b), r.isPointInRange(b, 0), r.comparePoint(a, 0), r.comparePoint($('c'), 0)].join()", "lo bo,false,a,true,true,-1,1");
+    try p.run("var k = document.createElement('div'); k.append(r.cloneContents()); k.innerHTML + a.innerHTML.length", "lo <b id=\"b\">bo</b>28");
+    try p.run("k.replaceChildren(r.extractContents()); k.innerHTML + '|' + a.innerHTML + '|' + r.startContainer.id + r.startOffset + r.collapsed", "lo <b id=\"b\">bo</b>|Hel<b id=\"b\">ld</b> end|a1true");
+    try p.run("r.insertNode(document.createElement('i')); a.innerHTML + r.endOffset", "Hel<i></i><b id=\"b\">ld</b> end2");
+    try p.run("r.selectNodeContents(b); r.surroundContents(document.createElement('u')); b.innerHTML + r.startContainer.id", "<u>ld</u>b");
+    try p.run("var t = $('c').firstChild; r.setStart(t, 2); r.setEnd(t, 5); t.insertData(0, 'xx'); var x = [r.startOffset, r.endOffset]; t.deleteData(3, 2); x.push(r.startOffset, r.endOffset); var t2 = t.splitText(4); x.push(r.endContainer === t2, r.endOffset); $('c').normalize(); x.push(r.endContainer === t, r.endOffset); $('c').remove(); x.push(r.startContainer === t); x.join()", "4,7,3,5,true,1,true,5,false");
+    try p.run("var s = getSelection(); var y = [s === document.getSelection(), s.rangeCount, s.type]; s.setBaseAndExtent(a, 2, a, 0); y.push(String(s), s.direction, s.anchorOffset, s.type, s.containsNode(a.firstChild)); s.removeAllRanges(); y.push(s.anchorNode); y.join()", "true,0,None,Hel,backward,2,Range,true,");
+    try p.run("(() => { try { r.setStart(a, 99) } catch (e) { return e.name } })() + document.createRange().createContextualFragment('<td>x</td><p>y').childNodes.length", "IndexSizeError2");
+}
+
+test "tree walkers, node iterators and documents made by scripts" {
+    const p = try Page.open("<!doctype html><div id=a><p>1</p><!--c--><ul><li>2<li>3</ul></div>", false);
+    defer p.close();
+    try p.run("var a = document.getElementById('a'), w = document.createTreeWalker(a, NodeFilter.SHOW_TEXT), o = []; while (w.nextNode()) o.push(w.currentNode.data); while (w.previousNode()) o.push(w.currentNode.data); o.join()", "1,2,3,2,1");
+    try p.run("w = document.createTreeWalker(a, 1, { acceptNode: n => n.localName === 'ul' ? NodeFilter.FILTER_SKIP : 1 }); [w.firstChild().localName, w.nextSibling().textContent, w.nextSibling().textContent, w.nextSibling(), w.parentNode().id, w.lastChild().textContent].join()", "p,2,3,,a,3");
+    try p.run("var i = document.createNodeIterator(a, -1, n => n.nodeType === 8 ? 2 : 1), n = 0; while (i.nextNode()) n++; [n, i.previousNode().data, i.previousNode().localName].join()", "8,3,li");
+    try p.run("var d = new DOMParser().parseFromString('<title>T</title><p id=q onclick=x>hi<script>window.bad = 1</script>', 'text/html'); [d.title, d.body.firstChild.id, d.querySelector('#q').ownerDocument === d, d.nodeType, window.bad, d.getElementById('q').textContent.length > 2].join()", "T,q,true,9,,true");
+    try p.run("var e = document.implementation.createHTMLDocument('x'); e.body.innerHTML = '<b>1</b>'; document.body.append(e.body.firstChild); [e.title, document.body.lastChild.outerHTML, document.body.lastChild.ownerDocument === document].join()", "x,<b>1</b>,true");
+}
+
+test "attributes as objects" {
+    const p = try Page.open("<!doctype html><p id=p class=a title=t>x</p>", true);
+    defer p.close();
+    try p.run("var p = document.getElementById('p'), m = p.attributes, t = m.title; [m.length, m[0].name, t === p.getAttributeNode('title'), t.value, t.ownerElement === p, m === p.attributes, [...m].map(x => x.name).join('+'), t.nodeType, t instanceof Node].join()", "3,id,true,t,true,true,id+class+title,2,true");
+    try p.run("t.value = 'u'; var r = [p.title]; p.setAttribute('title', 'v'); r.push(t.value); p.removeAttribute('title'); r.push(t.value, t.ownerElement, m.length); var d = document.createElement('i'); d.setAttributeNode(t); r.push(d.outerHTML); try { p.setAttributeNode(t) } catch (e) { r.push(e.name) } r.join()", "u,v,v,,2,<i title=\"v\"></i>,InUseAttributeError");
+}
+
+test "rules put into a sheet and taken out" {
+    const l = try Live.serve("<!doctype html><style id=s>.a{color:red} @media print{.a{color:blue}}</style><p id=p class=a>x</p>" ++ to_console ++
+        \\<script>const p = $('p'), s = $('s'), h = s.sheet, col = () => getComputedStyle(p).color;
+        \\log(h === s.sheet, h.cssRules.length, h.cssRules[0].selectorText, h.cssRules[1].type, document.styleSheets[0] === h, h.ownerNode === s, col());
+        \\log(h.insertRule('.a { color: rgb(1, 2, 3) }', 2), col(), h.cssRules.length); h.deleteRule(2); h.deleteRule(0); log(col(), h.cssRules.length, s.textContent.length);
+        \\log(...['x', '', '.b{}.c{}', '@media print {'].map(x => { try { h.insertRule(x) } catch (e) { return e.name } })); h.disabled = true;
+        \\s.textContent = '.a{color:lime}'; log(s.sheet === h, col(), h.ownerNode); for (let i = 0; i < 300; i++) s.sheet.insertRule('.a{width:' + i + 'px}', i); s.sheet.insertRule('.a{width:7px}', 301); log(getComputedStyle(p).width)</script>
+    , &.{});
+    defer l.close();
+    try l.expect("true 2 .a 4 true true rgb(255, 0, 0)|2 rgb(1, 2, 3) 3|rgb(0, 0, 0) 1 42|SyntaxError SyntaxError SyntaxError SyntaxError|false rgb(0, 255, 0) null|7px|");
+}
+
+test "document.write goes where the script stands, and never replaces a page" {
+    const l = try Live.serve("<!doctype html><p id=a>1</p>" ++ to_console ++
+        \\<script>document.write('<b id=b>2</b><script>log("inner", !!$("b"), !!$("c")); document.write("<i id=i>3</i>")<\/script>', '<u id=u>'); document.writeln('4</u>')</script><p id=c>5</p>
+        \\<script>log(document.body.textContent.replace(/[^0-9]/g, '').slice(0, 1), $('b').nextSibling.localName, $('i').nextSibling.id); setTimeout(() => { document.write('gone'); log($('a').textContent) })</script>
+    , &.{});
+    defer l.close();
+    try l.expect("inner true false|1 script u|document.write() ignored: the page has been read already|1|");
+}
+
+test "namespaces, prefixes, doctypes and documents of a script's own" {
+    const p = try Page.open("<!doctype html><p id=p>x</p><svg><a></a></svg>", false);
+    defer p.close();
+    try p.run("var e = document.createElementNS('urn:x', 'k:Name'), h = document.createElementNS('http://www.w3.org/1999/xhtml', 'k:b'), n = document.createElementNS(null, 'q'); [e.tagName, e.localName, e.prefix, e.namespaceURI, h.tagName, n.namespaceURI, n.prefix, n instanceof HTMLElement, e.cloneNode().namespaceURI, e.cloneNode().isEqualNode(e)].join()", "k:Name,Name,k,urn:x,K:B,,,false,urn:x,true");
+    try p.run("document.body.append(e, n); [document.getElementsByTagNameNS('urn:x', '*').length, document.getElementsByTagNameNS('*', 'a').length, document.getElementsByTagNameNS(null, 'q')[0] === n, document.getElementsByTagName('k:Name')[0] === e, document.getElementsByTagName('P').length].join()", "1,1,true,true,1");
+    try p.run("['a:b:', ':a', 'a:'].map(x => { try { return document.createElementNS('u', x).tagName } catch (e) { return e.name } }).join() + (() => { try { document.createElementNS(null, 'a:b') } catch (e) { return e.name } })()", "a:b:,InvalidCharacterError,InvalidCharacterErrorNamespaceError");
+    try p.run("var t = document.implementation.createDocumentType('x', 'p', 's'), d = document.implementation.createDocument('u', 'r', t); [document.doctype.name, d.doctype === t, t.publicId, t.systemId, d.documentElement.namespaceURI, d.firstChild === t, new Document().childNodes.length, document.createProcessingInstruction('a', 'b').target].join()", "html,true,p,s,u,true,0,a");
+    try p.run("var f = document.createElement('div'); f.append('Hello, ', 'world'); var r = document.createRange(); r.selectNode(f.lastChild); f.normalize(); var s = [r + '', f.childNodes.length]; f.innerHTML = '<i></i><b></b>'; f.replaceChild(f.lastChild, f.firstChild); s.push(f.innerHTML); f.replaceChild(f.firstChild, f.firstChild); f.firstChild.outerHTML = '<u></u>x'; s.push(f.innerHTML); s.join()", "world,1,<b></b>,<u></u>x");
+}
+
+test "idle callbacks run when nothing else is due" {
+    const l = try Live.serve("<!doctype html>" ++ to_console ++
+        \\<script>const a = requestIdleCallback(() => log('never')); cancelIdleCallback(a); requestIdleCallback(d => { log('idle', d.didTimeout, d.timeRemaining() > 0, d instanceof IdleDeadline); requestIdleCallback(() => log('again')) });
+        \\setTimeout(() => log('timer')); Promise.resolve().then(() => log('job')); log('script')</script>
+    , &.{});
+    defer l.close();
+    try l.expect("script|job|timer|idle false true true|again|");
 }

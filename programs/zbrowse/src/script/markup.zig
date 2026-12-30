@@ -8,6 +8,11 @@ const node = @import("node.zig");
 const World = @import("world.zig").World;
 const NodeId = dom.NodeId;
 const Error = bind.Error;
+const js = bind.js;
+const Value = js.Value;
+const Runtime = js.Runtime;
+const Call = js.Call;
+const exception = @import("exception.zig");
 
 fn isVoid(n: *const dom.Node) bool {
     if (n.ns != .html) return false;
@@ -171,3 +176,54 @@ pub fn read(w: *World, text: []const u8, context: NodeId, scripts: bool) Error!N
     }
     return f;
 }
+
+/// Parse a whole page into a document of its own, which is pinned. Nothing in it runs or loads.
+pub fn document(w: *World, text: []const u8) Error!NodeId {
+    try w.rt.tick(text.len);
+    const lf = try std.mem.replaceOwned(u8, w.a, text, "\r\n", "\n");
+    defer w.a.free(lf);
+    std.mem.replaceScalar(u8, lf, '\r', '\n');
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const d = try parser.parse(arena.allocator(), w.a, lf, .{ .max_nodes = w.doc.max_nodes });
+    for (d.nodes.items) |*n| if (n.tag == .script) {
+        n.script.started = true;
+    };
+    const id = try w.pin(try node.grow(w, w.doc.create(.{ .kind = .document })));
+    w.more_documents = true;
+    var x = d.get(dom.Document.root).first;
+    while (x != dom.none) : (x = d.get(x).next) {
+        const m = w.pins.items.len;
+        defer w.pins.shrinkRetainingCapacity(m);
+        w.doc.append(id, try node.clone(w, &d, x, true));
+    }
+    return id;
+}
+
+const Parser = struct { world: *World, object: *js.Object = undefined };
+
+fn newParser(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    return .{ .object = (try bind.make(Parser, w, try bind.protoFor(w, c, .DOMParser), .{ .world = w })).object };
+}
+
+fn parseFromString(rt: *Runtime, c: *const Call) Error!Value {
+    const w = (try bind.self(Parser, rt, c)).world;
+    try bind.need(rt, c, 2);
+    const t = try bind.text(rt, c.args[0]);
+    defer t.deinit();
+    const kind = try bind.text(rt, c.args[1]);
+    defer kind.deinit();
+    if (!std.mem.eql(u8, kind.s, "text/html")) {
+        for ([_][]const u8{ "text/xml", "application/xml", "application/xhtml+xml", "image/svg+xml" }) |x|
+            if (std.mem.eql(u8, kind.s, x)) return exception.throw(w, .NotSupportedError, "XML documents are not supported", .{});
+        return rt.throwType("'{s}' is not a supported type", .{kind.s[0..@min(kind.s.len, 100)]});
+    }
+    const m = w.pins.items.len;
+    defer w.pins.shrinkRetainingCapacity(m);
+    return w.value(try document(w, t.s));
+}
+
+pub const interfaces = [_]bind.Interface{
+    .{ .id = .DOMParser, .construct = newParser, .methods = &.{.{ .name = "parseFromString", .f = parseFromString, .len = 2 }} },
+};

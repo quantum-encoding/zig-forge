@@ -23,6 +23,14 @@ const loop = @import("loop.zig");
 const message = @import("message.zig");
 const input = @import("input.zig");
 const node = @import("node.zig");
+const observer = @import("observer.zig");
+const custom = @import("custom.zig");
+const svg = @import("svg.zig");
+const attr = @import("attr.zig");
+const cssom = @import("cssom.zig");
+const range = @import("range.zig");
+const markup = @import("markup.zig");
+const animation = @import("animation.zig");
 const reflect = @import("reflect.zig");
 const window = @import("window.zig");
 const World = @import("world.zig").World;
@@ -34,9 +42,9 @@ const styled = [_]bind.Attribute{
 const html = styled ++ html_elements.for_elements ++ geometry.html_attributes ++ reflect.of(.HTMLElement)[0..].*;
 
 const plain = [_]bind.Interface{
-    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ blob.window_methods ++ request.window_methods ++ window.window_methods) },
-    .{ .id = .HTMLElement, .parent = .Element, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements) },
-    .{ .id = .SVGElement, .parent = .Element, .attributes = &styled, .methods = &html_elements.methods_for_all },
+    .{ .id = .Window, .parent = .EventTarget, .attributes = &(handlers.for_window ++ geometry.window_attributes ++ window.window_attributes), .methods = &(geometry.window_methods ++ loop.window_methods ++ message.window_methods ++ blob.window_methods ++ request.window_methods ++ range.window_methods ++ window.window_methods) },
+    .{ .id = .HTMLElement, .parent = .Element, .construct = custom.construct, .attributes = &html, .methods = &(html_elements.methods_for_all ++ html_elements.methods_for_elements) },
+    .{ .id = .SVGElement, .parent = .Element, .attributes = &(styled ++ svg.attributes), .methods = &html_elements.methods_for_all },
     .{ .id = .SVGGraphicsElement, .parent = .SVGElement },
     .{ .id = .SVGSVGElement, .parent = .SVGGraphicsElement },
     .{ .id = .MathMLElement, .parent = .Element },
@@ -60,7 +68,7 @@ const elements = blk: {
         const name = @tagName(id);
         if (!std.mem.startsWith(u8, name, "HTML") or !std.mem.endsWith(u8, name, "Element")) continue;
         if (id == .HTMLElement or id == .HTMLMediaElement) continue;
-        const own = reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id) ++ (if (id == .HTMLScriptElement) loader.script_attributes else [_]bind.Attribute{});
+        const own = (if (id == .HTMLStyleElement) cssom.style_attributes else [_]bind.Attribute{}) ++ reflect.of(id) ++ forms.attributesOf(id) ++ html_elements.attributesOf(id) ++ links(id) ++ (if (id == .HTMLScriptElement) loader.script_attributes else [_]bind.Attribute{});
         list[n] = .{
             .id = id,
             .attributes = if (id == .HTMLBodyElement) own ++ handlers.for_body else own,
@@ -74,7 +82,7 @@ const elements = blk: {
     break :blk found;
 };
 
-const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ xhr.interfaces ++ plain ++ elements;
+const all = events.interfaces ++ exception.interfaces ++ abort.interfaces ++ node.interfaces ++ collection.interfaces ++ element.interfaces ++ css_decl.interfaces ++ geometry.interfaces ++ message.interfaces ++ forms.interfaces ++ address.interfaces ++ window.interfaces ++ blob.interfaces ++ stream.interfaces ++ request.interfaces ++ observer.interfaces ++ animation.interfaces ++ xhr.interfaces ++ custom.interfaces ++ loop.interfaces ++ attr.interfaces ++ cssom.interfaces ++ range.interfaces ++ markup.interfaces ++ plain ++ svg.interfaces ++ elements;
 
 /// Give the page its interfaces, and make the global object its window.
 pub fn install(w: *World) bind.Error!void {
@@ -84,6 +92,7 @@ pub fn install(w: *World) bind.Error!void {
     try html_elements.installNamed(w);
     try blob.install(w);
     try request.install(w);
+    try custom.install(w);
     w.activation = &input.activation;
     const rt = w.rt;
     const g = rt.realm.global;

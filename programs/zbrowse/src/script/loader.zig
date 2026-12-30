@@ -323,6 +323,9 @@ pub fn execute(w: *World, s: *Script) Error!void {
     const l = &w.loader;
     const rt = w.rt;
     try rt.heap.root(&s.object.cell);
+    const may_write = w.may_write;
+    w.may_write = s.way == .blocking and w.parser != null;
+    defer w.may_write = may_write;
     _ = l.scripts.orderedRemove(std.mem.indexOfScalar(*Script, l.scripts.items, s).?);
     defer Loader.free(w, s);
     const wrap = bind.cast(@import("world.zig").Wrap, .{ .object = s.object }).?;
@@ -346,6 +349,10 @@ pub fn execute(w: *World, s: *Script) Error!void {
         w.depth -= 1;
     }
     try w.checkpoint();
+    if (w.may_write) if (w.parser) |p| if (w.written.items.len > 0) {
+        try p.tok.splice(w.written.items);
+        w.written.clearRetainingCapacity();
+    };
     if (s.url.len == 0 and !failed) return;
     const ev = try events.create(w, .Event, if (failed) "error" else "load", .{});
     _ = try events.dispatch(w, ev, s.object);

@@ -216,7 +216,11 @@ pub const View = struct {
 
     fn inlineSheet(v: *View, id: NodeId) !?usize {
         const p = v.page;
-        const css = try p.doc.textContent(id, v.gpa);
+        const own = try p.doc.textContent(id, v.gpa);
+        const css = if (@import("cssom.zig").textOf(v.world, id, own)) |x| blk: {
+            defer v.gpa.free(own);
+            break :blk try v.gpa.dupe(u8, x);
+        } else own;
         errdefer v.gpa.free(css);
         const gen = p.doc.get(id).gen;
         const e = try v.inline_sheets.getOrPut(v.gpa, id);

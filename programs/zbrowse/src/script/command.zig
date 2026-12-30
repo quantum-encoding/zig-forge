@@ -29,6 +29,9 @@ pub const Live = struct {
     /// How far the page's clock was moved ahead of the real one, and how far it may be.
     ahead: f64 = 0,
     ahead_limit: f64 = 0,
+    /// What a user does once the page has come to rest, one after the other: `click <selector>`,
+    /// `type <text>`, `press <key>`, `pick <number>`, `back`, `forward`.
+    steps: []const []const u8 = &.{},
 
     /// Load a page with its scripts. Null: scripts of this page may not run.
     pub fn load(gpa: Allocator, io: std.Io, fonts: *core.text.Fonts, page: core.script_engine.Load, options: core.page.Options) !?*Live {
@@ -92,7 +95,63 @@ pub const Live = struct {
                 e.frame();
             };
         }
-        return was[0] != e.world.version or was[1] != e.view.arrivals;
+        if (was[0] != e.world.version or was[1] != e.view.arrivals) return true;
+        if (l.steps.len == 0 or e.ended != null) return false;
+        const text = l.steps[0];
+        l.steps = l.steps[1..];
+        if (try l.do(text)) |why| {
+            const a = l.arena.allocator();
+            try l.lines.append(a, .{ .level = .@"error", .line = 0, .text = try std.fmt.allocPrint(a, "Step \"{s}\" not done: {s}", .{ text, why }) });
+            l.steps = &.{};
+        }
+        l.ahead_limit = l.ahead + policy.limits.command_ahead_ms;
+        return true;
+    }
+
+    /// Null when done, else why not.
+    fn do(l: *Live, step: []const u8) error{OutOfMemory}!?[]const u8 {
+        const e = l.engine;
+        const at = std.mem.indexOfScalar(u8, step, ' ') orelse step.len;
+        const rest = std.mem.trim(u8, step[at..], " ");
+        const What = enum { click, type, press, pick, back, forward };
+        switch (std.meta.stringToEnum(What, step[0..at]) orelse return "unknown step") {
+            .click => {
+                var arena: std.heap.ArenaAllocator = .init(l.gpa);
+                defer arena.deinit();
+                const v = try describe.View.init(arena.allocator(), try e.view.fresh());
+                const found = try v.find(rest) orelse return "not a valid selector";
+                const d = &v.p.doc;
+                var id: core.dom.NodeId = core.dom.Document.root;
+                const first = while (id != core.dom.none) : (id = d.nextInTree(id, core.dom.Document.root)) {
+                    if (std.mem.indexOfScalar(core.dom.NodeId, found, id) != null) break id;
+                } else return "no element matches";
+                const r = v.rects[first];
+                if (r.w < 1 or r.h < 1) return "the element takes no room";
+                const o = e.view.options;
+                const s = &e.world.scroll;
+                if (r.y < s[1] or r.y + r.h > s[1] + o.height) _ = e.give(.{ .scroll = .{ .x = s[0], .y = @max(0, r.y + r.h / 2 - o.height / 2) } });
+                const x = r.x + r.w / 2 - s[0];
+                const y = r.y + r.h / 2 - s[1];
+                _ = e.give(.{ .move = .{ .x = x, .y = y } });
+                _ = e.give(.{ .press = .{ .x = x, .y = y } });
+                _ = e.give(.{ .release = .{ .x = x, .y = y } });
+            },
+            .type => {
+                var it = (std.unicode.Utf8View.init(rest) catch return "not UTF-8").iterator();
+                while (it.nextCodepointSlice()) |c| {
+                    _ = e.give(.{ .key_down = .{ .key = c, .text = c } });
+                    _ = e.give(.{ .key_up = .{ .key = c } });
+                }
+            },
+            .press => {
+                _ = e.give(.{ .key_down = .{ .key = rest } });
+                _ = e.give(.{ .key_up = .{ .key = rest } });
+            },
+            .pick => _ = e.give(.{ .pick = std.fmt.parseInt(i32, rest, 10) catch return "not a number" }),
+            .back => _ = e.give(.{ .go = -1 }),
+            .forward => _ = e.give(.{ .go = 1 }),
+        }
+        return null;
     }
 
     fn now(ctx: *anyopaque) f64 {

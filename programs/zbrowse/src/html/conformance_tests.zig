@@ -281,6 +281,7 @@ fn dump(w: *std.Io.Writer, d: *const dom.Document, top: dom.NodeId, depth: usize
                     .html => "",
                     .svg => "svg ",
                     .math => "math ",
+                    .other => unreachable,
                 }, n.data });
                 const attrs = try testing.allocator.dupe(dom.Attr, n.attrs);
                 defer testing.allocator.free(attrs);

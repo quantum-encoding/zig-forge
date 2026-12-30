@@ -10,7 +10,8 @@ pub const NodeId = u32;
 /// The absent node.
 pub const none: NodeId = std.math.maxInt(NodeId);
 
-pub const Ns = enum(u8) { html, svg, math };
+/// `other`: only scripts make these; `extra` is the address of the namespace, empty for none.
+pub const Ns = enum(u8) { html, svg, math, other };
 pub const AttrNs = enum(u8) { none, xlink, xml, xmlns };
 pub const Kind = enum(u8) { document, fragment, doctype, element, text, comment, pi, free };
 
@@ -198,9 +199,9 @@ pub const Node = struct {
     cap: u32 = 0,
     /// Element name, text, comment, doctype name or processing-instruction target.
     data: []const u8 = "",
-    /// Doctype public identifier; processing-instruction data.
+    /// Doctype public identifier; processing-instruction data; an element's namespace if `other`.
     extra: []const u8 = "",
-    /// Doctype system identifier.
+    /// Doctype system identifier; an element's prefix.
     extra2: []const u8 = "",
     attrs: []Attr = &.{},
     /// Byte offset of the start tag in the source; `no_pos` for elements the parser made up.
@@ -383,6 +384,15 @@ pub const Document = struct {
         n.owned.extra = true;
     }
 
+    pub fn setExtra2(d: *Document, id: NodeId, bytes: []const u8) Error!void {
+        const h = d.heap.?;
+        const new = try h.dupe(u8, bytes);
+        const n = d.get(id);
+        if (n.owned.extra2) h.free(n.extra2);
+        n.extra2 = new;
+        n.owned.extra2 = true;
+    }
+
     pub fn setAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8, value: []const u8) Error!void {
         const h = d.heap.?;
         const v = try h.dupe(u8, value);
@@ -434,12 +444,8 @@ pub const Document = struct {
         const id = if (s.kind == .element) try d.createElement(s.ns, s.data) else try d.createData(s.kind, s.data);
         if (s.tag == .script) d.get(id).script.started = s.script.started;
         errdefer d.destroy(id);
-        if (s.kind == .doctype or s.kind == .pi) {
-            try d.setExtra(id, s.extra);
-            const e = try h.dupe(u8, s.extra2);
-            d.get(id).extra2 = e;
-            d.get(id).owned.extra2 = true;
-        }
+        if (s.extra.len > 0) try d.setExtra(id, s.extra);
+        if (s.extra2.len > 0) try d.setExtra2(id, s.extra2);
         if (s.attrs.len == 0) return id;
         const list = try h.alloc(Attr, s.attrs.len);
         var n: usize = 0;

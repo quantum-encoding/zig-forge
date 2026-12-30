@@ -106,6 +106,7 @@ fn isSpecial(n: *const dom.Node) bool {
             .foreignObject, .desc, .title => true,
             else => false,
         },
+        .other => false,
     };
 }
 

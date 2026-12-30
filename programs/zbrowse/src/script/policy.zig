@@ -37,6 +37,8 @@ pub const limits = struct {
     pub const answer_bytes = 24 << 20;
     pub const sent_bytes = 8 << 20;
     pub const console_lines = 1_000;
+    /// Bytes of HTML a page may add to itself with `document.write`.
+    pub const written = 4 << 20;
     pub const console_bytes = 4_000;
     /// Events dispatched from inside events.
     pub const nested_events = 200;

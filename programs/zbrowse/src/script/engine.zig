@@ -17,6 +17,8 @@ const host = @import("host.zig");
 const input = @import("input.zig");
 const interfaces = @import("interfaces.zig");
 const loader = @import("loader.zig");
+const observer = @import("observer.zig");
+const custom = @import("custom.zig");
 const policy = @import("policy.zig");
 const request = @import("request.zig");
 const window = @import("window.zig");
@@ -126,6 +128,11 @@ pub const Engine = struct {
                 if (try e.step()) |id| e.task(Found{ .id = id, .line = e.lineAfterTag(e.page.doc.get(id).pos) }, Found.run);
             } else if (!e.content_told) {
                 e.content_told = true;
+                e.task({}, struct {
+                    fn run(_: void, w_: *World) bind.Error!void {
+                        try custom.upgradeAll(w_);
+                    }
+                }.run);
                 e.task(EventTask{ .id = .Event, .kind = "DOMContentLoaded", .init = .{ .bubbles = true }, .document = true }, EventTask.run);
             } else return;
         }
@@ -151,7 +158,10 @@ pub const Engine = struct {
                 next = s;
             };
             x.did = next != null;
-            if (next) |s| try loader.execute(w, s);
+            if (next) |s| {
+                try custom.upgradeAll(w);
+                try loader.execute(w, s);
+            }
         }
     };
 
@@ -160,6 +170,7 @@ pub const Engine = struct {
         line: u32,
 
         fn run(f: Found, w: *World) bind.Error!void {
+            try custom.upgradeAll(w);
             try loader.prepare(w, f.id, f.line);
         }
     };
@@ -279,10 +290,11 @@ pub const Engine = struct {
             _ = try events.dispatch(w, ev, (try w.wrap(dom.Document.root)).base.object);
         }
         try w.loop.frame(w);
+        try observer.update(w);
     }
 
     pub fn wantsFrame(e: *const Engine) bool {
-        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled);
+        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or e.world.watch.wants(&e.world));
     }
 
     /// Milliseconds until `turn` has something to do; null when nothing is waiting.

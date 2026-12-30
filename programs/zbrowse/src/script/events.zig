@@ -70,6 +70,7 @@ const shapes = [_]Shape{
     .{ .id = .SubmitEvent, .fields = &.{.{ "submitter", .any }} },
     .{ .id = .MediaQueryListEvent, .fields = &.{ .{ "media", .string }, .{ "matches", .boolean } } },
     .{ .id = .TransitionEvent, .fields = &.{ .{ "propertyName", .string }, .{ "elapsedTime", .double }, .{ "pseudoElement", .string } } },
+    .{ .id = .AnimationPlaybackEvent, .fields = &.{ .{ "currentTime", .any }, .{ "timelineTime", .any } } },
     .{ .id = .AnimationEvent, .fields = &.{ .{ "animationName", .string }, .{ "elapsedTime", .double }, .{ "pseudoElement", .string } } },
 };
 

@@ -16,6 +16,8 @@ Options for all:
   --dark                 ask for the dark style
   --json                 full detail as JSON
   --scripts              run the page's JavaScript (local pages only, off by default)
+  --do STEP              then act as a user, with --scripts; may be given again:
+                         "click SELECTOR", "type TEXT", "press KEY", "pick N", "back", "forward"
 shot:   -o FILE  --full (whole page, not one screen)  --element SELECTOR  --scale N
 check:  --strict (warnings count)  --external-links (also try links to other sites)
         --no-links (try none; for sites that are not yours)

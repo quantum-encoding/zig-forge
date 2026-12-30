@@ -70,6 +70,8 @@ pub const Session = struct {
     outcomes: std.ArrayList(Outcome) = .empty,
     /// The window a page's scripts find. Null: scripts are off.
     scripts: ?core.page.Options = null,
+    /// See `Live.steps`.
+    steps: []const []const u8 = &.{},
     live: ?*Live = null,
 
     const workers = 6;
@@ -221,6 +223,7 @@ pub const Session = struct {
                 if (t.len > 0 and std.ascii.findIgnoreCase(t, "html") == null) return error.NotAPage;
                 if (s.scripts) |o_| if (Live.load(s.gpa, s.io, s.fonts, .{ .url = d.url, .bytes = d.body, .content_type = d.content_type, .source = s.source() }, o_) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage) |live| {
                     s.live = live;
+                    live.steps = s.steps;
                     return .{ .page = live.engine.page, .status = d.status };
                 };
                 const p = onBigStack(Page.init, .{ s.gpa, s.fonts, d.url, d.body, @as(?[]const u8, d.content_type) }) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else error.NotAPage;

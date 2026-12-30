@@ -7,6 +7,9 @@ const exception = @import("exception.zig");
 const handlers = @import("handlers.zig");
 const markup = @import("markup.zig");
 const node = @import("node.zig");
+const observer = @import("observer.zig");
+const custom = @import("custom.zig");
+const attr_nodes = @import("attr.zig");
 const world = @import("world.zig");
 const js = bind.js;
 const World = world.World;
@@ -29,16 +32,21 @@ pub fn this(rt: *Runtime, c: *const Call) Error!NodeId {
 
 pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: []const u8) Error!void {
     try w.rt.tick(1 + value.len / 8);
+    try observer.attribute(w, id, ns, name);
     // Writing what is there already gives nothing to draw.
     const same = for (w.doc.get(id).attrs) |a| {
         if (a.ns == ns and std.mem.eql(u8, a.name, name)) break std.mem.eql(u8, a.value, value);
     } else false;
-    if (same) return;
+    const told = ns == .none and custom.observes(w, id, name);
+    if (same) return if (told) custom.tellAttribute(w, id, name, value, value);
+    const old: ?[]u8 = if (told) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
+    defer if (old) |v| w.a.free(v);
     try node.grow(w, w.doc.setAttr(id, ns, name, value));
     w.version += 1;
     if (ns != .none) return;
     try handlers.changed(w, id, name, value);
     if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
+    if (told) try custom.tellAttribute(w, id, name, old, value);
 }
 
 /// A file was named: it has not come yet, whatever was there before.
@@ -63,12 +71,20 @@ pub fn setFlag(w: *World, id: NodeId, name: []const u8, on: bool) Error!void {
 }
 
 pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error!void {
+    for (w.doc.get(id).attrs) |a| if (a.ns == ns and std.mem.eql(u8, a.name, name)) {
+        try observer.attribute(w, id, ns, name);
+        try attr_nodes.leaving(w, id, ns, name);
+        break;
+    };
+    const old: ?[]u8 = if (ns == .none and custom.observes(w, id, name)) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
+    defer if (old) |v| w.a.free(v);
     if (!try node.grow(w, w.doc.removeAttr(id, ns, name))) return;
     w.version += 1;
     if (ns == .none) try handlers.changed(w, id, name, null);
+    if (old) |v| try custom.tellAttribute(w, id, name, v, null);
 }
 
-fn checkName(w: *World, name: []const u8) Error!void {
+pub fn checkName(w: *World, name: []const u8) Error!void {
     if (name.len > 0 and std.mem.indexOfAny(u8, name, space ++ "\x00/=>") == null) return;
     return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid attribute name", .{name[0..@min(name.len, 100)]});
 }
@@ -142,6 +158,17 @@ const namespaces = [_]struct { dom.AttrNs, []const u8 }{
     .{ .xmlns, "http://www.w3.org/2000/xmlns/" },
 };
 
+pub fn attrNs(uri: []const u8) ?dom.AttrNs {
+    if (uri.len == 0) return .none;
+    for (namespaces) |x| if (std.mem.eql(u8, x[1], uri)) return x[0];
+    return null;
+}
+
+pub fn attrUri(ns: dom.AttrNs) []const u8 {
+    for (namespaces) |x| if (x[0] == ns) return x[1];
+    return "";
+}
+
 const ByNs = enum { getAttributeNS, hasAttributeNS, removeAttributeNS, setAttributeNS };
 
 /// Attributes know the namespaces that HTML's parser gives them; any other is refused.
@@ -154,9 +181,7 @@ fn byNs(rt: *Runtime, c: *const Call) Error!Value {
     defer uri.deinit();
     const name = try bind.text(rt, c.args[1]);
     defer name.deinit();
-    const known: ?dom.AttrNs = if (uri.s.len == 0) .none else for (namespaces) |x| {
-        if (std.mem.eql(u8, x[1], uri.s)) break x[0];
-    } else null;
+    const known = attrNs(uri.s);
     if (what == .setAttributeNS) {
         try checkName(w, name.s);
         const ns = known orelse return exception.throw(w, .NotSupportedError, "Attributes in the namespace '{s}' are not supported", .{uri.s[0..@min(uri.s.len, 100)]});
@@ -210,8 +235,8 @@ fn names(rt: *Runtime, c: *const Call) Error!Value {
     return switch (@as(Names, @enumFromInt(c.native().magic))) {
         .tagName => node.nameOf(w, id),
         .localName => bind.name_(rt, n.data),
-        .namespaceURI => bind.string(rt, uriOf(n.ns)),
-        .prefix => .null,
+        .namespaceURI => if (n.ns != .other) bind.name_(rt, uriOf(n.ns)) else if (n.extra.len > 0) bind.name_(rt, n.extra) else .null,
+        .prefix => if (n.extra2.len > 0) bind.name_(rt, n.extra2) else .null,
     };
 }
 
@@ -220,6 +245,7 @@ pub fn uriOf(ns: dom.Ns) []const u8 {
         .html => "http://www.w3.org/1999/xhtml",
         .svg => "http://www.w3.org/2000/svg",
         .math => "http://www.w3.org/1998/Math/MathML",
+        .other => "",
     };
 }
 
@@ -524,17 +550,14 @@ fn setHtml(rt: *Runtime, c: *const Call) Error!Value {
         const n = w.doc.get(id);
         const into = if (n.content != none) n.content else id;
         const f = if (t.s.len > 0) try markup.read(w, t.s, id, false) else none;
-        try node.removeChildren(w, into);
-        if (f != none) try node.insert(w, into, f, none);
+        try node.replaceAll(w, into, f);
         return .undefined;
     }
     const parent = w.doc.get(id).parent;
     if (parent == none) return .undefined;
     if (w.doc.get(parent).kind == .document) return exception.throw(w, .NoModificationAllowedError, "The document's element cannot be replaced this way", .{});
     const f = try markup.read(w, t.s, if (w.doc.get(parent).kind == .fragment) none else parent, false);
-    const next = w.doc.get(id).next;
-    try node.remove(w, id);
-    try node.insert(w, parent, f, next);
+    try node.replace(w, parent, id, f);
     return .undefined;
 }
 
@@ -588,7 +611,7 @@ fn insertAdjacent(rt: *Runtime, c: *const Call) Error!Value {
 
 // ---- the document's part ------------------------------------------------------------------------------------------------
 
-const Create = enum { createElement, createElementNS, createTextNode, createComment, createDocumentFragment, importNode, adoptNode, getElementById, getElementsByName };
+const Create = enum { createProcessingInstruction, createElement, createElementNS, createTextNode, createComment, createDocumentFragment, importNode, adoptNode, getElementById, getElementsByName };
 
 fn create(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
@@ -597,13 +620,24 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
     const what: Create = @enumFromInt(c.native().magic);
     try bind.need(rt, c, switch (what) {
         .createDocumentFragment => 0,
-        .createElementNS => 2,
+        .createElementNS, .createProcessingInstruction => 2,
         else => 1,
     });
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     switch (what) {
         .createDocumentFragment => return w.value(try w.pin(try node.grow(w, w.doc.create(.{ .kind = .fragment })))),
+        .createProcessingInstruction => {
+            const t = try bind.text(rt, c.args[0]);
+            defer t.deinit();
+            const data = try bind.text(rt, c.args[1]);
+            defer data.deinit();
+            const named_well = t.s.len > 0 and std.mem.indexOfAny(u8, t.s, space ++ "<>&?/=\"'") == null and (std.ascii.isAlphabetic(t.s[0]) or t.s[0] == '_' or t.s[0] == ':' or t.s[0] >= 0x80);
+            if (!named_well or std.mem.indexOf(u8, data.s, "?>") != null) return exception.throw(w, .InvalidCharacterError, "Not a valid processing instruction", .{});
+            const id = try w.pin(try node.grow(w, w.doc.createData(.pi, t.s)));
+            try node.grow(w, w.doc.setExtra(id, data.s));
+            return w.value(id);
+        },
         .createTextNode, .createComment => {
             const t = try bind.text(rt, c.args[0]);
             defer t.deinit();
@@ -621,11 +655,7 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
             defer uri.deinit();
             const t = try bind.text(rt, c.args[1]);
             defer t.deinit();
-            const ns: dom.Ns = for (std.enums.values(dom.Ns)) |x| {
-                if (std.mem.eql(u8, uri.s, uriOf(x))) break x;
-            } else return exception.throw(w, .NotSupportedError, "Elements in the namespace '{s}' are not supported", .{uri.s[0..@min(uri.s.len, 100)]});
-            const colon = std.mem.indexOfScalar(u8, t.s, ':');
-            return w.value(try element(w, ns, if (colon) |i| t.s[i + 1 ..] else t.s));
+            return w.value(try elementNs(w, uri.s, t.s));
         },
         .importNode, .adoptNode => {
             const x = try node.argument(rt, c.args[0]);
@@ -660,12 +690,32 @@ fn create(rt: *Runtime, c: *const Call) Error!Value {
     }
 }
 
+/// An element from a namespace and a name with or without a prefix. Pinned.
+pub fn elementNs(w: *World, uri: []const u8, name: []const u8) Error!NodeId {
+    const ns: dom.Ns = for ([_]dom.Ns{ .html, .svg, .math }) |x| {
+        if (std.mem.eql(u8, uri, uriOf(x))) break x;
+    } else .other;
+    const colon = std.mem.indexOfScalar(u8, name, ':');
+    const prefix = if (colon) |i| name[0..i] else "";
+    if (colon != null and (prefix.len == 0 or std.mem.indexOfAny(u8, prefix, space ++ "\x00/>") != null))
+        return exception.throw(w, .InvalidCharacterError, "'{s}' is not a valid name", .{name[0..@min(name.len, 100)]});
+    const xmlns = std.mem.eql(u8, uri, "http://www.w3.org/2000/xmlns/");
+    if (prefix.len > 0 and uri.len == 0 or std.mem.eql(u8, prefix, "xml") and !std.mem.eql(u8, uri, "http://www.w3.org/XML/1998/namespace") or
+        (std.mem.eql(u8, prefix, "xmlns") or std.mem.eql(u8, name, "xmlns")) != xmlns)
+        return exception.throw(w, .NamespaceError, "The prefix and the namespace do not go together", .{});
+    const id = try element(w, ns, if (colon) |i| name[i + 1 ..] else name);
+    if (ns == .other and uri.len > 0) try node.grow(w, w.doc.setExtra(id, uri));
+    if (prefix.len > 0) try node.grow(w, w.doc.setExtra2(id, prefix));
+    return id;
+}
+
 /// Pinned.
 fn element(w: *World, ns: dom.Ns, name: []const u8) Error!NodeId {
     const ok = name.len > 0 and std.mem.indexOfAny(u8, name, space ++ "\x00/>") == null and
         (std.ascii.isAlphabetic(name[0]) or name[0] == ':' or name[0] == '_' or name[0] >= 0x80);
     if (!ok) return exception.throw(w, .InvalidCharacterError, "The tag name provided ('{s}') is not a valid name", .{name[0..@min(name.len, 100)]});
     if (ns == .html and std.mem.eql(u8, name, "script")) w.loose_scripts = true;
+    if (ns == .html) if (custom.definitionOf(w, name)) |d| if (try custom.create(w, d)) |id| return id;
     return w.pin(try node.grow(w, w.doc.createElement(ns, name)));
 }
 
@@ -735,8 +785,7 @@ fn setTitle(rt: *Runtime, c: *const Call) Error!Value {
         try node.insert(w, head, x, none);
     }
     const s = try w.pin(try node.grow(w, w.doc.createData(.text, t.s)));
-    try node.removeChildren(w, x);
-    try node.insert(w, x, s, none);
+    try node.replaceAll(w, x, s);
     return .undefined;
 }
 
@@ -789,6 +838,7 @@ pub const document_attributes = [_]bind.Attribute{
 pub const document_methods = [_]bind.Method{
     method(Create, create, "createElement", 1), method(Create, create, "createElementNS", 2),        method(Create, create, "createTextNode", 1),
     method(Create, create, "createComment", 1), method(Create, create, "createDocumentFragment", 0), method(Create, create, "importNode", 1),
+    method(Create, create, "createProcessingInstruction", 2),
     method(Create, create, "adoptNode", 1),     method(Create, create, "getElementById", 1),         method(Create, create, "getElementsByName", 1),
 };
 

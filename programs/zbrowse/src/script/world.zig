@@ -20,6 +20,8 @@ const window = @import("window.zig");
 const console = @import("console.zig");
 const events = @import("events.zig");
 const Loop = @import("loop.zig").Loop;
+const observer = @import("observer.zig");
+const custom = @import("custom.zig");
 const Url = @import("../url.zig").Url;
 const View = @import("view.zig").View;
 const handlers = @import("handlers.zig");
@@ -33,17 +35,25 @@ pub const Wrap = struct {
     id: NodeId,
     /// `click()` is under way.
     clicking: bool = false,
+    /// Set once it is a custom element, or its constructor has failed.
+    custom: ?*custom.Definition = null,
+    custom_failed: bool = false,
     /// Objects that belong to the node and are the same each time: `style`, `classList`, …
     extra: std.EnumArray(Extra, ?*js.Object) = .initFill(null),
+
+    /// Those that look at this node, and live while it does.
+    observers: std.ArrayList(*js.Object) = .empty,
 
     pub const Extra = enum { style, class_list, attributes, dataset, children, child_nodes, options, elements, sheet, rel_list };
 
     pub fn trace(w: *Wrap, h: *js.Heap) void {
         for (w.extra.values) |o| if (o) |x| h.visit(&x.cell);
+        for (w.observers.items) |o| h.visit(&o.cell);
         w.world.keepTree(h, w.id);
     }
 
     pub fn deinit(w: *Wrap) void {
+        w.observers.deinit(w.world.a);
         if (w.id < w.world.wraps.items.len and w.world.wraps.items[w.id] == w) w.world.wraps.items[w.id] = null;
     }
 };
@@ -88,6 +98,10 @@ pub const World = struct {
     loop: Loop = .{},
     net: request.Net = .{},
     loader: loader.Loader = .{},
+    watch: observer.Watch = .{},
+    custom: custom.Registry = .{},
+    /// While a script or a timer holds them.
+    animations: std.ArrayList(*@import("animation.zig").Animation) = .empty,
     /// Scripts have made `script` elements that may still have to run.
     loose_scripts: bool = false,
     json_parse: ?*js.Object = null,
@@ -107,6 +121,11 @@ pub const World = struct {
     history: window.History = .{},
     singles: std.EnumArray(window.Single, ?*js.Object) = .initFill(null),
     implementation: ?*js.Object = null,
+    /// All that scripts hold: they follow what happens to the tree.
+    ranges: std.ArrayList(*@import("range.zig").Range) = .empty,
+    selection: ?*js.Object = null,
+    /// Scripts have made documents besides the page.
+    more_documents: bool = false,
     /// Of `matchMedia`, while a script holds them.
     queries: std.ArrayList(*window.Query) = .empty,
     /// Who puts the window back where it was when the page moves in its history.
@@ -123,6 +142,11 @@ pub const World = struct {
     scrolled: bool = false,
     /// `document.currentScript`.
     current_script: dom.Ref = .{},
+    /// From `document.write`, while a script the parser waits for is running. The parser reads it
+    /// when the script is done.
+    written: std.ArrayList(u8) = .empty,
+    written_total: usize = 0,
+    may_write: bool = false,
     on_abort: ?*const fn (w: *World, s: *abort.Signal) bind.Error!void = null,
     /// Told of exceptions no script caught.
     on_error: ?*const fn (w: *World, v: js.Value) bind.Error!void = null,
@@ -189,6 +213,17 @@ pub const World = struct {
         w.loop.deinit(w);
         w.net.deinit(w);
         w.loader.deinit(w);
+        w.watch.deinit(w);
+        w.custom.deinit(w);
+        w.written.deinit(w.a);
+        const ranges = w.ranges;
+        w.ranges = .empty;
+        var k = ranges;
+        k.deinit(w.a);
+        const playing = w.animations;
+        w.animations = .empty;
+        var l = playing;
+        l.deinit(w.a);
         w.history.deinit(w);
         w.input.deinit(w);
         const queries = w.queries;
@@ -415,10 +450,12 @@ pub const World = struct {
         w.loop.trace(h);
         w.net.trace(h);
         w.loader.trace(h);
+        w.watch.trace(h);
+        w.custom.trace(h);
         for ([_]?*js.Object{ w.json_parse, w.json_stringify }) |o| if (o) |x| h.visit(&x.cell);
         w.history.trace(h);
         for (w.singles.values) |o| if (o) |x| h.visit(&x.cell);
-        if (w.implementation) |o| h.visit(&o.cell);
+        for ([_]?*js.Object{ w.implementation, w.selection }) |o| if (o) |x| h.visit(&x.cell);
         // One that listens may be all that is left of what a script asked for.
         for (w.queries.items) |q| if (q.base.listeners.items.len > 0) h.visit(&q.base.object.cell);
         for (w.rejections.items) |r| {
@@ -495,7 +532,8 @@ pub fn interfaceOf(n: *const dom.Node) bind.Id {
         .free => unreachable,
         .element => switch (n.ns) {
             .math => .MathMLElement,
-            .svg => if (n.tag == .svg) .SVGSVGElement else .SVGElement,
+            .svg => @import("svg.zig").interfaceOf(n.data),
+            .other => .Element,
             .html => ofTag(n.data),
         },
     };

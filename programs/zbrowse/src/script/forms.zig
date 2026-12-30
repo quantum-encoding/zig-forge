@@ -705,8 +705,7 @@ fn putValue(rt: *Runtime, c: *const Call) Error!Value {
         .option => try element.setAttr(w, id, .none, "value", t.s),
         .output => {
             const text = try node.grow(w, d.createData(.text, t.s));
-            try node.removeChildren(w, id);
-            try node.insert(w, id, text, none);
+            try node.replaceAll(w, id, text);
         },
         else => try setValue(w, id, t.s),
     }
@@ -860,8 +859,7 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             const text = try node.grow(w, d.createData(.text, t.s));
             _ = try w.pin(text);
             defer w.pins.items.len -= 1;
-            try node.removeChildren(w, id);
-            try node.insert(w, id, text, none);
+            try node.replaceAll(w, id, text);
         },
         .label => {
             const t = try bind.text(rt, v);
@@ -900,8 +898,7 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             const text = try node.grow(w, d.createData(.text, t.s));
             _ = try w.pin(text);
             defer w.pins.items.len -= 1;
-            try node.removeChildren(w, id);
-            try node.insert(w, id, text, none);
+            try node.replaceAll(w, id, text);
         },
         .action => {
             const t = try bind.text(rt, v);
