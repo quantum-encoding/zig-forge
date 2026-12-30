@@ -168,7 +168,137 @@ fn kindMagic(k: obj.IterKind, set: u32) u32 {
     return @as(u32, @intFromEnum(k)) << 1 | set;
 }
 
+/// getOrInsert, or getOrInsertComputed with bit 1.
+fn getOrInsert(rt: *Runtime, c: *const Call) Error!Value {
+    const m = try data(rt, c, true);
+    const computed = c.native().magic & 2 != 0;
+    if (computed and !c.arg(1).isCallable()) return rt.throwType("{f} is not a function", .{rt.fmtValue(c.arg(1))});
+    if (try m.find(rt, c.arg(0))) |e| return e.value;
+    const k: Value = if (c.arg(0) == .number and c.arg(0).number == 0) .zero else c.arg(0);
+    const x = if (computed) try rt.call(c.arg(1), .undefined, &.{k}) else c.arg(1);
+    try m.put(rt, k, x);
+    return x;
+}
+
+// Set methods -----------------------------------------------------------------------------
+
+/// GetSetRecord: anything with `size`, `has` and `keys`.
+const Record = struct {
+    object: *Object,
+    size: f64,
+    has: Value,
+    keys: Value,
+
+    fn of(rt: *Runtime, x: Value) Error!Record {
+        if (x != .object) return rt.throwType("{f} is not an object", .{rt.fmtValue(x)});
+        const n = try rt.toNumber(try x.object.get(rt, .{ .string = try rt.intern(.{ .latin1 = "size" }) }));
+        if (n != n) return rt.throwType("The 'size' property must be a number", .{});
+        const whole = @trunc(n);
+        if (whole < 0) return rt.throwRange("'{d}' is an invalid size", .{whole});
+        const h = try x.object.get(rt, .{ .string = try rt.intern(.{ .latin1 = "has" }) });
+        if (!h.isCallable()) return rt.throwType("The 'has' property must be a function", .{});
+        try rt.rootValue(h);
+        const k = try x.object.get(rt, .{ .string = try rt.intern(.{ .latin1 = "keys" }) });
+        if (!k.isCallable()) return rt.throwType("The 'keys' property must be a function", .{});
+        try rt.rootValue(k);
+        return .{ .object = x.object, .size = whole, .has = h, .keys = k };
+    }
+
+    fn holds(r: Record, rt: *Runtime, x: Value) Error!bool {
+        return rt.toBoolean(try rt.call(r.has, .{ .object = r.object }, &.{x}));
+    }
+
+    fn iterate_(r: Record, rt: *Runtime) Error!vm.Iterator {
+        return vm.Iterator.fromMethod(rt, .{ .object = r.object }, r.keys.object);
+    }
+};
+
+const SetOp = enum(u32) { union_, intersection, difference, symmetric, subset, superset, disjoint };
+
+fn setOp(rt: *Runtime, c: *const Call) Error!Value {
+    const op: SetOp = @enumFromInt(c.native().magic);
+    const mine = if (c.this == .object and c.this.object.data == .set) c.this.object.data.set else return wrong(rt, c);
+    const other = try Record.of(rt, c.arg(0));
+    const small = @as(f64, @floatFromInt(mine.index.size)) <= other.size;
+    if (op == .subset and !small) return .{ .bool = false };
+    if (op == .superset and @as(f64, @floatFromInt(mine.index.size)) < other.size) return .{ .bool = false };
+
+    const made = switch (op) {
+        .subset, .superset, .disjoint => null,
+        else => try rt.gpa.create(obj.MapData),
+    };
+    const out = if (made) |d| blk: {
+        d.* = .{};
+        break :blk Object.create(rt, rt.realm.get(.set_prototype), .{ .set = d }) catch |e| {
+            rt.gpa.destroy(d);
+            return e;
+        };
+    } else null;
+    const by_own = switch (op) {
+        .intersection, .difference, .disjoint => small,
+        .subset => true,
+        else => false,
+    };
+    var it: ?vm.Iterator = if (by_own) null else try other.iterate_(rt);
+    if (op == .union_ or op == .difference or op == .symmetric) {
+        var seq: u64 = 0;
+        while (mine.at(rt, seq)) |e| {
+            seq = e.seq + 1;
+            try rt.tick(1);
+            try made.?.put(rt, e.key, .undefined);
+        }
+    }
+    const m = rt.heap.mark();
+    if (it) |*i| {
+        i.m = m;
+        while (try i.next(rt)) |x| {
+            const there = try mine.find(rt, x) != null;
+            switch (op) {
+                .union_ => try made.?.put(rt, x, .undefined),
+                .intersection => if (there) try made.?.put(rt, x, .undefined),
+                .difference => _ = try made.?.delete(rt, x),
+                .symmetric => if (there) {
+                    _ = try made.?.delete(rt, x);
+                } else try made.?.put(rt, x, .undefined),
+                .superset, .disjoint => if (there == (op == .disjoint)) {
+                    try i.close(rt);
+                    return .{ .bool = false };
+                },
+                .subset => unreachable,
+            }
+            i.release(rt);
+            try rt.tick(1);
+        }
+    } else {
+        var seq: u64 = 0;
+        while (mine.at(rt, seq)) |e| {
+            seq = e.seq + 1;
+            const x = e.key;
+            try rt.rootValue(x);
+            const theirs = try other.holds(rt, x);
+            switch (op) {
+                .intersection => if (theirs) try made.?.put(rt, x, .undefined),
+                .difference => if (theirs) {
+                    _ = try made.?.delete(rt, x);
+                },
+                .subset, .disjoint => if (theirs == (op == .disjoint)) return .{ .bool = false },
+                else => unreachable,
+            }
+            rt.heap.release(m);
+            try rt.tick(1);
+        }
+    }
+    return if (out) |o| .{ .object = o } else .{ .bool = true };
+}
+
+fn setDef(name: []const u8, op: SetOp) Def {
+    return .{ .name = name, .f = setOp, .len = 1, .magic = @intFromEnum(op) };
+}
+
+pub const map_statics = [_]Def{.{ .name = "groupBy", .f = @import("object.zig").groupBy, .len = 2, .magic = 1 }};
 pub const map_methods = [_]Def{
+    .{ .name = "getOrInsert", .f = getOrInsert, .len = 2 },
+    .{ .name = "getOrInsertComputed", .f = getOrInsert, .len = 2, .magic = 2 },
     .{ .name = "clear", .f = clear },
     .{ .name = "delete", .f = delete, .len = 1 },
     .{ .name = "entries", .f = iterate, .magic = kindMagic(.entries, 0) },
@@ -181,6 +311,13 @@ pub const map_methods = [_]Def{
     .{ .name = "values", .f = iterate, .magic = kindMagic(.values, 0) },
 };
 pub const set_methods = [_]Def{
+    setDef("difference", .difference),
+    setDef("intersection", .intersection),
+    setDef("isDisjointFrom", .disjoint),
+    setDef("isSubsetOf", .subset),
+    setDef("isSupersetOf", .superset),
+    setDef("symmetricDifference", .symmetric),
+    setDef("union", .union_),
     .{ .name = "add", .f = put, .len = 1, .magic = 1 },
     .{ .name = "clear", .f = clear, .magic = 1 },
     .{ .name = "delete", .f = delete, .len = 1, .magic = 1 },
@@ -244,7 +381,22 @@ fn weakPut(rt: *Runtime, c: *const Call) Error!Value {
     return c.this;
 }
 
+fn weakGetOrInsert(rt: *Runtime, c: *const Call) Error!Value {
+    const d = try weakData(rt, c);
+    const k = weakCell(c.arg(0)) orelse return rt.throwType("Invalid value used as weak collection key: {f}", .{rt.fmtValue(c.arg(0))});
+    const computed = c.native().magic & 2 != 0;
+    if (computed and !c.arg(1).isCallable()) return rt.throwType("{f} is not a function", .{rt.fmtValue(c.arg(1))});
+    if (d.map.get(k)) |x| return x;
+    var given = c.*;
+    const x = if (computed) try rt.call(c.arg(1), .undefined, &.{c.arg(0)}) else c.arg(1);
+    given.args = &.{ c.arg(0), x };
+    _ = try weakPut(rt, &given);
+    return x;
+}
+
 pub const weak_map_methods = [_]Def{
+    .{ .name = "getOrInsert", .f = weakGetOrInsert, .len = 2 },
+    .{ .name = "getOrInsertComputed", .f = weakGetOrInsert, .len = 2, .magic = 2 },
     .{ .name = "delete", .f = weakDelete, .len = 1 },
     .{ .name = "get", .f = weakGet, .len = 1 },
     .{ .name = "has", .f = weakHas, .len = 1 },

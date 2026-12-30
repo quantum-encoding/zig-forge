@@ -11,6 +11,7 @@ const array = @import("array.zig");
 const text = @import("text.zig");
 const numbers = @import("numbers.zig");
 const collections = @import("collections.zig");
+const iterators = @import("iterators.zig");
 const regexp = @import("regexp.zig");
 const json = @import("json.zig");
 const date = @import("date.zig");
@@ -120,7 +121,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     r.get(.boolean_prototype).data = .{ .boolean = false };
     inline for (.{ .type_error_prototype, .range_error_prototype, .reference_error_prototype, .syntax_error_prototype, .eval_error_prototype, .uri_error_prototype, .aggregate_error_prototype }) |s|
         _ = try plain(rt, r, s, .error_prototype);
-    inline for (.{ .array_iterator_prototype, .map_iterator_prototype, .set_iterator_prototype, .string_iterator_prototype, .regexp_iterator_prototype, .generator_prototype }) |s|
+    inline for (.{ .array_iterator_prototype, .map_iterator_prototype, .set_iterator_prototype, .string_iterator_prototype, .regexp_iterator_prototype, .generator_prototype, .iterator_helper_prototype, .iterator_wrap_prototype }) |s|
         _ = try plain(rt, r, s, .iterator_prototype);
     inline for (.{ .async_from_sync_prototype, .async_generator_prototype }) |s| _ = try plain(rt, r, s, .async_iterator_prototype);
     inline for (.{ .generator_function_prototype, .async_function_prototype, .async_generator_function_prototype }) |s|
@@ -135,6 +136,14 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try g.put(rt, try keyOf(rt, "Infinity"), .{ .number = std.math.inf(f64) }, .none);
 
     try methods(rt, r.get(.iterator_prototype), &.{.{ .name = "@@iterator", .f = function.returnThis }});
+    const it = try class(rt, "Iterator", iterators.constructor, 0, 0, r.get(.iterator_prototype));
+    r.slots.set(.iterator, it);
+    try methods(rt, it, &iterators.statics);
+    try methods(rt, r.get(.iterator_prototype), &iterators.methods);
+    try iterators.install(rt, r);
+    try methods(rt, r.get(.iterator_helper_prototype), &iterators.helper_methods);
+    try tag(rt, r.get(.iterator_helper_prototype), "Iterator Helper");
+    try methods(rt, r.get(.iterator_wrap_prototype), &iterators.wrap_methods);
     try methods(rt, r.get(.async_iterator_prototype), &.{.{ .name = "@@asyncIterator", .f = function.returnThis }});
 
     const oc = try class(rt, "Object", object.constructor, 1, 0, r.get(.object_prototype));
@@ -146,6 +155,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try g.put(rt, try keyOf(rt, "Reflect"), .{ .object = reflect }, .hidden);
 
     try errors(rt, r);
+    try methods(rt, (try g.get(rt, try keyOf(rt, "Error"))).object, &object.error_statics);
 
     const sc = try class(rt, "Symbol", object.symbolConstructor, 0, 0, r.get(.symbol_prototype));
     try methods(rt, sc, &object.symbol_statics);
@@ -204,6 +214,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
 
     const rc = try class(rt, "RegExp", regexp.constructor, 2, 0, r.get(.regexp_prototype));
     r.slots.set(.regexp, rc);
+    try methods(rt, rc, &regexp.statics);
     try methods(rt, rc, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
     try methods(rt, r.get(.regexp_prototype), &regexp.methods);
     try methods(rt, r.get(.regexp_iterator_prototype), &.{.{ .name = "next", .f = regexp.iteratorNext }});
@@ -231,6 +242,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
         const c = try class(rt, x[0], collections.constructor, 0, @intFromEnum(x[1]), p);
         try methods(rt, p, x[3]);
         try tag(rt, p, x[0]);
+        if (x[1] == .map) try methods(rt, c, &collections.map_statics);
         if (x[1] == .map or x[1] == .set) try methods(rt, c, &.{.{ .name = "@@species", .f = function.returnThis, .kind = .getter }});
     }
     try r.get(.map_prototype).put(rt, rt.sym(.iterator), try r.get(.map_prototype).get(rt, try keyOf(rt, "entries")), .hidden);
@@ -274,6 +286,7 @@ fn binaryTypes(rt: *Runtime, r: *Realm) Error!void {
         const c = try class(rt, x[0], binary.bufferConstructor, 1, x[1], p);
         r.slots.set(if (x[1] == 0) .array_buffer else .shared_array_buffer, c);
         if (x[1] == 0) try methods(rt, c, &binary.buffer_statics);
+        if (x[1] == 0) try methods(rt, p, &binary.transfer_methods);
         try methods(rt, c, &species);
         try methods(rt, p, &comptime binary.bufferMethods(x[1]));
         try tag(rt, p, x[0]);

@@ -248,3 +248,39 @@ test "import attributes: the type, what is not known, and JSON modules" {
     try rt.heap.root(&unknown.cell);
     try t.expectError(error.Throw, js.module.link(rt, unknown));
 }
+
+test "library functions of ES2024 and later" {
+    try expectString(
+        \\const out = [];
+        \\const log = (...x) => out.push(x.join());
+        \\const g = Object.groupBy([1, 2, 3, 4], (x) => x % 2 ? 'odd' : 'even'); log(Object.getPrototypeOf(g), Object.keys(g), g.odd);
+        \\log(Map.groupBy([0, -0, 1], (x) => x).get(0).length);
+        \\const a = new Set([1, 2, 3]), b = new Set([3, 4]);
+        \\log([...a.union(b)], [...a.intersection(b)], [...a.difference(b)], [...a.symmetricDifference(b)]);
+        \\log(new Set([3]).isSubsetOf(a), a.isSupersetOf(b), a.isDisjointFrom(new Map([[9, 1]])));
+        \\const m = new Map(); log(m.getOrInsert('a', 1), m.getOrInsertComputed('a', () => 2), m.getOrInsertComputed('b', (k) => k + 1));
+        \\log(RegExp.escape('a.b-c'), new RegExp(RegExp.escape('1+1')).test('1+1'), Error.isError(new TypeError), Error.isError({ name: 'Error' }));
+        \\const w = new Uint8Array([1, 2, 3]), moved = w.buffer.transfer(2); log(w.length, moved.byteLength, w.buffer.detached);
+        \\let closed = 0; const many = () => ({ __proto__: Iterator.prototype, n: 0, next() { return { value: this.n++, done: false } }, return() { closed++; return {} } });
+        \\log(many().filter((x) => x % 2).map((x) => x * 10).drop(1).take(2).toArray(), closed);
+        \\log(many().flatMap((x) => [x, x]).take(3).toArray(), many().some((x) => x > 3), many().find((x) => x > 6), closed);
+        \\log([1, 2, 3].values().reduce((x, y) => x + y), Iterator.from({ next: () => ({ done: true }) }).toArray().length);
+        \\const h = many().map(() => { throw new RangeError }); try { h.next() } catch (e) { log(e.name, closed, h.next().done) }
+        \\const again = many().map(() => again.next()); try { again.next() } catch (e) { log(e.name) }
+        \\out.join('|')
+    , ",odd,even,1,3|2|1,2,3,4,3,1,2,1,2,4|true,false,true|1,1,b1|\\x61\\.b\\x2dc,true,true,false|0,2,true|30,50,1|0,0,1,true,7,4|6,0|RangeError,5,true|TypeError");
+}
+
+test "promises that are settled from outside" {
+    const rt = try js.Runtime.create(t.allocator, .{});
+    defer rt.destroy();
+    rt.enter();
+    defer rt.leave();
+    _ = try js.evalScript(rt, "var got = []; const w = Promise.withResolvers(); w.promise.then((x) => got.push(x)); w.resolve(1);" ++
+        "Promise.try((x) => x + 1, 1).then((x) => got.push(x)); Promise.try(() => { throw 3 }).catch((x) => got.push(x));");
+    try rt.runJobs();
+    const v = try js.evalScript(rt, "got.join()");
+    const s = try js.string.toUtf8(t.allocator, try v.string.view(rt));
+    defer t.allocator.free(s);
+    try t.expectEqualStrings("1,2,3", s);
+}

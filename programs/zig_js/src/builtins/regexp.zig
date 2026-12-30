@@ -3,6 +3,7 @@ const std = @import("std");
 const v = @import("../value.zig");
 const obj = @import("../object.zig");
 const string = @import("../string.zig");
+const chars = @import("../unicode.zig");
 const convert = @import("../convert.zig");
 const bytecode = @import("../bytecode.zig");
 const regexp = @import("../regexp.zig");
@@ -597,6 +598,45 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = out };
 }
 
+/// `RegExp.escape`: text that a pattern matches as it is.
+fn escape(rt: *Runtime, c: *const Call) Error!Value {
+    if (c.arg(0) != .string) return rt.throwType("{f} is not a string", .{rt.fmtValue(c.arg(0))});
+    const w = try c.arg(0).string.view(rt);
+    try rt.tick(w.len());
+    var b: string.Builder = .init(rt);
+    defer b.deinit();
+    var i: usize = 0;
+    while (i < w.len()) {
+        const p = w.codePoint(i);
+        const first = i == 0;
+        i += p.len;
+        const x: u8 = if (p.cp < 0x80) @intCast(p.cp) else 0;
+        const control: ?u8 = switch (x) {
+            '\t' => 't',
+            '\n' => 'n',
+            0x0b => 'v',
+            0x0c => 'f',
+            '\r' => 'r',
+            else => null,
+        };
+        if (control) |e| {
+            try b.latin1(&.{ '\\', e });
+        } else if (x != 0 and std.mem.indexOfScalar(u8, "^$\\.*+?()[]{}|/", x) != null) {
+            try b.latin1(&.{ '\\', x });
+        } else if (first and std.ascii.isAlphanumeric(x) or x != 0 and std.mem.indexOfScalar(u8, ",-=<>#&!%:;@~'`\" ", x) != null or
+            p.cp >= 0xd800 and p.cp <= 0xdfff or p.cp > 0x7f and chars.isSpace(p.cp))
+        {
+            var buf: [8]u8 = undefined;
+            try b.latin1(if (p.cp <= 0xff)
+                std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{p.cp}) catch unreachable
+            else
+                std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{p.cp}) catch unreachable);
+        } else try b.codePoint(p.cp);
+    }
+    return .{ .string = try b.finish() };
+}
+
+pub const statics = [_]Def{.{ .name = "escape", .f = escape, .len = 1 }};
 pub const methods = blk: {
     const base = [_]Def{
         .{ .name = "compile", .f = compile, .len = 2 },

@@ -78,9 +78,11 @@ gives `en-US`, never an error. See [its limits](docs/INTL.md).
 ## Not supported
 
 - Proper tail calls.
-- Anything after ES2023: iterator helpers, Set methods, `v`-flag and modifier regular
-  expressions, resizable buffers, `Array.fromAsync`,
-  `Promise.withResolvers`, `using`, Temporal.
+- Of what came after ES2023: `v`-flag and modifier regular expressions, resizable buffers,
+  `Array.fromAsync`, `Uint8Array.fromBase64`, `Float16Array`, `using`, Temporal. There are
+  `Iterator` and its helpers, the Set methods, `groupBy`, `Promise.withResolvers` and
+  `Promise.try`, `getOrInsert`, `ArrayBuffer.prototype.transfer`, `RegExp.escape` and
+  `Error.isError`.
 - Languages other than English in `Intl`, and `Intl.DurationFormat`.
 - Blocking `Atomics.wait` and agents: a runtime is single-threaded.
 - `Error.prototype.stack`.

@@ -95,6 +95,29 @@ fn bufferSlice(rt: *Runtime, c: *const Call) Error!Value {
     return out;
 }
 
+fn isDetached(rt: *Runtime, c: *const Call) Error!Value {
+    return .{ .bool = (try thisBuffer(rt, c.this, false)).detached };
+}
+
+/// `transfer`, and `transferToFixedLength`, which is the same as no buffer here can grow.
+fn transfer(rt: *Runtime, c: *const Call) Error!Value {
+    const b = try thisBuffer(rt, c.this, false);
+    const n = if (c.arg(0) == .undefined) b.len else try rt.toIndex(c.arg(0));
+    if (b.detached) return detachedError(rt);
+    const out = try newBuffer(rt, rt.realm.get(.array_buffer_prototype), n, false);
+    const d = out.data.array_buffer;
+    const count = @min(d.len, b.len);
+    @memcpy(d.bytes[0..count], b.bytes[0..count]);
+    detach(rt, c.this.object);
+    return .{ .object = out };
+}
+
+pub const transfer_methods = [_]Def{
+    .{ .name = "detached", .f = isDetached, .kind = .getter },
+    .{ .name = "transfer", .f = transfer },
+    .{ .name = "transferToFixedLength", .f = transfer },
+};
+
 pub fn bufferMethods(comptime shared: u32) [2]Def {
     return .{
         .{ .name = "byteLength", .f = byteLength, .kind = .getter, .magic = shared },
