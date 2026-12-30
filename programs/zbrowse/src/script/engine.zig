@@ -3,6 +3,7 @@
 //! itself stays as it was at that moment and can still be laid out and read.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const dom = @import("../html/dom.zig");
 const parser = @import("../html/parser.zig");
@@ -50,9 +51,12 @@ pub const Engine = struct {
     /// `DOMContentLoaded` has been sent.
     content_told: bool = false,
     task_ms: f64,
-    /// Real time when the running task began, and what all tasks before it took.
+    /// When the running task began, and what all tasks before it took: processor time, and the
+    /// page's clock, which stands still or runs like the one on the wall while a task runs.
     began: f64 = 0,
     total: f64 = 0,
+    wall_began: f64 = 0,
+    wall_total: f64 = 0,
     /// Null: a page in a window, whose scripts may go on for as long as it is open.
     total_limit: ?f64 = policy.limits.command_ms,
     /// Why scripts of this page no longer run.
@@ -106,6 +110,7 @@ pub const Engine = struct {
         e.world.page_url = &p.url;
         e.world.reads_nothing = !policy.Rules.of(l.source).read_own_origin;
         e.began = h.spent(h.ctx);
+        e.wall_began = h.now(h.ctx);
         {
             e.world.rt.enter();
             defer e.world.rt.leave();
@@ -399,16 +404,25 @@ pub const Engine = struct {
 
     // ---- running ---------------------------------------------------------------------------------------
 
+    /// How many times as long scripts may run in tests of whole applications, which a Debug build on
+    /// slow cores is not quick with. No other program looks at it.
+    pub var patience: f64 = 1;
+
     fn overTime(w: *World) bool {
         const e: *Engine = @ptrCast(@alignCast(w.owner.?));
         const now = e.host.spent(e.host.ctx) - e.began;
-        if (now > e.task_ms) return true;
-        return if (e.total_limit) |t| e.total + now > t else false;
+        const wall = e.host.now(e.host.ctx) - e.wall_began;
+        const more: f64 = if (builtin.is_test) patience else 1;
+        const task_ms = e.task_ms * more;
+        if (now > task_ms or wall > task_ms * policy.limits.wall) return true;
+        const all_ms = (e.total_limit orelse return false) * more;
+        return e.total + now > all_ms or e.wall_total + wall > all_ms * policy.limits.wall;
     }
 
     fn start(w: *World) void {
         const e: *Engine = @ptrCast(@alignCast(w.owner.?));
         e.began = e.host.spent(e.host.ctx);
+        e.wall_began = e.host.now(e.host.ctx);
         w.rt.setInstructionLimit(policy.limits.task_work);
     }
 
@@ -431,6 +445,7 @@ pub const Engine = struct {
             e.host.post(e.host.ctx, .{ .ended = e.ended.?.text() }) catch {};
         };
         e.total += e.host.spent(e.host.ctx) - e.began;
+        e.wall_total += e.host.now(e.host.ctx) - e.wall_began;
     }
 
     fn run(ctx: anytype, w: *World, comptime f: fn (@TypeOf(ctx), *World) bind.Error!void) error{ OutOfMemory, Terminated }!void {

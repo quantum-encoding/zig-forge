@@ -9,7 +9,8 @@ pub const Host = struct {
     now: *const fn (ctx: *anyopaque) f64,
     /// Milliseconds since 1970 when the page's clock stood at 0.
     epoch: f64 = 0,
-    /// Real time spent, in milliseconds, for the limits.
+    /// Milliseconds the calling thread has kept the processor busy, for the limits: other programs
+    /// that want it too take nothing from the page.
     spent: *const fn (ctx: *anyopaque) f64,
     /// Minutes local time is ahead of UTC at a time given in ms since 1970, in UTC or local time.
     zone: ?*const fn (ctx: *anyopaque, ms: f64, is_local: bool) f64 = null,

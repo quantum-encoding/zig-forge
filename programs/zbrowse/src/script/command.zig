@@ -16,6 +16,9 @@ pub const Line = struct { level: host.Level, line: u32, text: []const u8 };
 
 pub const Asked = struct { arena: std.heap.ArenaAllocator, request: host.Request };
 
+/// What a page's clock goes by, before a command moves it ahead. Set once, before any page is open.
+pub var clock: std.Io.Clock = .awake;
+
 pub const Live = struct {
     gpa: Allocator,
     io: std.Io,
@@ -39,7 +42,7 @@ pub const Live = struct {
     pub fn load(gpa: Allocator, io: std.Io, fonts: *core.text.Fonts, page: core.script_engine.Load, options: core.page.Options) !?*Live {
         const l = try gpa.create(Live);
         errdefer gpa.destroy(l);
-        l.* = .{ .gpa = gpa, .io = io, .engine = undefined, .arena = .init(gpa), .began = std.Io.Clock.awake.now(io) };
+        l.* = .{ .gpa = gpa, .io = io, .engine = undefined, .arena = .init(gpa), .began = clock.now(io) };
         errdefer l.arena.deinit();
         const h: host.Host = .{
             .ctx = l,
@@ -156,7 +159,9 @@ pub const Live = struct {
     }
 
     fn now(ctx: *anyopaque) f64 {
-        return spent(ctx) + of(ctx).ahead;
+        const l = of(ctx);
+        const d = l.began.durationTo(clock.now(l.io));
+        return @as(f64, @floatFromInt(d.nanoseconds)) / std.time.ns_per_ms + l.ahead;
     }
 
     /// A sheet, picture or font the page asked for has come, or failed.
@@ -169,9 +174,7 @@ pub const Live = struct {
     }
 
     fn spent(ctx: *anyopaque) f64 {
-        const l = of(ctx);
-        const d = l.began.durationTo(std.Io.Clock.awake.now(l.io));
-        return @as(f64, @floatFromInt(d.nanoseconds)) / std.time.ns_per_ms;
+        return @as(f64, @floatFromInt(std.Io.Clock.cpu_thread.now(of(ctx).io).nanoseconds)) / std.time.ns_per_ms;
     }
 
     fn random(ctx: *anyopaque, out: []u8) void {

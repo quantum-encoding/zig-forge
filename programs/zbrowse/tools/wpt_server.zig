@@ -105,6 +105,8 @@ const Exchange = struct {
     done: bool = false,
     /// Wait so long, in milliseconds, before the answer goes out.
     delay: u64 = 0,
+    /// When the last of the waits so far should have ended.
+    due: ?std.Io.Timestamp = null,
 
     fn read(c: *Exchange, r: *Io.Reader) !void {
         const line = trimmed(try r.takeDelimiterInclusive('\n'));
@@ -186,7 +188,12 @@ const Exchange = struct {
     /// A tenth of the wait: zbrowse hands a page its answers whole and in the order it asked, so that
     /// a slow one only makes the run longer.
     fn sleep(c: *Exchange, ms: u64) void {
-        c.s.io.sleep(.fromMilliseconds(@intCast(@min(ms / 10, 200))), .awake) catch {};
+        const now = std.Io.Clock.awake.now(c.s.io);
+        // Many short waits in a row take no longer on a busy computer, where each ends late.
+        const due = (c.due orelse now).addDuration(.fromMilliseconds(@intCast(@min(ms / 10, 200))));
+        c.due = due;
+        const left = now.durationTo(due);
+        if (left.nanoseconds > 0) c.s.io.sleep(left, .awake) catch {};
     }
 
     /// The status line and header lines at once, for answers that are written piece by piece.

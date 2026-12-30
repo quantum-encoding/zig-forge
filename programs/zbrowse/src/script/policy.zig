@@ -26,12 +26,15 @@ pub const rules: Rules = .{ .code_from_other_origins = false, .fetch_other_local
 pub const limits = struct {
     /// Bytes of the engine and of all text scripts wrote into the page.
     pub const memory = 256 << 20;
-    /// Real time for one task: a script, a callback, an event.
+    /// Processor time for one task: a script, a callback, an event.
     pub const task_ms = 5_000;
     /// The same in the engine's units of work, for hosts without a clock.
     pub const task_work = 2_000_000_000;
-    /// Real time for all scripts of a page in a command.
+    /// Processor time for all scripts of a page in a command.
     pub const command_ms = 10_000;
+    /// How many times as long both may last by the clock on the wall: other programs may want the
+    /// processor too, and a script that waits does not use it.
+    pub const wall = 6;
     /// How far a command moves the page's clock ahead while it waits for nothing but timers.
     pub const command_ahead_ms = 5_000;
     pub const calls = 10_000;

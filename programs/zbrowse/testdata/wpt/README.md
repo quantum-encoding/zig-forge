@@ -32,7 +32,8 @@ The tests expect their own server, which runs Python. `tools/wpt_server.zig` tak
 with their `.headers`, templates, pipes, and an answer written by hand for each Python file that the
 chosen tests ask for. It has two origins, by port, and listens on this computer only; no test needs a
 network and nothing runs Python. Where the original waits seconds, it waits a fifth of a second at
-most, and an answer without an end stops after a hundred pieces.
+most, and an answer without an end stops after a hundred pieces. A page's clock in these tests stands
+still while it waits, so that they end the same way on a busy computer.
 
 Pages may ask only their own origin, and no switch changes that. So the tests are opened by a program
 of their own, `src/wpt_page.zig`, whose one difference is that a page may ask the other port; CORS
