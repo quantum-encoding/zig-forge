@@ -406,7 +406,7 @@ pub fn loseFocus(w: *World) Error!void {
     if (id == none) return;
     const v = w.view orelse return;
     _ = try v.fresh();
-    if (!isFocusable(w.doc, id) or !try isShown(w, v, id)) try focus(w, none);
+    if (!isFocusable(w.doc, id) or !isShown(w, v, id)) try focus(w, none);
 }
 
 /// What `focus()` on `id` gives the focus to: of a label that cannot have it, its control.
@@ -415,13 +415,13 @@ pub fn focusTarget(w: *World, id: NodeId) Error!NodeId {
     if (!d.isConnected(id)) return none;
     const v = w.view orelse return if (isFocusable(d, id)) id else none;
     _ = try v.fresh();
-    if (isFocusable(d, id) and try isShown(w, v, id)) return id;
+    if (isFocusable(d, id) and isShown(w, v, id)) return id;
     if (delegates(d, id)) return if (try holdsFocus(w, id)) none else delegate(w, v, id);
     if (!d.isHtml(id, .label)) return none;
     const to = forms.controlOf(d, id);
     if (to == none) return none;
     if (delegates(d, to)) return if (try holdsFocus(w, to)) none else delegate(w, v, to);
-    return if (isFocusable(d, to) and try v.isRendered(to)) to else none;
+    return if (isFocusable(d, to) and v.wasRendered(to)) to else none;
 }
 
 /// Whether the focus is on `id` or anywhere in it, shadow trees included.
@@ -447,7 +447,7 @@ fn delegate(w: *World, v: anytype, at: NodeId) Error!NodeId {
             if (delegates(d, x)) {
                 const to = try delegate(w, v, x);
                 if (to != none) return to;
-            } else if (isFocusable(d, x) and try isShown(w, v, x)) return x;
+            } else if (isFocusable(d, x) and isShown(w, v, x)) return x;
         }
     }
     return none;
@@ -576,7 +576,7 @@ const Tabs = struct {
     }
 
     fn put(t: *Tabs, e: Entry) Error!void {
-        const real = e.n >= 0 and isFocusable(t.w.doc, e.id) and try isShown(t.w, t.v, e.id);
+        const real = e.n >= 0 and isFocusable(t.w.doc, e.id) and isShown(t.w, t.v, e.id);
         if (real or e.id == t.start) try t.out.append(t.w.a, .{ .id = e.id, .real = real });
         if (e.owner) try t.scope(e.id);
     }
@@ -618,10 +618,10 @@ const Tabs = struct {
 };
 
 /// Whether `id` is drawn, or shows its children in its own place. A slot never has the focus then.
-fn isShown(w: *World, v: *@import("view.zig").View, id: NodeId) Error!bool {
-    if (!try v.isRendered(id)) return false;
+fn isShown(w: *const World, v: *const @import("view.zig").View, id: NodeId) bool {
+    if (!v.wasRendered(id)) return false;
     if (!w.doc.isHtml(id, .slot)) return true;
-    return if (try v.styleOf(id)) |s| s.display != .contents else false;
+    return if (v.lastStyleOf(id)) |s| s.display != .contents else false;
 }
 
 /// The next stop of the Tab key, from the focus or from where it was last.

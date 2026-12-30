@@ -273,7 +273,7 @@ const Text = struct {
     space: bool = false,
 
     fn styleOf(t: *Text, id: NodeId) Error!?*const @import("../css/style.zig").Style {
-        return t.w.view.?.styleOf(id);
+        return t.w.view.?.lastStyleOf(id);
     }
 
     fn want(t: *Text, n: u8) void {

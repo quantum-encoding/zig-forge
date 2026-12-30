@@ -70,11 +70,50 @@ pub const View = union(enum) {
         var h: u32 = seed;
         switch (v) {
             inline else => |s| for (s) |c| {
-                h = (h ^ c) *% 0x01000193;
-                h ^= h >> 15;
+                h = mixed(h, c);
             },
         }
-        h = (h ^ (h >> 16)) *% 0x85ebca6b;
+        return ended(h);
+    }
+
+    /// `hash` of the string that `bytes`, valid UTF-8, stand for.
+    pub fn hashUtf8(bytes: []const u8, seed: u32) u32 {
+        var h: u32 = seed;
+        var it = std.unicode.Utf8View.initUnchecked(bytes).iterator();
+        while (it.nextCodepoint()) |c| if (c < 0x10000) {
+            h = mixed(h, @intCast(c));
+        } else for (surrogates(c)) |u| {
+            h = mixed(h, u);
+        };
+        return ended(h);
+    }
+
+    /// The same as `bytes`, valid UTF-8.
+    pub fn eqlUtf8(a: View, bytes: []const u8) bool {
+        var i: usize = 0;
+        var it = std.unicode.Utf8View.initUnchecked(bytes).iterator();
+        while (it.nextCodepoint()) |c| {
+            const two = if (c < 0x10000) [2]u16{ @intCast(c), 0 } else surrogates(c);
+            for (two[0..if (c < 0x10000) 1 else 2]) |u| {
+                if (i == a.len() or a.at(i) != u) return false;
+                i += 1;
+            }
+        }
+        return i == a.len();
+    }
+
+    fn surrogates(c: u21) [2]u16 {
+        const x = c - 0x10000;
+        return .{ @intCast(0xd800 + (x >> 10)), @intCast(0xdc00 + (x & 0x3ff)) };
+    }
+
+    fn mixed(was: u32, c: u16) u32 {
+        const h = (was ^ c) *% 0x01000193;
+        return h ^ (h >> 15);
+    }
+
+    fn ended(was: u32) u32 {
+        const h = (was ^ (was >> 16)) *% 0x85ebca6b;
         return h ^ (h >> 13);
     }
 

@@ -188,7 +188,7 @@ fn setAria(rt: *Runtime, c: *const Call) Error!Value {
 fn newStates(w: *World) Error!*js.Object {
     const rt = w.rt;
     const d = try rt.gpa.create(js.object.MapData);
-    d.* = .{};
+    d.* = .{ .guarded = true };
     return js.Object.create(rt, w.protos.get(.CustomStateSet).?, .{ .set = d }) catch |e| {
         rt.gpa.destroy(d);
         return e;
@@ -199,7 +199,7 @@ const Change = enum { add, delete, clear };
 
 fn change(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
-    if (c.this != .object or c.this.object.data != .set) return rt.throwType("Illegal invocation", .{});
+    if (c.this != .object or c.this.object.data != .set or !c.this.object.data.set.guarded) return rt.throwType("Illegal invocation", .{});
     const set = c.this.object.data.set;
     const what: Change = @enumFromInt(c.native().magic);
     if (what == .clear) {
@@ -236,15 +236,8 @@ pub fn install(w: *World) Error!void {
 pub fn hasState(ctx: *anyopaque, id: NodeId, name: []const u8) bool {
     const w: *World = @ptrCast(@alignCast(ctx));
     const i = of(w, id) orelse return false;
-    const set = (i.states orelse return false).data.set;
-    for (set.entries.items) |e| {
-        w.doc.walked();
-        if (!e.live) continue;
-        const t = bind.text(w.rt, e.key) catch return false;
-        defer t.deinit();
-        if (std.mem.eql(u8, t.s, name)) return true;
-    }
-    return false;
+    w.doc.walked();
+    return (i.states orelse return false).data.set.hasText(w.rt, name);
 }
 
 // ---- tables -------------------------------------------------------------------------------------------------

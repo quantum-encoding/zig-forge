@@ -106,6 +106,8 @@ const acts = [
   () => { const r = pick(roots), s = r.querySelector('slot'); s.name = text(pick(['a', ''])); s.assign?.(node(), r.host.firstChild); for (const n of s.assignedNodes({ flatten: true })) keep(held, n, 12); s.addEventListener('slotchange', inside); },
   () => { node().slot = text(pick(['a', '', 'b'])); },
   () => { const r = pick(roots), c = new CSSStyleSheet(); c.replaceSync('p { color: ' + pick(['red', 'blue']) + ' }'); r.adoptedStyleSheets = sequence(() => c); r.adoptedStyleSheets.push(c); r.adoptedStyleSheets.length = rnd(2); },
+  () => { const s = pick(internals).states; Set.prototype[pick(['add', 'delete', 'clear'])].call(s, trap()); },
+  () => { const s = pick(internals).states; s.add(text(pick(['a', 'b']))); s.delete(text('a')); node().matches(':state(b)'); },
   () => { pick(roots).host.dispatchEvent(new Event('x', { bubbles: true, composed: true })); inner().dispatchEvent(new Event('x', { bubbles: true, composed: true })); },
   () => { node().getHTML({ serializableShadowRoots: true, get shadowRoots() { inside(); return roots; } }); },
   () => { node().setHTMLUnsafe(text('<div><template shadowrootmode=open><slot></slot><x-b></x-b></template><i>1</i></div>')); },

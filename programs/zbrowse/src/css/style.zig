@@ -325,6 +325,8 @@ pub const Styles = struct {
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
     /// A `style` attribute may use shares of a container, as `50cqw` is.
     container_units: bool = false,
+    /// The work of matching.
+    steps: u64 = 0,
     /// The tree that was styled.
     flat: Flat,
 
@@ -404,14 +406,15 @@ const Index = struct {
     /// slots, and for parts of the shadow trees of elements in it.
     host: std.ArrayList(u32) = .empty,
     slotted: std.ArrayList(u32) = .empty,
-    part: std.ArrayList(u32) = .empty,
+    /// The last by the first name they ask for.
+    part: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
     rules: []const sheet.Rule,
 
     fn build(a: Allocator, rules: []const sheet.Rule, quirks: bool) Allocator.Error!Index {
         var ix: Index = .{ .rules = rules };
         for (rules, 0..) |*r, i| {
             if (r.selector.across) |x| {
-                try (if (x.kind == .part) &ix.part else &ix.slotted).append(a, @intCast(i));
+                try (if (x.kind == .part) (if (x.names.len == 0) continue else try slot(a, &ix.part, x.names[0])) else &ix.slotted).append(a, @intCast(i));
                 continue;
             }
             const c = r.selector.compounds[r.selector.compounds.len - 1];
@@ -561,7 +564,7 @@ const Engine = struct {
         const first = d.hostOf(top);
         if (first != dom.none) if (e.inner.get(top)) |ix| {
             e.m.host = first;
-            for (ix.part.items) |i| if (hasAll(ix.rules[i].selector.across.?.names, names)) try e.reach(ix, &.{i}, id, first, 0);
+            try e.partsNamed(ix, names, id, first, 0);
         };
         while (names.len > 0) {
             const host = d.hostOf(top);
@@ -570,10 +573,7 @@ const Engine = struct {
             out +|= 1;
             if (e.sheetsOf(top)) |ix| {
                 e.m.host = d.hostOf(top);
-                for (ix.part.items) |i| {
-                    const r = &ix.rules[i];
-                    if (hasAll(r.selector.across.?.names, names) and e.m.reaches(&r.selector, id, host)) try e.took(r, r.selector.across.?.pseudo, .author, out);
-                }
+                try e.partsNamed(ix, names, id, host, out);
             }
             var next: [16][]const u8 = undefined;
             var n: usize = 0;
@@ -590,6 +590,18 @@ const Engine = struct {
             }
             @memcpy(buf[0..n], next[0..n]);
             names = buf[0..n];
+        }
+    }
+
+    fn partsNamed(e: *Engine, ix: *const Index, names: []const []const u8, id: NodeId, via: NodeId, out: i16) Allocator.Error!void {
+        for (names, 0..) |n, k| {
+            if (hasAll(&.{n}, names[0..k])) continue;
+            const list = ix.part.get(n) orelse continue;
+            for (list.items) |i| {
+                e.m.steps += 1;
+                if (e.m.steps > e.m.max_steps) return;
+                if (hasAll(ix.rules[i].selector.across.?.names, names)) try e.reach(ix, &.{i}, id, via, out);
+            }
         }
     }
 
@@ -1421,6 +1433,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         }
         id = if (id == root) dom.none else flat.next(id);
     }
+    e.out.steps = e.m.steps;
     return e.out;
 }
 

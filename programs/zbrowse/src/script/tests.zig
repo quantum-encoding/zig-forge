@@ -2564,3 +2564,18 @@ test "a number is typed sign by sign, and is a value once it is one" {
     try l.click("l");
     try testing.expect(std.mem.startsWith(u8, try l.plain(), "true|"));
 }
+
+test "a sheet adopted twice counts at its last place, its layers at the first, and parts by all their names" {
+    const l = try Live.open(
+        \\<!doctype html><style>div::part(b a) { width: 11px } div::part(a c) { width: 22px } div::part(b) { height: 6px }</style><div id=h></div><p id=q>x</p><script>
+        \\const made = (t) => { const s = new CSSStyleSheet(); s.replaceSync(t); return s }, n = (k) => `rgb(${k}, 0, 0)`;
+        \\const [a, b, x, y] = [`p { color: ${n(1)} }`, `p { color: ${n(2)} }`, `@layer x { p { color: ${n(3)} } }`, `@layer y { p { color: ${n(4)} } }`].map(made);
+        \\const r = h.attachShadow({ mode: 'open' }); r.innerHTML = '<p part="a b a" style="display: block">y</p>'; const p = r.firstChild;
+        \\for (const t of [r, document]) { const e = t === r ? p : q, out = []; for (const l of [[a, b], [a, b, a], [a, b, a, b, a, b], [x, y], [x, y, x], [y, x, y]]) { t.adoptedStyleSheets = l; out.push(getComputedStyle(e).color) } console.log(...out) }
+        \\r.adoptedStyleSheets = [a]; getComputedStyle(p).color; a.replaceSync(`p { color: ${n(9)} }`); console.log(getComputedStyle(p).color); a.disabled = true; console.log(getComputedStyle(p).color);
+        \\console.log(getComputedStyle(p).width, getComputedStyle(p).height)</script>
+    );
+    defer l.close();
+    const one = "rgb(2, 0, 0) rgb(1, 0, 0) rgb(2, 0, 0) rgb(4, 0, 0) rgb(4, 0, 0) rgb(3, 0, 0)|";
+    try testing.expectEqualStrings(one ++ one ++ "rgb(9, 0, 0)|rgb(0, 0, 0)|11px 6px|", try l.plain());
+}

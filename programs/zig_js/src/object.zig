@@ -8,7 +8,8 @@ const Runtime = @import("runtime.zig").Runtime;
 const Realm = @import("realm.zig").Realm;
 const Shape = @import("shape.zig").Shape;
 const cache = @import("cache.zig");
-const String = @import("string.zig").String;
+const string = @import("string.zig");
+const String = string.String;
 const Env = @import("env.zig").Env;
 const BigInt = @import("bigint.zig").BigInt;
 const bytecode = @import("bytecode.zig");
@@ -71,6 +72,8 @@ pub const MapData = struct {
     next_seq: u64 = 0,
     /// Every entry before this one is a tombstone.
     first: usize = 0,
+    /// Of an embedder's object, which only the embedder changes: the built-in methods read it.
+    guarded: bool = false,
 
     pub const KeyCtx = struct {
         seed: u32,
@@ -118,6 +121,21 @@ pub const MapData = struct {
     pub fn find(m: *MapData, rt: *Runtime, k: Value) Error!?*Entry {
         const i = m.index.getContext(try canon(rt, k), .{ .seed = rt.atoms.seed }) orelse return null;
         return &m.entries.items[i];
+    }
+
+    const Text = struct {
+        seed: u32,
+        pub fn hash(c: Text, s: []const u8) u64 {
+            return std.hash.int(@as(u64, string.View.hashUtf8(s, c.seed)) ^ c.seed);
+        }
+        pub fn eql(_: Text, s: []const u8, k: Value) bool {
+            return k == .string and k.string.flat().eqlUtf8(s);
+        }
+    };
+
+    /// Whether the string `s`, valid UTF-8, is a key. Runs no script and makes nothing.
+    pub fn hasText(m: *const MapData, rt: *const Runtime, s: []const u8) bool {
+        return m.index.containsAdapted(s, Text{ .seed = rt.atoms.seed });
     }
 
     pub fn put(m: *MapData, rt: *Runtime, key: Value, value: Value) Error!void {

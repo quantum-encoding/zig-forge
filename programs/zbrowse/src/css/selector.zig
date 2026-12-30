@@ -913,14 +913,13 @@ pub const Matcher = struct {
             .required => return isControl(n.tag) and m.doc.attr(id, "required") != null,
             .optional => return isControl(n.tag) and m.doc.attr(id, "required") == null,
             .open => return m.doc.attr(id, "open") != null,
-            .asked => |s| {
+            .asked, .named => {
                 const a = m.doc.asks orelse return false;
                 const before = if (m.doc.steps) |c| c.* else 0;
-                const yes = a.f(a.ctx, id, s);
+                const yes = if (p == .asked) a.f(a.ctx, id, p.asked) else a.named(a.ctx, id, p.named);
                 if (m.doc.steps) |c| m.steps += c.* -% before;
                 return yes;
             },
-            .named => |s| return if (m.doc.asks) |a| a.named(a.ctx, id, s) else false,
             .has_slotted => return if (m.flat) |f| m.doc.isHtml(id, .slot) and m.shows(f, id, false, 0) else false,
             .never => return false,
         }
