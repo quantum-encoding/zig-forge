@@ -74,8 +74,8 @@ pub fn validate(w: *World, parent: NodeId, node: NodeId, before: NodeId, replace
     const n = d.get(node);
     if (!isParent(p.kind)) return exception.throw(w, .HierarchyRequestError, "This node type does not support children", .{});
     // Templates count: their contents may not hold the template.
-    // Without children it can only be the parent itself, and that spares most insertions the walk.
-    const holds_nothing = n.first == none and n.content == none;
+    // With nothing in it, shadow tree included, it can only be the parent itself, and that spares most insertions the walk.
+    const holds_nothing = n.first == none and n.content == none and d.shadowOf(node) == none;
     if (holds_nothing and parent == node) return exception.throw(w, .HierarchyRequestError, "The new child contains the parent", .{});
     var up = if (holds_nothing) none else parent;
     while (up != none) : (up = if (d.get(up).parent != none) d.get(up).parent else d.get(up).host) {

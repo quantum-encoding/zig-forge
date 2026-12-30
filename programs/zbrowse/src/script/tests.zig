@@ -2218,11 +2218,11 @@ test "a tree that is taken apart while it is being shown costs only itself" {
         \\for (let i = 0; i < 400; i++) { const r = at.attachShadow({ mode: 'open' }); r.innerHTML = '<div><slot></slot></div><slot></slot>'; at.append(document.createElement('i')); at = r.firstChild; }
         \\document.body.append(deep); deep.offsetHeight; at.dispatchEvent(new Event('t', { bubbles: true, composed: true })); console.log(at.getRootNode({ composed: true }) === document);
         \\const loop = document.createElement('div'); const r = loop.attachShadow({ mode: 'open' });
-        \\for (const f of [() => r.append(loop), () => r.appendChild(r), () => loop.append(r)]) try { f(); console.log('went') } catch (e) { console.log(e.name) }
+        \\for (const f of [() => r.append(loop), () => r.append(document.createElement('p').appendChild(loop).parentNode), () => r.appendChild(r), () => loop.append(r)]) try { f(); console.log('went') } catch (e) { console.log(e.name) }
         \\</script>
     );
     defer l.close();
-    try testing.expectEqualStrings("still told b|true|HierarchyRequestError|HierarchyRequestError|went|", try l.plain());
+    try testing.expectEqualStrings("still told b|true|HierarchyRequestError|HierarchyRequestError|HierarchyRequestError|went|", try l.plain());
 }
 
 test "custom elements are form controls through ElementInternals" {
