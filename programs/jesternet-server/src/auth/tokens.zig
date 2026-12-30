@@ -27,6 +27,7 @@
 
 const std = @import("std");
 const http = std.http;
+const strings = @import("../strings.zig");
 
 pub const TOKEN_PREFIX = "jnpat_";
 pub const SUB_PREFIX = "jak_";
@@ -69,6 +70,12 @@ pub fn hashToken(raw: []const u8) [32]u8 {
     var hash: [32]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(raw, &hash, .{});
     return hash;
+}
+
+/// The pattern of a token's row, from what a caller asked for. A shorter one may name another
+/// repository, so one that has no room is an error.
+pub fn repoPattern(text: []const u8) error{PatternTooLong}!strings.FixedStr128 {
+    return .fromSlice(text);
 }
 
 /// Hex-encode a 32-byte SHA-256 digest. Used when constructing
@@ -207,4 +214,12 @@ test "extractFromBasic rejects malformed input" {
     var buf: [50]u8 = undefined;
     const encoded = Encoder.encode(&buf, "no-colon-here");
     try std.testing.expect(extractFromBasic(encoded) == null);
+}
+
+test "a pattern for repositories is kept whole or refused" {
+    const longest = "o/" ++ &@as([126]u8, @splat('n'));
+    const kept = try repoPattern(longest);
+    try std.testing.expectEqualStrings(longest, kept.slice());
+    try std.testing.expectError(error.PatternTooLong, repoPattern(longest ++ "x"));
+    try std.testing.expectError(error.PatternTooLong, repoPattern(&@as([70000]u8, @splat('n'))));
 }
