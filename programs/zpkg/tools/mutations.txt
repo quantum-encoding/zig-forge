@@ -1459,3 +1459,11 @@ if (running) |r| !c.sameSystem(r, new) else false;
             try ids.array.append(.{ .string = k.id });
 --->
 
+=== root-name tuf.zig a new root may be for another repository
+    if (!sameRepository(trusted.repository, root.repository)) return error.OtherRepository;
+--->
+
+=== root-name-gone tuf.zig a new root may leave out the repository's name
+    return std.mem.eql(u8, a orelse return b == null, b orelse return false);
+--->
+    return std.mem.eql(u8, a orelse return b == null, b orelse return true);

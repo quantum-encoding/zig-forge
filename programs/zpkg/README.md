@@ -22,7 +22,7 @@ allocator, filesystem, fetcher and time. `src/boot.zig` and `src/ext4.zig` run i
 zig build                                   # zig-out/bin
 zpkg-repo keygen keys/root.key              # likewise targets, snapshot, timestamp
 zpkg-repo pack DIR out --name hello --version 1.0.0 --arch x86_64
-zpkg-repo root repo --keys keys
+zpkg-repo root repo --keys keys --name stable
 zpkg-repo publish repo --keys keys out/hello-1.0.0-x86_64.zpk
 
 zpkg init 1.root.json                       # once: the root this machine trusts

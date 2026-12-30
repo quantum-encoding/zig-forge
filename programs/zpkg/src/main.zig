@@ -313,6 +313,7 @@ fn explain(app: *App, e: anyerror) void {
         error.ClockWentBack => app.fail("the clock is behind the last update; set it first", .{}),
         error.Expired => app.fail("the repository's metadata has expired", .{}),
         error.Rollback => app.fail("the repository offers older metadata than seen before", .{}),
+        error.OtherRepository => app.fail("the repository's new root is for another repository", .{}),
         error.Unsigned => app.fail("metadata without enough valid signatures", .{}),
         error.HashMismatch => app.fail("a file is not the one that was signed", .{}),
         error.FetchFailed => if (app.detail) |d| app.fail("download failed: {t}", .{d}) else app.fail("download failed", .{}),

@@ -17,8 +17,9 @@ const usage =
     \\      a package of what is below DIR
     \\  zpkg-repo public KEYFILE OUT
     \\      the public half of a key, for a root made where the key is not
-    \\  zpkg-repo root REPO --keys DIR [--old-keys DIR] [--threshold N]
-    \\      the first root, or the next one after a change of keys
+    \\  zpkg-repo root REPO --keys DIR [--name NAME] [--old-keys DIR] [--threshold N] [--other ROOT]...
+    \\      the first root, which needs the repository's name, or the next one after a change of keys.
+    \\      Refuses keys that a root of another repository, given with --other, has too
     \\  zpkg-repo publish REPO --keys DIR [PACKAGE...]
     \\      add packages and sign targets, snapshot and timestamp
     \\  zpkg-repo timestamp REPO --keys DIR
@@ -54,6 +55,7 @@ const Args = struct {
     values: std.array_hash_map.String([]const u8) = .empty,
     depends: std.ArrayList(zpkg.manifest.Depend) = .empty,
     system: bool = false,
+    others: std.ArrayList([]const u8) = .empty,
     first: bool = false,
     yes: bool = false,
 
@@ -73,6 +75,10 @@ const Args = struct {
             } else {
                 i += 1;
                 if (i == argv.len) return error.Usage;
+                if (std.mem.eql(u8, arg, "--other")) {
+                    try out.others.append(a, argv[i]);
+                    continue;
+                }
                 if (std.mem.eql(u8, arg, "--depends")) {
                     const space = std.mem.indexOfScalar(u8, argv[i], ' ') orelse argv[i].len;
                     try out.depends.append(a, .{ .name = argv[i][0..space], .version = if (space == argv[i].len) "*" else argv[i][space + 1 ..] });
@@ -150,7 +156,7 @@ fn run(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, command, "root")) {
         var r: Repo = .{ .a = a, .fs = fs, .io = io, .dir = words[0], .now = now, .days = days };
         const threshold = if (args.values.get("--threshold")) |t| try std.fmt.parseInt(usize, t, 10) else 1;
-        try r.newRoot(try args.need("--keys"), args.values.get("--old-keys"), threshold);
+        try r.newRoot(try args.need("--keys"), args.values.get("--old-keys"), threshold, args.values.get("--name"), args.others.items);
     } else if (std.mem.eql(u8, command, "publish")) {
         var r: Repo = .{ .a = a, .fs = fs, .io = io, .dir = words[0], .now = now, .days = days };
         if (args.values.get("--targets")) |file| {
@@ -223,7 +229,7 @@ fn signProposal(a: Allocator, fs: zpkg.vfs.Fs, args: Args, now: i64) !void {
     errdefer if (blame) |i| std.debug.print("zpkg-repo: {s} {s} {s}:\n", .{ i.name, i.version, i.arch });
     const got = try zpkg.offline.review(a, bytes, last, &blame);
     const expires = now + targets_days * day;
-    std.debug.print("list {d}: {d} packages, {d} new, good until {s}\n", .{ number, got.list.len, got.new.len, zpkg.time.format(expires) });
+    std.debug.print("{s}, list {d}: {d} packages, {d} new, good until {s}\n", .{ root.repository orelse "a repository without a name", number, got.list.len, got.new.len, zpkg.time.format(expires) });
     for (got.new) |p| std.debug.print("new  {s} {s} {s}{s}  {d} bytes\n     sha256 {s}\n     {s}\n", .{
         p.info.name, p.info.version, p.info.arch, if (p.info.system) " (system)" else "", p.length, std.fmt.bytesToHex(p.sha256, .lower), p.info.description,
     });
@@ -280,13 +286,18 @@ const Repo = struct {
         return root;
     }
 
-    fn newRoot(r: *Repo, keys: []const u8, old: ?[]const u8, threshold: usize) !void {
+    fn newRoot(r: *Repo, keys: []const u8, old: ?[]const u8, threshold: usize, name: ?[]const u8, others: []const []const u8) !void {
         try r.fs.mkdirAll(try r.path("metadata", .{}));
         try r.fs.mkdirAll(try r.path("targets", .{}));
         const prev = try r.latestRoot();
         const version = if (prev) |p| p.version + 1 else 1;
+        const repository = if (prev) |p| p.repository else name orelse return error.Usage;
+        // Clients take no root with another name than the one before it, and none has gained a name.
+        if (name) |n| if (repository == null or !std.mem.eql(u8, n, repository.?)) return error.OtherRepository;
+        if (repository) |n| if (!zpkg.manifest.validName(n)) return error.BadName;
         const bytes = try repo.root(r.a, .{
             .version = version,
+            .repository = repository,
             .expires = r.now + 365 * day,
             .root = try r.members(keys, "root", threshold),
             .timestamp = try r.members(keys, "timestamp", 1),
@@ -294,7 +305,14 @@ const Repo = struct {
             .targets = try r.members(keys, "targets", 1),
         }, if (old) |o| try r.signers(o, "root") else &.{});
         // Nobody could follow a root that the one before it does not vouch for.
-        if (prev) |p| _ = try zpkg.tuf.nextRoot(r.a, p, bytes, .strict) else _ = try zpkg.tuf.loadRoot(r.a, bytes, .strict);
+        const new = if (prev) |p| try zpkg.tuf.nextRoot(r.a, p, bytes, .strict) else try zpkg.tuf.loadRoot(r.a, bytes, .strict);
+        for (others) |file| {
+            const other = try zpkg.tuf.loadRoot(r.a, try r.fs.readFile(r.a, file, zpkg.limits.max_root) orelse return error.FileNotFound, .strict);
+            for (new.keys.keys()) |id| if (other.keys.contains(id)) {
+                std.debug.print("zpkg-repo: {s} has key {s} too\n", .{ file, id });
+                return error.SharedKey;
+            };
+        }
         try r.fs.writeNew(try r.path("metadata/{d}.root.json", .{version}), 0o644, bytes);
     }
 

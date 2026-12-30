@@ -100,7 +100,8 @@ def apart():
     for role in ("root-c", "targets", "snapshot", "timestamp"):
         repo_tool("public", f"{here}/all/{role}.key", f"{here}/root/{role}.pub")
     repo, online, signer = f"{here}/repo", ("--keys", f"{here}/online"), f"{here}/signer"
-    repo_tool("root", repo, "--keys", f"{here}/root", "--threshold", "2")
+    refused("a first root without a name", "usage", "root", repo, "--keys", f"{here}/root", "--threshold", "2")
+    repo_tool("root", repo, "--keys", f"{here}/root", "--threshold", "2", "--name", "stable")
 
     def load(path):
         with open(path, encoding="utf-8") as f:
@@ -170,6 +171,25 @@ def apart():
     refused("the list before is not published again", "OldTargets", "publish", repo, *online, "--targets", f"{here}/s1")
     machine("the next list is taken", "hello 1.0.0 -> 2.0.0", "upgrade")
 
+    # Another repository, with the same root keys and its own online keys.
+    os.mkdir(f"{here}/other")
+    for role in ("root-a", "root-b"):
+        shutil.copy(f"{here}/all/{role}.key", f"{here}/other/{role}.key")
+    for role in ("targets", "snapshot", "timestamp"):
+        repo_tool("keygen", f"{here}/other/{role}.key")
+    second = ("--keys", f"{here}/other", "--threshold", "2")
+    refused("a key that another repository has is refused", "SharedKey", "root", f"{here}/repo2", *second, "--name", "testing", "--other", f"{signer}/root.json")
+    check("and no root is left", os.listdir(f"{here}/repo2/metadata") == [])
+    repo_tool("root", f"{here}/repo2", *second, "--name", "testing")
+    repo_tool("root", f"{here}/repo2", *second)
+    refused("a repository does not change its name", "OtherRepository", "root", f"{here}/repo2", *second, "--name", "stable")
+    check("a root keeps its repository's name", load(f"{here}/repo2/metadata/2.root.json")["signed"]["x-zpkg-repository"] == "testing")
+    shutil.copy(f"{here}/repo2/metadata/2.root.json", f"{repo}/metadata/2.root.json")
+    code, out = run(f"{BIN}/zpkg", "--root", f"{here}/machine", "update")
+    check("the other repository's next root is refused", code == 1 and "for another repository" in out, out)
+    os.unlink(f"{repo}/metadata/2.root.json")
+    machine("and the machine goes on with its own", "", "update")
+
     # The snapshot ends after 30 days and the list after 90: the weekly timestamp has to carry on between.
     timestamp = lambda: load(f"{repo}/metadata/timestamp.json")["signed"]["meta"]["snapshot.json"]["version"]
     repo_tool("timestamp", repo, *online, "--now", now + 7 * day)
@@ -234,7 +254,7 @@ def main():
         check("GNU tar writes the same bytes from the unpacked files", ours == theirs)
 
     repo = f"{work}/repo"
-    repo_tool("root", repo, "--keys", f"{work}/keys", "--threshold", "2")
+    repo_tool("root", repo, "--keys", f"{work}/keys", "--threshold", "2", "--name", "test")
     repo_tool("publish", repo, "--keys", f"{work}/keys", f"{work}/pkg/libgreet-1.0.0-any.zpk", f"{work}/pkg/hello-1.0.0-any.zpk")
 
     def load(name):

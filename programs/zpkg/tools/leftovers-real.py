@@ -155,7 +155,7 @@ def setup():
     os.makedirs(f"{WORK}/pkg")
     for k in ("root", "targets", "snapshot", "timestamp"):
         tool("keygen", f"{WORK}/keys/{k}.key")
-    tool("root", REPO, "--keys", f"{WORK}/keys")
+    tool("root", REPO, "--keys", f"{WORK}/keys", "--name", "test")
     packs = []
     for name, size in ("small", 3000), ("large", 700_000), ("many", 200):
         for v in range(1, 7):

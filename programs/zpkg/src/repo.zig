@@ -43,6 +43,7 @@ pub const RoleKeys = struct { signers: []const Signer, threshold: usize, absent:
 pub const RootInput = struct {
     version: i64,
     expires: i64,
+    repository: ?[]const u8 = null,
     root: RoleKeys,
     timestamp: RoleKeys,
     snapshot: RoleKeys,
@@ -87,6 +88,7 @@ pub fn sign(a: Allocator, signed: json.Value, signers: []const Signer) Error![]u
 pub fn root(a: Allocator, in: RootInput, also: []const Signer) Error![]u8 {
     var o = try head(a, "root", in.version, in.expires);
     try put(a, &o, "consistent_snapshot", .{ .bool = true });
+    if (in.repository) |name| try put(a, &o, tuf.repository_field, .{ .string = name });
     var all: json.ObjectMap = .empty;
     var roles: json.ObjectMap = .empty;
     inline for (.{ "root", "timestamp", "snapshot", "targets" }) |name| {

@@ -19,6 +19,8 @@ pub const Error = json.Error || error{
     VersionMismatch,
     HashMismatch,
     Expired,
+    /// A root for another repository, or one that no longer says which it is for.
+    OtherRepository,
     WrongType,
     UnsupportedSpecVersion,
     TooLarge,
@@ -125,6 +127,8 @@ pub const Root = struct {
     version: i64,
     expires: i64,
     consistent_snapshot: bool,
+    /// Which repository it is for. No part of TUF.
+    repository: ?[]const u8,
     keys: KeyMap,
     root: Role,
     timestamp: Role,
@@ -290,12 +294,17 @@ fn parseRoot(arena: Allocator, e: Envelope, policy: Policy) Error!Root {
         .version = try e.version(),
         .expires = try e.expires(),
         .consistent_snapshot = try json.getBool(e.signed, "consistent_snapshot", false),
+        .repository = if (e.signed.contains(repository_field)) try json.getString(e.signed, repository_field) else null,
         .keys = try parseKeys(arena, try json.getObject(e.signed, "keys"), policy),
         .root = try parseRole(arena, try json.getObject(roles, "root")),
         .timestamp = try parseRole(arena, try json.getObject(roles, "timestamp")),
         .snapshot = try parseRole(arena, try json.getObject(roles, "snapshot")),
         .targets = try parseRole(arena, try json.getObject(roles, "targets")),
     };
+}
+
+fn sameRepository(a: ?[]const u8, b: ?[]const u8) bool {
+    return std.mem.eql(u8, a orelse return b == null, b orelse return false);
 }
 
 /// A root that is signed by its own keys, as the first one has to be.
@@ -307,7 +316,10 @@ pub fn loadRoot(arena: Allocator, bytes: []const u8, policy: Policy) Error!Root 
     return root;
 }
 
-/// Spec 5.3.4 and 5.3.5: signed by the old root and by itself, one version on.
+pub const repository_field = "x-zpkg-repository";
+
+/// Spec 5.3.4 and 5.3.5: signed by the old root and by itself, one version on. And for the same
+/// repository, or without a name like the one before.
 pub fn nextRoot(arena: Allocator, trusted: Root, bytes: []const u8, policy: Policy) Error!Root {
     if (bytes.len > limits.max_root) return error.TooLarge;
     const e = try Envelope.parse(arena, bytes, "root");
@@ -315,6 +327,7 @@ pub fn nextRoot(arena: Allocator, trusted: Root, bytes: []const u8, policy: Poli
     const root = try parseRoot(arena, e, policy);
     try e.verify(arena, root.keys, root.root);
     if (root.version != trusted.version + 1) return error.Rollback;
+    if (!sameRepository(trusted.repository, root.repository)) return error.OtherRepository;
     return root;
 }
 
