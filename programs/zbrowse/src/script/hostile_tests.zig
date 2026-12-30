@@ -623,14 +623,15 @@ test "shadow trees to write are looked up in what is given" {
 }
 
 test "a state is looked for by its name" {
-    try expectQuick("<style id=s></style>", "let i; customElements.define('x-a', class extends HTMLElement { constructor() { super(); i = this.attachInternals() } }); document.body.append(document.createElement('x-a')); for (let k = 0; k < 1e5; k++) i.states.add('s' + k); s.textContent = Array.from({ length: 2e3 }, (_, k) => `x-a:state(n${k}) { top: 0 }`).join('')", "document.body.offsetWidth");
+    try expectQuick("<style id=s></style>", "let i; customElements.define('x-a', class extends HTMLElement { constructor() { super(); i = this.attachInternals() } }); document.body.append(document.createElement('x-a')); for (let k = 0; k < 1e5; k++) i.states.add('s' + k); s.textContent = Array.from({ length: 2e3 }, (_, k) => `x-a:state(n${k}) { top: 0 }`).join('') + 'x-a:state(s99999) { color: rgb(1, 2, 3) }'", "const c = getComputedStyle(document.querySelector('x-a')).color; if (c !== 'rgb(1, 2, 3)') for (;;);");
 }
 
 test "a search that ends in the middle of slots leaves nothing behind" {
     const h = try Hostile.open(
         \\<body><script>
-        \\for (let i = 0; i < 20; i++) { const r = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.innerHTML = '<slot></slot>' + '<b></b>'.repeat(2e3); const x = document.createElement('i'); r.host.append(x); r.firstChild.assign(x) }
-        \\console.log('made')</script><script>for (;;) document.querySelector('u:has-slotted')</script>
+        \\const r = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; r.host.append('x');
+        \\let deep = document.createElement('i'); const low = deep; for (let i = 0; i < 2e4; i++) { const e = document.createElement('i'); e.append(deep); deep = e } deep = low;
+        \\console.log('made')</script><script>for (;;) deep.querySelector('u:has-slotted')</script>
     , false);
     h.live.engine.task_ms = 300;
     try h.live.finish();
