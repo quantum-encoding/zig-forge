@@ -678,6 +678,7 @@ pub fn neighbour(w: *World, id: NodeId, back: bool) Error!NodeId {
     for (1..all.len) |k| {
         const x = all[(if (back) at + all.len - k else at + k) % all.len];
         if (!isDisabled(w.doc, x)) return x;
+        try w.worked();
     }
     return none;
 }
@@ -1172,11 +1173,13 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
             var all: std.ArrayList(NodeId) = .empty;
             defer all.deinit(w.a);
             try chosenOptions(w, id, &all);
-            for (all.items) |o| if (!isDisabled(d, o)) {
+            for (all.items) |o| {
+                try w.worked();
+                if (isDisabled(d, o)) continue;
                 const v = try optionValue(w, o);
                 defer w.a.free(v);
                 try out.append(a, .{ .name = own, .value = try a.dupe(u8, v) });
-            };
+            }
             continue;
         }
         if (isInput(d, id, .file)) {

@@ -63,6 +63,7 @@ const Search = struct {
             if (c.pseudo == .none and s.m.matches(c, id)) break true;
         } else false;
         try s.w.rt.tick(1 + s.m.steps - before);
+        try s.w.worked();
         return hit;
     }
 };

@@ -109,6 +109,7 @@ const Mouse = struct { button: i32 = 0, clicks: u32 = 0, mods: host.Modifiers = 
 fn pointer(w: *World, kind: []const u8, to: NodeId, m: Mouse) Error!bool {
     // A button that is off hears nothing of the mouse.
     if (forms.isDisabled(w.doc, to) and !std.mem.startsWith(u8, kind, "pointer")) return true;
+    try w.worked();
     const marked = w.rt.heap.mark();
     defer w.rt.heap.release(marked);
     const init: events.Init = .{ .bubbles = m.bubbles, .cancelable = m.bubbles, .composed = true };
@@ -227,7 +228,7 @@ fn press(w: *World, to: NodeId, button: u8, clicks: u32, mods: host.Modifiers) E
     if (!ok) return true;
     if (button != 0) return false;
     var at = to;
-    while (at != none and !isFocusable(d, at)) : (d.walked()) at = d.get(at).parent;
+    while (at != none and !isFocusable(d, at)) : (try w.worked()) at = d.get(at).parent;
     if (at == none) if (labelled(d, to) != none) return false;
     if (at != none) _ = try w.pin(at);
     try focus(w, at);
@@ -394,6 +395,7 @@ fn nextStop(w: *World, back: bool) Error!NodeId {
     var c = d.nextInTree(Document.root, Document.root);
     while (c != none) : (c = d.nextInTree(c, Document.root)) {
         try w.rt.tick(1);
+        try w.worked();
         if (!isFocusable(d, c) or !try v.isRendered(c)) continue;
         const n = reflect.integer(d.attr(c, "tabindex") orelse "0") orelse 0;
         if (n >= 0) try stops.append(w.a, .{ .id = c, .n = if (n == 0) std.math.maxInt(i32) else n });
@@ -758,7 +760,11 @@ fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
             if (to == none or forms.isDisabled(d, to)) return;
             // What stands in the label and does something itself has had the click.
             var at = if (bind.cast(world.Wrap, .{ .object = e.target.? })) |x| x.id else none;
-            while (at != none and at != id) : ({ d.walked(); at = d.get(at).parent; }) if (at == to or isFocusable(d, at)) return;
+            while (at != none and at != id) : (at = d.get(at).parent) {
+                d.walked();
+                if (at == to or isFocusable(d, at)) return;
+                try w.worked();
+            }
             _ = try w.pin(to);
             if (e.trusted and isFocusable(d, to)) try focus(w, to);
             try click(w, to, .{});
