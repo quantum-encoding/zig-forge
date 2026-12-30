@@ -8,6 +8,7 @@
         "build.zig.zon",
         "src",
         "README.md",
+        "docs",
     },
     // Only `zig_shape_draw` and the tests use these; `zig_shape` itself depends on nothing.
     .dependencies = .{
