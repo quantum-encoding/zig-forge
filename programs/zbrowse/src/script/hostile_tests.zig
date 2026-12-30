@@ -427,14 +427,14 @@ test "nodes that go or come deep in a tree are charged for one by one" {
     try expectStopped("", deep ++ "document.body.append(all[0]); all[1].append(many('style', 2e4, (x) => x))", "document.styleSheets");
     try expectStopped("", deep ++ "document.body.append(all[0]); const f = many('script', 2e4, (x) => (x.type = 'x', x.text = '1', x))", "all[1].append(f)");
     // Radio buttons that name a form are asked for when another element of that name comes or goes.
-    try expectStopped("", deep ++ "document.body.append(all[0]); all[1].append(many('input', 2e4, (x) => (x.type = 'radio', x.setAttribute('form', 'x'), x.checked = true, x)));  const b = document.body.appendChild(document.createElement('b'))", "b.remove()");
+    try expectStopped("", deep ++ "const low = chain(2e4, 'div'); document.body.append(low[0]); low[1].append(many('input', 1e3, (x) => (x.type = 'radio', x.setAttribute('form', 'x'), x.checked = true, x)));  const b = document.body.appendChild(document.createElement('b'))", "b.remove()");
 }
 
 test "what goes costs by its own size, however many controls the parser gave to a form" {
     const inputs: [20_000][7]u8 = @splat("<input>".*);
     const page = try std.mem.concat(testing.allocator, u8, &.{ "<div id=g><table><form id=f><tr><td>", @as(*const [140_000]u8, @ptrCast(&inputs)), "</table></div>" });
     defer testing.allocator.free(page);
-    const l = try made(page, "const all = chain(1e3, 'div'); all[1].append(g); const b = document.createElement('b'); all[0].append(b); if (f.elements.length !== 2e4) console.log('lost')", "b.remove()");
+    const l = try made(page, "const form = f, all = chain(1e3, 'div'); all[1].append(g); const b = document.createElement('b'); all[0].append(b); if (form.elements.length !== 2e4) console.log('lost')", "b.remove()");
     defer l.close();
     const before = l.engine.world.steps;
     try callGo(l);
@@ -444,7 +444,7 @@ test "what goes costs by its own size, however many controls the parser gave to 
 
 test "controls the parser gave to a form stay its own while they move together" {
     try expect(
-        \\<body><div id=x></div><div id=g><table><form id=f><tr id=r><td id=c><input id=i><input id=j></td></tr></table></div><script>
+        \\<body><div id=x></div><div id=g><table><form id=f><tr id=r><td id=c><input id=i><input id=j></td></tr></form></table></div><script>
         \\const { x: to, f: form, g: all, i: one, j: two, r: row } = Object.fromEntries(['x', 'f', 'g', 'i', 'j', 'r'].map((n) => [n, document.getElementById(n)]));
         \\const say = () => console.log(one.form === form, two.form === form, form.elements.length);
         \\say(); to.append(all); say(); all.remove(); say(); to.append(all); one.remove(); say(); all.append(one); say(); row.remove(); say(); all.append(row); say()</script>
