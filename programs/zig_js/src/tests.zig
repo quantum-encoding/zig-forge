@@ -301,7 +301,7 @@ test "regular expressions with sets, strings in them, modifiers and names used t
         \\const d = /(?<y>\d{4})-(?<m>\d\d)|(?<m>\d\d)\/(?<y>\d{4})/d, r = d.exec('07/2026'); log(r.groups.y, r.groups.m, Object.keys(r.groups), r.indices.groups.y);
         \\log('2026-07'.replace(d, '$<m>.$<y>'), /(?:(?<q>')|(?<q>"))x\k<q>/.exec(`'x"x"`)[0]); try { new RegExp('(?:(?<a>x)|y)(?<a>z)') } catch (e) { log(e.name) }
         \\out.join('|')
-    , "BD\u{e9}|12|hll|ab|abc|true,false|abcab|ab-&-|aB|1|s\u{17f}|true,true,true,false|0|gv,true,false|SyntaxError|true,false,false,true,true,false,true|2026,07,y,m,3,7|07.2026|\"x\"|SyntaxError");
+    , "BD\u{e9}|12|hll|ab|abc|true,false|abcab|ab-&-|aB|1|s\u{17f}|true,true,true,false|0|gv,true,false|SyntaxError|true,false,false,true,true,false,true|2026,07,y,m,3,7|07.2026,\"x\"|SyntaxError");
 }
 
 test "bytes as base64 and hex, and numbers of two bytes" {
