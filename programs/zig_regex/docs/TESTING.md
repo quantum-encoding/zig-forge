@@ -14,7 +14,7 @@
 `tools/compare_re2.py` compares with Google's RE2. On 25 December 2026 the
 first ran 324,780 cases in twenty minutes without a difference, after a longer run before it had found
 one in `Stream`; and of 479,996 pairs of random pattern and text RE2 (google-re2 1.1.20261208) answered
-5 in another way, all with a loop whose first alternative is empty .
+5 in another way, all with a loop whose first alternative is empty.
 
 `MUTATIONS.md` says which tests notice which change to the code, `vectors/README.md` where the tests
 come from, and `MIGRATION.md` what zig_lens and zig_secret_scanner could do with this library.
