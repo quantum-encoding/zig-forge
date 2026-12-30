@@ -6,6 +6,7 @@ test {
     _ = @import("boot_tests.zig");
     _ = @import("edge_tests.zig");
     _ = @import("rule_tests.zig");
+    _ = @import("offline_tests.zig");
     _ = @import("room_tests.zig");
     _ = @import("free_tests.zig");
     _ = @import("attack_tests.zig");

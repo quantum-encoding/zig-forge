@@ -702,3 +702,51 @@ test "no repository is signed that names more packages than a client reads" {
     try testing.expect(most.len <= zpkg.limits.max_targets);
     _ = try zpkg.json.parse(a, most);
 }
+
+test "a new root is for the repository of the one before" {
+    const names = [_]?[]const u8{ "stable", "testing", "stabl", null };
+    for (names) |here| for (names) |offered| {
+        var w: World = .{ .arena = undefined };
+        try w.start(&.{});
+        defer w.end();
+        const a = w.arena.allocator();
+        const by = w.repo.by;
+        var in: zpkg.repo.RootInput = .{ .version = 1, .expires = now + 1000 * day, .repository = here, .root = by, .timestamp = by, .snapshot = by, .targets = by };
+        const trusted = try zpkg.tuf.loadRoot(a, try zpkg.repo.root(a, in, &.{}), .strict);
+        in.version = 2;
+        in.repository = offered;
+        // The root keys are the same, so that the name alone decides.
+        const next = zpkg.tuf.nextRoot(a, trusted, try zpkg.repo.root(a, in, &.{}), .strict);
+        const same = if (here) |x| if (offered) |y| std.mem.eql(u8, x, y) else false else offered == null;
+        if (same) _ = try next else try testing.expectError(error.OtherRepository, next);
+    };
+}
+
+test "a root without a name is followed by others without one, and by none with a name" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{});
+    defer w.end();
+    const a = w.arena.allocator();
+    const by = w.repo.by;
+    var next: zpkg.repo.RootInput = .{ .version = 2, .expires = now + 1000 * day, .root = by, .timestamp = by, .snapshot = by, .targets = by };
+    try w.repo.files.put(a, "2.root.json", try zpkg.repo.root(a, next, &.{}));
+    try testing.expectEqual(2, (try w.c.refresh(w.repo.fetcher())).root.version);
+    next.version = 3;
+    next.repository = "stable";
+    try w.repo.files.put(a, "3.root.json", try zpkg.repo.root(a, next, &.{}));
+    try testing.expectError(error.OtherRepository, w.c.refresh(w.repo.fetcher()));
+}
+
+test "a machine keeps its root when it is served the next one of another repository" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{});
+    defer w.end();
+    const a = w.arena.allocator();
+    const by = w.repo.by;
+    const others: zpkg.repo.RoleKeys = .{ .signers = &.{try .fromSeed(a, @splat(0x66))}, .threshold = 1 };
+    const next: zpkg.repo.RootInput = .{ .version = 2, .expires = now + 1000 * day, .repository = "testing", .root = by, .timestamp = others, .snapshot = others, .targets = others };
+    try w.repo.files.put(a, "2.root.json", try zpkg.repo.root(a, next, &.{}));
+    try testing.expectError(error.OtherRepository, w.c.refresh(w.repo.fetcher()));
+    try testing.expect(w.repo.files.swapRemove("2.root.json"));
+    try testing.expectEqual(1, (try w.c.refresh(w.repo.fetcher())).root.version);
+}

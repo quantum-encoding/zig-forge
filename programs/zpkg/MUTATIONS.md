@@ -23,6 +23,9 @@ tests picks its keys faster: 5 red. No other test and nothing in the program dif
 the second's (`b-`); 16 are the second auditor's own (`c-`). Those in `src/trial.zig` and `src/sound.zig` need Linux:
 elsewhere their tests are skipped.
 
+The 16 that came with the signer's own machine and the drafted root (`offline-*`, `root-*`, `digest-name`, `two-roles`,
+`shared-identity`, `cosign-twice`) ran on 30 Dec 2026 on macOS with `QUICK=1`: 16 red. They are not in the table below.
+
 ## What the last round showed
 
 Until then a printed line counted as a failed test, so some that were recorded as red had never been caught. With that

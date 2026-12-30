@@ -133,8 +133,8 @@ React's own server rendering and SvelteKit 3 (`testdata/frameworks`):
   intersection observers;
 - custom elements with `ElementInternals`, as form controls too; shadow trees, open, closed and in the
   markup, with slots, `:host`, `::slotted`, `::part` and focus that a host hands on;
-- events with capture and bubbling, clicks, keys, input, focus, forms and their validation, dialogs,
-  the history API and `popstate`;
+- events with capture and bubbling, clicks, the wheel, keys, the Tab key in the standard's
+  order, input, focus, forms and their validation, dialogs, the history API and `popstate`;
 - timers, animation frames, `requestIdleCallback`, promises and microtasks in the HTML standard's
   order; `MessageChannel`, `structuredClone`, `AbortController`;
 - scripts inline and from files, `async`, `defer`, modules, `import()`, import maps, `integrity`;
@@ -169,9 +169,10 @@ A form finds its fields by name (`form.email`), but its own properties come firs
 `action` is `form.elements.action`. Files get into a file field only from
 scripts, through `DataTransfer`.
 `pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
-knows `::before` and `::after`. The Tab key goes through a shadow tree in the order it is shown, with one
-order of `tabindex` for the whole page. The sheets of all shadow trees count up to 12 MB, each once for
-every different list of sheets it is in; a tree past that goes without. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
+knows `::before` and `::after`. Input comes from a mouse with its
+wheel and a keyboard: no touch, no dragging. The sheets of all shadow trees count up to 12 MB, each, with
+what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
+UTF-8, so half a surrogate pair cannot be stored in the document.
 
 ## Tests
 

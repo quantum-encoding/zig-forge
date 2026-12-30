@@ -92,6 +92,8 @@ pub const Page = struct {
     node_images: std.AutoHashMapUnmanaged(dom.NodeId, []const u8) = .empty,
     wants: std.ArrayList(Want) = .empty,
     css_bytes: usize = 0,
+    /// The same as read for the last layout, a sheet each time it was.
+    css_read: usize = 0,
     has_script: bool = false,
     /// Offsets of the line breaks in the source, to turn positions into line numbers.
     breaks: []const u32 = &.{},
@@ -563,6 +565,7 @@ pub const Page = struct {
             }
             try p.addRules(rules, i.slot, under);
         }
+        p.css_read += body.len;
         const first = rules.list.items.len;
         const first_face = rules.font_faces.items.len;
         try rules.add(body, layer, p.doc.quirks == .quirks);
@@ -580,6 +583,13 @@ pub const Page = struct {
                 else => {},
             }
         };
+    }
+
+    /// How much there is to read for the sheet at `slot`, with what it imports.
+    fn lengthOf(p: *Page, slot: usize, env: sheet.Env) !usize {
+        var n = (p.sheets.items[slot].text orelse return 0).len;
+        for (try p.importsOf(slot, env)) |i| n += try p.lengthOf(i.slot, env);
+        return n;
     }
 
     /// The sheets that the one at `slot`, which is here, imports. They are asked for the first time.
@@ -644,6 +654,7 @@ pub const Page = struct {
 
     fn layoutOnce(p: *Page, ua_dark: bool) !void {
         p.forgetChoices();
+        p.css_read = 0;
         _ = p.view.reset(.retain_capacity);
         const v = p.view.allocator();
         const o = p.options;
@@ -708,7 +719,7 @@ pub const Page = struct {
             const rules = if (g.found_existing and std.mem.eql(usize, g.value_ptr.slots, own)) g.value_ptr.rules else blk: {
                 const r = try v.create(sheet.Rules);
                 r.* = sheet.Rules.init(v, v, env);
-                for (own) |s| read += if (p.sheets.items[s].text) |t| t.len else 0;
+                for (own) |s| read += try p.lengthOf(s, env);
                 if (read <= limits.max_scoped_css) try p.addAll(r, own);
                 g.value_ptr.* = .{ .slots = own, .rules = r };
                 break :blk r;

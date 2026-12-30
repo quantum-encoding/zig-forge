@@ -829,6 +829,13 @@ pub const Client = struct {
         return u;
     }
 
+    /// What the root this machine trusts calls its repository.
+    pub fn repository(c: *Client) Error!?[]const u8 {
+        const meta = c.metaStore();
+        const bytes = try meta.load(meta.ctx, c.arena, "root") orelse return error.NoTrustedRoot;
+        return (try tuf.loadRoot(c.arena, bytes, c.config.policy)).repository;
+    }
+
     /// The packages of the last refresh, for looking at only.
     pub fn stored(c: *Client) Error!tuf.Updater {
         var u: tuf.Updater = .{ .arena = c.arena, .fetcher = undefined, .store = c.metaStore(), .now = c.now, .policy = c.config.policy };

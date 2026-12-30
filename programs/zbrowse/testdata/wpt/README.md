@@ -22,9 +22,17 @@ Left out by the name of the file: drafts (`.tentative`), tests a person has to c
 (`-manual`), tests that need HTTPS or HTTP/2, tests for workers only, tests compared by picture and
 crash tests.
 
-Three changes: `.any.js` and `.window.js` tests have the page that the tests' own server would make
+Four changes: `.any.js` and `.window.js` tests have the page that the tests' own server would make
 for them; `resources/testharnessreport.js` writes to the console; `resources/WebIDLParser.js` has the
-name that server gives it.
+name that server gives it; `resources/testdriver-vendor.js` is `tools/testdriver-vendor.js`.
+
+## Clicks and keys
+
+A test asks `testdriver.js` to click, type, press Tab or turn the wheel. The vendor file writes that to
+the console as a list, and `src/wpt_page.zig` gives it to the page the way the window gives what a user
+does, before the page's next task. There are a mouse, its wheel and a keyboard. A finger, a pen,
+permissions and the names a screen reader would read are not there, and tests that need them fail and
+say so.
 
 ## The server
 
