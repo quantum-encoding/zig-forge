@@ -10,7 +10,7 @@ curl http://127.0.0.1:8080/health
 ```
 
 On the first start `QAI_BOOTSTRAP_KEY` (32 characters or more) becomes the key of an administrator account
-that has no spending limit: keep it secret. Give `--host` an IP address, not a name;
+that has no spending limit: keep it secret. `--host` takes an IP address or `localhost`;
 without it the server listens on all addresses.
 
 | Option | Default |
