@@ -462,5 +462,5 @@ MIT License - See LICENSE file for details.
 ```
 Copyright 2025 QUANTUM ENCODING LTD
 Website: https://quantumencoding.io
-Contact: rich@quantumencoding.io
+Contact: info@quantumencoding.io
 ```
