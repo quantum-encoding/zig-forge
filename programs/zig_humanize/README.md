@@ -44,4 +44,4 @@ zig build test       # run the library tests
 zig build bench      # run benchmarks
 ```
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.0.

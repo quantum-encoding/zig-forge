@@ -64,4 +64,4 @@ The unit tests (`buildArgv`) pin the `zig build-obj` flag contract — a future 
 
 ## Requirements
 
-`zig` must be installed and available in `PATH`. Built and tested against Zig 0.16.
+`zig` must be installed and available in `PATH`. Built and tested with Zig 0.17.0.

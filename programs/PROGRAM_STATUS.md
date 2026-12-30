@@ -23,7 +23,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `guardian_shield` | Guardian Shield v9 keeps AI coding agents and the build tools they start away from the files you name | pass | 35/35 |  |  |  |  |
 | `http_sentinel` | http_sentinel is a pure-Zig HTTP/1.1 client library | pass | pass |  |  |  |  |
 | `http_sentinel_ffi` | A blocking C-ABI HTTP/HTTPS client for FFI hosts (Rust, C, Swift) | pass | 18/20 |  |  |  |  |
-| `hydra` | Hydra is a GPU-accelerated brute-force search engine that pairs a CPU-side orchestrator ("Queen") with a CUDA GPU executor to scan a … | pass | 6/7 | pass |  |  |  |
+| `hydra` | `hydra` tries every number of a range on an NVIDIA GPU, until the hash of one is the one you gave | pass | 6/7 | pass |  |  |  |
 | `jesternet-server` | The server of Jesternet, in Zig | pass | 49/49 | pass |  |  |  |
 | `lockfree_queue` | Lock-free bounded ring-buffer queues for inter-thread communication in Zig, plus a zero-dependency C FFI static library (`lockfree_core`) | pass | 39/39 |  |  |  |  |
 | `market_data_parser` | A Zig parser for exchange market-data WebSocket feeds | pass | 16/16 | pass |  |  |  |
@@ -38,7 +38,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `stratum_engine_grok` | A Linux-only Stratum V1 mining client | pass | 4/4 |  |  |  |  |
 | `timeseries_db` | Columnar storage for OHLCV (candlestick) market data, written in Zig | pass | 20/20 | pass |  |  |  |
 | `variable_tester` | Tries many inputs against one test function, on all cores of a machine or on several machines | pass | 2/2 | pass |  |  |  |
-| `warp_gate` | Peer-to-peer code transfer without cloud intermediaries | pass | 26/26 | pass |  |  |  |
+| `warp_gate` | `warp` is to send files straight from one computer to another with a short code | pass | 26/26 | pass |  |  |  |
 | `wasm_runtime` | An interpreter for WebAssembly 2.0 without SIMD: it validates a module, then runs it within limits that the host sets | pass | 61/61 | pass |  |  |  |
 | `zats` | A NATS server for one machine, and a client library, written in Zig, without TLS and with a part of JetStream | pass | 189/189 | pass |  |  |  |
 | `zbrowse` | `zbrowse` is a small web browser in pure Zig | pass | 111/111 |  |  |  |  |
@@ -50,7 +50,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `zerve` | `zerve` is an HTTP/1.1 server core for Zig | pass | 36/36 |  |  |  |  |
 | `zfiles_ui` | `zfiles_ui` is a file browser as a window, and the runner of the jobs it starts | pass | 28/28 |  |  |  |  |
 | `zfirewall` | `zfirewall` is a stateful packet filter library for a single host | pass | 52/52 |  |  |  |  |
-| `zfont` | `zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit (GUI_SPEC §3.5) | pass | 37/37 |  |  |  |  |
+| `zfont` | `zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit | pass | 37/37 |  |  |  |  |
 | `zfsck` | `zfsck` makes, reads, checks and repairs ext2, ext3 and ext4 filesystem images, with e2fsck's exit codes and an undo file for every repair … | pass | 31/31 | pass |  |  |  |
 | `zig-code-query-native` | Finds functions and their callers in a SurrealDB database that zig-ingest has filled | pass | 10/10 | pass |  |  |  |
 | `zig-ingest` | Reads Zig source files and writes their functions, and which function calls which, into a SurrealDB database | pass | 9/9 | pass |  |  |  |
@@ -147,7 +147,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `zntp` | An NTPv4 client (RFC 5905, client mode only) in pure Zig | pass | 59/59 |  |  |  |  |
 | `zpkg` | zpkg builds, signs, serves, installs and rolls back packages for Zigix, whole-system updates included, with The Update Framework (TUF) … | pass | 45/45 |  |  |  |  |
 | `zplay` | `zplay` is a small game engine in Zig | pass | 32/32 |  | pass | 32/32 |  |
-| `zraster` | `zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit (GUI_SPEC §3.4) | pass | 81/81 |  |  |  |  |
+| `zraster` | `zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit | pass | 81/81 |  |  |  |  |
 | `zterm_plex` |  | pass | **fail** |  |  |  |  |
 | `zterm_ui` | `zterm_ui` is a terminal as a window | pass | 25/25 |  |  |  |  |
 | `zui` | `zui` is the pixel toolkit for zigix apps (GUI_SPEC §3.6) | pass | 42/42 |  |  |  |  |

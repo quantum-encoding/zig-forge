@@ -26,7 +26,7 @@ zig build test      # Run the test suite
 zig build attack -Doptimize=ReleaseSafe   # Build the fuzzer: tools/attack.zig
 ```
 
-Requires Zig 0.16+ (the code uses Zig 0.16 std APIs — `std.Io.Writer`, `std.json.Stringify`, `std.process.Init`).
+Requires Zig 0.17.0.
 
 ## CLI Tools
 

@@ -36,4 +36,4 @@ Options:
 zig build test
 ```
 
-Built and tested with Zig 0.16.0.
+Built and tested with Zig 0.17.0.

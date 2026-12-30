@@ -87,7 +87,7 @@ test (8 threads × 50k acquires) in `src/token_bucket.zig`.
 
 ## Build
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.0.
 
 ```sh
 zig build            # build the library + demo/bench executables

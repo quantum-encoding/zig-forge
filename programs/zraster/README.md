@@ -1,11 +1,10 @@
 # zraster
 
-`zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit (GUI_SPEC §3.4): solid
+`zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit: solid
 fill, source-over blit, coverage-mask blend, anti-aliased rounded rectangles and borders, cached
 box shadows, nearest and bilinear scaling and clip rectangles over premultiplied ARGB8888, each
-with a `@Vector` path and a bit-identical scalar reference; damage regions with buffer age
-(§3.3); a two-buffer memory scanout; and the box-drawing and block-element cell primitives for
-U+2500–U+259F (§4.3).
+with a `@Vector` path and a bit-identical scalar reference; damage regions with buffer age; a two-buffer memory scanout; and the box-drawing and block-element cell primitives for
+U+2500–U+259F.
 
 The core is freestanding-safe: no OS calls, no `std.posix`, `std.fs` or libc, and every
 allocation goes through an allocator the caller passes. `zig build freestanding` (part of
