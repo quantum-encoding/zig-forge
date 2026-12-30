@@ -108,8 +108,9 @@ const Mouse = struct { button: i32 = 0, clicks: u32 = 0, mods: host.Modifiers = 
 /// Send a mouse or pointer event. False when a listener called `preventDefault`.
 fn pointer(w: *World, kind: []const u8, to: NodeId, m: Mouse) Error!bool {
     // A button that is off hears nothing of the mouse.
-    if (forms.isDisabled(w.doc, to) and !std.mem.startsWith(u8, kind, "pointer")) return true;
+    const off = forms.isDisabled(w.doc, to);
     try w.worked();
+    if (off and !std.mem.startsWith(u8, kind, "pointer")) return true;
     const marked = w.rt.heap.mark();
     defer w.rt.heap.release(marked);
     const init: events.Init = .{ .bubbles = m.bubbles, .cancelable = m.bubbles, .composed = true };

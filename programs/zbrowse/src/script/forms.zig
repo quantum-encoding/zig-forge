@@ -212,6 +212,7 @@ pub fn regroup(w: *World, top: NodeId) Error!void {
     var it = d.controls.keyIterator();
     while (it.next()) |key| {
         const id = key.*;
+        try w.worked();
         if (d.get(id).tag != .input or d.attr(id, "form") == null or !isInput(d, id, .radio) or !d.isChecked(id)) continue;
         if (top == none or d.contains(top, id)) try list.append(w.a, id);
     }
@@ -1090,9 +1091,10 @@ fn checkForm(w: *World, form: NodeId) Error!bool {
     defer w.pins.shrinkRetainingCapacity(m);
     try w.pins.appendSlice(w.a, list);
     var ok = true;
-    for (list) |id| if (w.doc.get(id).tag != .fieldset and !try check(w, id)) {
-        ok = false;
-    };
+    for (list) |id| {
+        try w.worked();
+        if (w.doc.get(id).tag != .fieldset and !try check(w, id)) ok = false;
+    }
     return ok;
 }
 

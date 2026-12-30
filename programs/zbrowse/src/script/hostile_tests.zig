@@ -357,10 +357,11 @@ fn expectStoppedBy(html: []const u8, make: []const u8, script: []const u8, act: 
     defer l.close();
     l.engine.task_ms = 300;
     l.engine.world.longest = 0;
+    l.engine.world.paid = l.engine.world.steps;
     const from = std.Io.Clock.awake.now(testing.io);
     try act(l);
     const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
-    const longest = l.engine.world.longest;
+    const longest = @max(l.engine.world.longest, l.engine.world.steps - l.engine.world.paid);
     errdefer std.debug.print("{s}\n{d} ms, {d} steps at one time\n", .{ script, ms, longest });
     try testing.expect(l.engine.ended == .time);
     try testing.expect(ms < 3000);
@@ -395,12 +396,27 @@ test "a click in many controls that a fieldset turns off ends by the limit on ti
     const off = "const all = chain(2e5, 'select'), set = document.createElement('fieldset'); set.disabled = true; set.append(all[0]);";
     try expectStopped("<input id=x><label id=l for=x></label>", off ++ "const s = document.createElement('span'); all[1].append(s); l.append(set)", "s.click()");
     try expectStopped("", off ++ "document.body.append(set)", "document.querySelectorAll('select:disabled')");
+    try expectStoppedBy("", off ++ "document.body.append(set)", "", struct {
+        fn f(l: *Live) anyerror!void {
+            _ = try l.engine.view.fresh();
+            l.engine.world.paid = l.engine.world.steps;
+            _ = l.engine.give(.{ .key_down = .{ .key = "Tab", .code = "Tab" } });
+        }
+    }.f);
     try expectStoppedBy("<div id=s style='height: 20px'>x</div>", off ++ "s.onmousedown = () => all[1].append(s)", "", struct {
         fn f(l: *Live) anyerror!void {
             const at = try mouseAt(l, "s");
             _ = l.engine.give(.{ .press = .{ .x = at[0], .y = at[1] } });
         }
     }.f);
+}
+
+test "a form whose controls are far below the top of their tree ends by the limit on time" {
+    // The parser gave them to the form, which does not hold them; they stay its own when all move.
+    const inputs: [20_000][7]u8 = @splat("<input>".*);
+    const page = try std.mem.concat(testing.allocator, u8, &.{ "<div id=g><table><form id=f><tr><td>", @as(*const [140_000]u8, @ptrCast(&inputs)), "</table></div>" });
+    defer testing.allocator.free(page);
+    try expectStopped(page, "const all = chain(4e3, 'div'), form = f; all[1].append(g); if (form.elements.length !== 2e4 || form.firstChild) console.log('not its own')", "form.checkValidity()");
 }
 
 test "walks over siblings and ancestors are counted" {
@@ -469,10 +485,11 @@ test "the document of a node taken out of a template that has moved" {
 test "nodes replaced and split in a template whose document has no other for templates yet" {
     try expect(
         \\<body><script>
-        \\function made(html) { const t = document.implementation.createHTMLDocument('').createElement('template'); t.innerHTML = html; document.implementation.createHTMLDocument('').adoptNode(t); gc(); return t }
-        \\let t = made('one'), x = t.content.firstChild; const u = x.splitText(1); gc(); console.log(x.data, u.data, u.ownerDocument === t.content.ownerDocument);
-        \\t = made('<u></u>'); x = t.content.firstChild; t.content.replaceChild(document.createElement('p'), x); gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML);
-        \\t = made('<u></u>'); x = t.content.firstChild; x.outerHTML = '<b></b>'; gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML)</script>
+        \\// Asking for the content makes that other document, so it is asked for before the template moves.
+        \\function made(html) { const t = document.implementation.createHTMLDocument('').createElement('template'); t.innerHTML = html; const c = t.content; document.implementation.createHTMLDocument('').adoptNode(t); return [t, c, c.firstChild] }
+        \\let [t, c, x] = made('one'); const u = x.splitText(1); gc(); console.log(x.data, u.data, u.ownerDocument === t.content.ownerDocument);
+        \\[t, c, x] = made('<u></u>'); const p = document.createElement('p'); c.replaceChild(p, x); gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML);
+        \\[t, c, x] = made('<u></u>'); x.outerHTML = '<b></b>'; gc(); console.log(x.parentNode, x.ownerDocument === t.content.ownerDocument, t.innerHTML); document.createElement('p')</script>
     , "o ne true|null true <p></p>|null true <b></b>|");
 }
 
