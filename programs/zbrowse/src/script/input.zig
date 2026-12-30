@@ -37,11 +37,17 @@ pub const State = struct {
     armed: dom.Ref = .{},
     /// Where the Tab key goes on from when nothing has the focus.
     start: dom.Ref = .{},
+    /// Elements with `autofocus`, in the order in which they came into the document. The last mention
+    /// of one counts.
+    hopefuls: std.ArrayList(dom.Ref) = .empty,
+    /// Whether one got the focus, or none can any more.
+    settled: bool = false,
     /// The value of the focused field when it got the focus, or after the last `change`. Owned.
     before: ?[]u8 = null,
 
     pub fn deinit(s: *State, w: *World) void {
         if (s.before) |b| w.a.free(b);
+        s.hopefuls.deinit(w.a);
     }
 };
 
@@ -76,7 +82,7 @@ pub fn give(w: *World, i: host.Input) Error!bool {
             const armed = w.doc.deref(s.armed);
             s.armed = .{};
             if (armed != none) {
-                w.doc.active = .{};
+                w.doc.active_too = .{};
                 w.version += 1;
             }
             if (t != none) _ = try w.pin(t);
@@ -384,6 +390,7 @@ pub fn focus(w: *World, to: NodeId) Error!void {
     if (from != none) try commit(w, from);
     d.focus = .{};
     d.focus_visible = false;
+    if (w.input.armed.id != none) d.active_too = .{};
     w.input.armed = .{};
     w.version += 1;
     try focusEvent(w, "blur", from, to, false);
@@ -407,6 +414,65 @@ pub fn loseFocus(w: *World) Error!void {
     const v = w.view orelse return;
     _ = try v.fresh();
     if (!isFocusable(w.doc, id) or !isShown(w, v, id)) try focus(w, none);
+}
+
+/// The nodes from `first` to `last` were put in the tree.
+pub fn arrived(w: *World, first: NodeId, last: NodeId) Error!void {
+    const d = w.doc;
+    if (w.input.settled or !d.isConnected(first)) return;
+    var top = first;
+    while (top != none) : (top = if (top == last) none else d.get(top).next) {
+        var x = top;
+        while (x != none) : (x = d.nextInAll(x, top)) {
+            try w.rt.tick(1);
+            try hopes(w, x);
+        }
+    }
+}
+
+/// HTML, "when an element with the autofocus attribute specified is inserted into a document".
+pub fn hopes(w: *World, id: NodeId) Error!void {
+    const d = w.doc;
+    if (w.input.settled or d.get(id).kind != .element or d.attr(id, "autofocus") == null or !d.isConnected(id)) return;
+    try w.input.hopefuls.append(w.a, d.ref(id));
+}
+
+pub fn wantsFrame(w: *const World) bool {
+    if (w.input.hopefuls.items.len == 0) return false;
+    const v = w.view orelse return false;
+    return v.scanned != w.version or v.awaited == 0;
+}
+
+/// HTML, "flush autofocus candidates".
+pub fn autofocus(w: *World) Error!void {
+    const s = &w.input;
+    if (s.hopefuls.items.len == 0) return;
+    const v = w.view orelse return;
+    if (try v.awaitsSheets()) return;
+    const d = w.doc;
+    var list = s.hopefuls;
+    s.hopefuls = .empty;
+    defer list.deinit(w.a);
+    s.settled = true;
+    if (d.deref(d.focus) != none) return;
+    if (w.page_url.fragment) |f| {
+        const p = try v.fresh();
+        if (p.named(try url_mod.percentDecode(p.view.allocator(), f)) != none) return;
+    }
+    var last: std.AutoHashMapUnmanaged(dom.Ref, usize) = .empty;
+    defer last.deinit(w.a);
+    for (list.items, 0..) |r, i| try last.put(w.a, r, i);
+    for (list.items, 0..) |r, i| {
+        try w.rt.tick(1);
+        const id = d.deref(r);
+        if (last.get(r).? != i or id == none or d.isHtml(id, .label) and !isFocusable(d, id)) continue;
+        const to = try focusTarget(w, id);
+        if (to == none) continue;
+        try focus(w, to);
+        return geometry.reveal(w, to);
+    }
+    // Those that come later still can.
+    s.settled = false;
 }
 
 /// What `focus()` on `id` gives the focus to: of a label that cannot have it, its control.
@@ -506,7 +572,7 @@ const Tabs = struct {
 
     fn isOwner(t: *const Tabs, id: NodeId) bool {
         const d = t.w.doc;
-        return d.shadowOf(id) != none or t.flat.active and d.isHtml(id, .slot) and shadow.isInShadow(d, id);
+        return d.shadowOf(id) != none or t.flat.active and d.isHtml(id, .slot);
     }
 
     /// The next in the order of the tree under `top`, without what belongs to another owner.
@@ -723,12 +789,15 @@ fn keyDown(w: *World, k: anytype) Error!bool {
         return d.deref(d.focus) != none;
     }
     if (is(k.key, "Escape")) return html.escape(w);
-    if (at == none) return false;
     const enter = is(k.key, "Enter");
     if ((enter or k.text.len > 0) and !command) {
         var it = std.unicode.Utf8View.initUnchecked(if (enter) "\r" else k.text).iterator();
-        if (!try key(w, "keypress", at, .{ .key = k.key, .code = k.code, .repeat = k.repeat, .mods = k.mods, .char = it.nextCodepoint() orelse 0 })) return true;
+        const hears = keyTarget(w);
+        if (hears == none) return false;
+        _ = try w.pin(hears);
+        if (!try key(w, "keypress", hears, .{ .key = k.key, .code = k.code, .repeat = k.repeat, .mods = k.mods, .char = it.nextCodepoint() orelse 0 })) return true;
     }
+    if (at == none) return false;
     if (forms.isEditable(d, at)) return edit(w, at, k, enter, command);
     if (command) return false;
     const space = is(k.key, " ");
@@ -743,12 +812,13 @@ fn keyDown(w: *World, k: anytype) Error!bool {
         if (other != none) {
             _ = try w.pin(other);
             try focus(w, other);
+            if (d.deref(d.focus) == other) try geometry.reveal(w, other);
             try click(w, other, .{});
         }
         return true;
     }
     if (enter) {
-        if (forms.isInput(d, at, .checkbox) or forms.isInput(d, at, .radio)) {
+        if (d.isHtml(at, .input) and (activator(d, at) != at or forms.isInput(d, at, .checkbox) or forms.isInput(d, at, .radio))) {
             try submitFrom(w, at);
             return true;
         }
@@ -756,9 +826,10 @@ fn keyDown(w: *World, k: anytype) Error!bool {
         try click(w, at, k.mods);
         return true;
     }
-    if (space and !k.repeat and activator(d, at) == at and !d.isHtml(at, .a)) {
+    if (space and !k.repeat and activator(d, at) == at and !d.isHtml(at, .a) and !forms.isDisabled(d, at)) {
         w.input.armed = d.ref(at);
-        d.active = d.ref(at);
+        // HTML has only the pointer make what is around a button `:active` too.
+        d.active_too = d.ref(at);
         w.version += 1;
         return true;
     }
@@ -832,7 +903,7 @@ fn after(v: []const u8, at: u32) u32 {
     return forms.units(v[0..@min(v.len, i + n)]);
 }
 
-/// Whether more typing could make a number of `s`.
+/// Whether more typing could make a number of `s`: HTML's have no `+` in front.
 fn beginsNumber(s: []const u8) bool {
     var i: usize = 0;
     for ([_]bool{ false, true }) |power| {
@@ -841,7 +912,7 @@ fn beginsNumber(s: []const u8) bool {
             if (s[i] != 'e' and s[i] != 'E') return false;
             i += 1;
         }
-        if (i < s.len and (s[i] == '-' or s[i] == '+')) i += 1;
+        if (i < s.len and (s[i] == '-' or power and s[i] == '+')) i += 1;
         while (i < s.len and std.ascii.isDigit(s[i])) i += 1;
         if (!power and i < s.len and s[i] == '.') {
             i += 1;

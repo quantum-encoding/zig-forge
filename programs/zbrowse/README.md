@@ -170,7 +170,8 @@ A form finds its fields by name (`form.email`), but its own properties come firs
 scripts, through `DataTransfer`.
 `pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
 knows `::before` and `::after`. Input comes from a mouse with its
-wheel and a keyboard: no touch, no dragging. The sheets of all shadow trees count up to 12 MB, each, with
+wheel and a keyboard: no touch, no dragging, no `showPicker()`
+or `navigator.userActivation`. The sheets of all shadow trees count up to 12 MB, each, with
 what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
 UTF-8, so half a surrogate pair cannot be stored in the document.
 

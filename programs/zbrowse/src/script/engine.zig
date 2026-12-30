@@ -194,6 +194,7 @@ pub const Engine = struct {
                 for (e_.parser.puts.items) |x| try w.pins.appendSlice(w.a, &.{ x.parent, x.id, x.prev, x.next });
                 if (observer.isWatched(w)) for (e_.parser.puts.items) |x| try observer.children(w, x.parent, &.{x.id}, &.{}, x.prev, x.next);
                 for (e_.parser.puts.items) |x| if (w.doc.get(x.id).parent == x.parent) try shadow.childChanged(w, x.parent, x.id);
+                if (w.doc.has_autofocus) for (e_.parser.puts.items) |x| try input.hopes(w, x.id);
             }
         }.run);
         e.parser.puts.clearRetainingCapacity();
@@ -346,6 +347,7 @@ pub const Engine = struct {
     }
 
     fn runFrame(_: void, w: *World) bind.Error!void {
+        try input.autofocus(w);
         if (w.scrolled) {
             w.scrolled = false;
             const ev = try events.create(w, .Event, "scroll", .{ .bubbles = true });
@@ -378,7 +380,7 @@ pub const Engine = struct {
     }
 
     pub fn wantsFrame(e: *const Engine) bool {
-        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or e.view.untold.items.len > 0 or e.world.watch.wants(&e.world));
+        return e.ended == null and (e.world.loop.frames.items.len > 0 or e.world.scrolled or input.wantsFrame(&e.world) or e.view.untold.items.len > 0 or e.world.watch.wants(&e.world));
     }
 
     /// Milliseconds until `turn` has something to do; null when nothing is waiting.

@@ -803,16 +803,23 @@ pub const Page = struct {
 
     /// Vertical place of the element a fragment names, in CSS pixels.
     pub fn anchor(p: *Page, fragment: []const u8) ?f32 {
-        const a = p.view.allocator();
-        const name = url_mod.percentDecode(a, fragment) catch return null;
+        const name = url_mod.percentDecode(p.view.allocator(), fragment) catch return null;
+        const id = p.named(name);
+        if (id != dom.none) return p.topOf(id);
+        return if (name.len == 0 or std.ascii.eqlIgnoreCase(name, "top")) 0 else null;
+    }
+
+    /// The element that a fragment, decoded, points at.
+    pub fn named(p: *const Page, name: []const u8) dom.NodeId {
+        if (name.len == 0) return dom.none;
         // Not what is in a template or a shadow tree.
         var id = p.doc.nextInTree(dom.Document.root, dom.Document.root);
         while (id != dom.none) : (id = p.doc.nextInTree(id, dom.Document.root)) {
             if (p.doc.get(id).kind != .element) continue;
-            if (p.doc.attr(id, "id")) |v| if (std.mem.eql(u8, v, name)) break;
-            if (p.doc.get(id).tag == .a) if (p.doc.attr(id, "name")) |v| if (std.mem.eql(u8, v, name)) break;
-        } else return if (name.len == 0 or std.ascii.eqlIgnoreCase(name, "top")) 0 else null;
-        return p.topOf(id);
+            if (p.doc.attr(id, "id")) |v| if (std.mem.eql(u8, v, name)) return id;
+            if (p.doc.get(id).tag == .a) if (p.doc.attr(id, "name")) |v| if (std.mem.eql(u8, v, name)) return id;
+        }
+        return dom.none;
     }
 
     fn topOf(p: *Page, node: dom.NodeId) ?f32 {

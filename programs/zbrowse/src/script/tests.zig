@@ -2542,6 +2542,74 @@ test "the wheel: listeners first, then the box under it, then the page" {
     try testing.expectEqualStrings(one ++ "box 40|" ++ one ++ "box 50|" ++ one ++ "page 40|" ++ one ++ "wheel c 40 1 10 true false|page 80|", try l.plain());
 }
 
+test "autofocus: the first that came into the page and can have it, once, before the frame's callbacks" {
+    const page = struct {
+        fn at(comptime body: []const u8, want: []const u8) !void {
+            const l = try Live.open("<!doctype html><body><script>addEventListener('focusin', (e) => console.log(e.target.id)); const show = () => console.log('at', document.activeElement.id || document.activeElement.localName);</script>" ++ body);
+            defer l.close();
+            if (l.engine.wantsFrame()) l.engine.frame();
+            if (l.engine.wantsFrame()) l.engine.frame();
+            l.run();
+            try testing.expectEqualStrings(want, try l.plain());
+        }
+    };
+    try page.at("<input id=a disabled autofocus><p id=p autofocus>x</p><input id=b autofocus><input id=c autofocus><script>show(); requestAnimationFrame(show)</script>", "at body|b|at b|");
+    // Order of arrival, not of the tree; one put in again has come later.
+    try page.at("<i id=i></i><script>for (const id of ['x', 'y', 'z']) { const e = document.createElement('input'); e.id = id; e.autofocus = true; i.prepend(e) } i.append(x); requestAnimationFrame(show)</script>", "y|at y|");
+    try page.at("<div id=d></div><script>d.innerHTML = '<b><input id=in autofocus></b>'; requestAnimationFrame(show)</script>", "in|at in|");
+    // Not when the attribute comes later, the element has gone, or something has the focus.
+    try page.at("<input id=a><input id=b autofocus><script>a.autofocus = true; b.remove(); requestAnimationFrame(show)</script>", "at body|");
+    try page.at("<input id=a><input id=b autofocus><script>a.focus(); requestAnimationFrame(() => { a.blur(); show(); requestAnimationFrame(show) })</script>", "a|at body|at body|");
+    // What could not have it does not stand in the way of what comes later.
+    try page.at("<input id=a hidden autofocus><script>requestAnimationFrame(() => { const e = document.createElement('input'); e.id = 'n'; e.autofocus = true; document.body.append(e); requestAnimationFrame(show) })</script>", "n|at n|");
+}
+
+test "keypress goes to the body when nothing has the focus" {
+    const l = try Live.open("<!doctype html><body><p>x</p><script>for (const n of ['keydown', 'keypress', 'keyup']) document.addEventListener(n, (e) => console.log(n, e.target.localName, e.key))</script>");
+    defer l.close();
+    l.@"type"("a");
+    try testing.expect(std.mem.indexOf(u8, try l.plain(), "keypress body a|") != null);
+}
+
+test "the space bar makes its button alone :active, Enter sends the form from any field" {
+    const l = try Live.open(
+        \\<!doctype html><body><p><button id=b>b</button><input type=checkbox id=k></p><form id=f><input type=date id=t><input type=range id=r></form><script>
+        \\const says = (e) => console.log(e.type, [...document.querySelectorAll(':active')].map((x) => x.id || x.localName).join());
+        \\for (const n of ['keyup', 'focusin', 'click']) addEventListener(n, says);
+        \\document.addEventListener('keydown', (e) => { setTimeout(says, 0, { type: 'held' }); if (e.target.id === 'k') e.target.disabled = true });
+        \\f.addEventListener('submit', (e) => { e.preventDefault(); console.log('submit') });
+        \\const [B, K, T, R] = [b, k, t, r]; const go = (x) => x.focus();
+        \\B.addEventListener('focus', () => {}); go(B);
+        \\</script>
+    );
+    defer l.close();
+    l.log.clearRetainingCapacity();
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    l.run();
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    try l.expect("held b|keyup |click |");
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    _ = l.engine.give(.{ .key_down = .{ .key = "Tab" } });
+    _ = l.engine.give(.{ .key_up = .{ .key = "Tab" } });
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    try l.expect("focusin |keyup |keyup |held |held |");
+    // The listener switches the box off: the key has nothing left to press.
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    l.run();
+    try l.expect("held |");
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    l.log.clearRetainingCapacity();
+    for ([_][]const u8{ "t", "r" }) |id| {
+        try l.click(id);
+        l.log.clearRetainingCapacity();
+        l.press("Enter");
+        try testing.expect(std.mem.indexOf(u8, try l.plain(), "submit|") != null);
+    }
+}
+
 test "a number is typed sign by sign, and is a value once it is one" {
     const l = try Live.open(
         \\<!doctype html><input type=number id=n required maxlength=2><input type=email id=e><label id=l>x<input type=checkbox id=k></label><script>
