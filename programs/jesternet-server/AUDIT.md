@@ -43,7 +43,7 @@ Nobody. `scripts/smoke/jesternet-server.sh` runs it.
 ## Not looked at
 
 - What isn't there yet: git over HTTP, tokens and their issue, sessions, the stream of events. Bodies of git will need other limits than these.
-- Strings longer than their field are cut (`FixedString`). Whoever issues tokens has to refuse a `repo_pattern` over 128 bytes and not store it cut.
+- Strings longer than their field are cut (`FixedString`). Nothing issues tokens yet. Whoever does has to make a row's fields with `repoPattern`, `userHandle` and `publicId` (`src/auth/tokens.zig`), which refuse what has no room; `insertToken` takes any row. An event's repository (128 bytes) and title (256) are cut.
 - Power cuts, beyond files made to look like them.
 - The reference's conformance suite.
 - 204 answers carry `content-length: 0`, which RFC 9110 §8.6 forbids. nginx takes it. It comes from `std.http.Server`.

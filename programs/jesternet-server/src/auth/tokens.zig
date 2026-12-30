@@ -72,9 +72,23 @@ pub fn hashToken(raw: []const u8) [32]u8 {
     return hash;
 }
 
-/// The pattern of a token's row, from what a caller asked for. A shorter one may name another
-/// repository, so one that has no room is an error.
-pub fn repoPattern(text: []const u8) error{PatternTooLong}!strings.FixedStr128 {
+// The fields of a token's row, from what a caller asked for. Cut short, one may name another
+// repository, user or token, so one that has no room is an error.
+
+pub fn repoPattern(text: []const u8) error{TooLong}!strings.FixedStr128 {
+    return whole(strings.FixedStr128, text);
+}
+
+pub fn userHandle(text: []const u8) error{TooLong}!strings.FixedStr64 {
+    return whole(strings.FixedStr64, text);
+}
+
+pub fn publicId(text: []const u8) error{TooLong}!strings.FixedStr16 {
+    return whole(strings.FixedStr16, text);
+}
+
+fn whole(comptime Field: type, text: []const u8) error{TooLong}!Field {
+    if (text.len > @typeInfo(@FieldType(Field, "buf")).array.len) return error.TooLong;
     return .fromSlice(text);
 }
 
@@ -220,6 +234,14 @@ test "a pattern for repositories is kept whole or refused" {
     const longest = "o/" ++ &@as([126]u8, @splat('n'));
     const kept = try repoPattern(longest);
     try std.testing.expectEqualStrings(longest, kept.slice());
-    try std.testing.expectError(error.PatternTooLong, repoPattern(longest ++ "x"));
-    try std.testing.expectError(error.PatternTooLong, repoPattern(&@as([70000]u8, @splat('n'))));
+    try std.testing.expectError(error.TooLong, repoPattern(longest ++ "x"));
+    try std.testing.expectError(error.TooLong, repoPattern(&@as([70000]u8, @splat('n'))));
+}
+
+test "a token's user and public id are kept whole or refused" {
+    const handle: [65]u8 = @splat('u');
+    try std.testing.expectEqualStrings(handle[0..64], (try userHandle(handle[0..64])).slice());
+    try std.testing.expectError(error.TooLong, userHandle(&handle));
+    try std.testing.expectEqualStrings("jak_0123456789ab", (try publicId("jak_0123456789ab")).slice());
+    try std.testing.expectError(error.TooLong, publicId("jak_0123456789abc"));
 }
