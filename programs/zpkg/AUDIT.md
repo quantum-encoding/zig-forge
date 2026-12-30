@@ -13,7 +13,7 @@ the package format, reader and writer; generations, configuration and rollback o
 **Not promoted:** `src/init.zig`, which only tests inside Zigix can judge and this audit only read; signatures other
 than Ed25519 as something to rely on (the conformance suite covers them, no package repository may use them); anything
 under "Not supported" in the README. That a machine keeps its *filesystem* over a power cut is Zigix's to give, not
-zpkg's: see README, "Inside Zigix".
+zpkg's: see docs/TESTING.md, "Inside Zigix".
 
 ## What was there, run again
 
