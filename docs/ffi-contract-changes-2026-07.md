@@ -1,7 +1,7 @@
 # FFI contract changes — simd_crypto_ffi (libquantum_crypto) — 2026-07
 
 _Handoff bulletin for the teams/agents that consume `libquantum_crypto` so each app can
-update itself. Companion to `docs/ffi-migration-plan.md` (the full ABI spec)._
+update itself._
 
 **Producer:** `zig-forge/programs/simd_crypto_ffi` → `libquantum_crypto.a`
 **Version string:** `quantum_version()` bumped `quantum-crypto-1.0.0` → **`quantum-crypto-1.1.0`**.

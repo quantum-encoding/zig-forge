@@ -129,7 +129,7 @@ pub const Decimal = struct {
     /// ReleaseFast build a crafted `qty × price` silently wrapped mod 2^128
     /// and the wrapped `position_value` sailed through every risk /
     /// Praetorian cap. `std.math.mul` performs the widened check and returns
-    /// `error.Overflow` instead of wrapping. (findings.md C1)
+    /// `error.Overflow` instead of wrapping.
     pub fn mul(self: Self, other: Self) !Self {
         const product = try std.math.mul(i128, self.value, other.value);
         return Self{ .value = @divTrunc(product, scale_factor) };
@@ -300,7 +300,7 @@ test "Decimal div golden vectors (CPython decimal reference)" {
     try std.testing.expectError(error.DivisionByZero, (try Decimal.fromString("5")).div(Decimal.zero()));
 }
 
-// Overflow-before-check regression (findings.md C1).
+// Overflow-before-check regression.
 //
 // The boundary is the published i128 maximum,
 // std.math.maxInt(i128) = 170141183460469231731687303715884105727.

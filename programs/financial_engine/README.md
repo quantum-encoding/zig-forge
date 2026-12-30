@@ -2,6 +2,8 @@
 
 A high-frequency trading system combining Zig's ultra-low latency processing with Go's networking capabilities and AI-enhanced decision making.
 
+Experimental and unaudited: try it with a paper trading account, not with real money.
+
 ## System Architecture
 
 ```

@@ -2,6 +2,8 @@
 
 **The fastest open-source Bitcoin Stratum mining client, built with bleeding-edge Zig 0.16**
 
+Experimental and unaudited: not for production or real mining accounts.
+
 ## 🎯 Project Goals
 
 This is **not** a money-making miner (CPU/GPU mining Bitcoin is unprofitable). This is a **systems programming showcase** demonstrating:

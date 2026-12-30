@@ -16,7 +16,7 @@ This is the to-do list for a Claude running on Linux to pick up.
   *verify* them build+test on Linux, plus a few genuine fixes flagged **[FIX]**.
 - **The per-program audit reports and wave-results are gitignored** (kept local on the
   macOS host), so you will NOT get them from `git pull`. Everything you need is inlined
-  here. `docs/ffi-migration-plan.md` **is** tracked — read it for the Tier 2 work.
+  here. The FFI plan for the Tier 2 work is kept with them.
 - **Report back**: append results to a new `docs/LINUX-RESULTS.md` (commit it) — per item:
   build ✓/✗, test ✓/✗, and anything you had to fix. Do **not** weaken/skip a test to go green.
 - Standard guardrails from `CLAUDE.md` apply: no FFI signature/struct/header changes without
@@ -111,8 +111,8 @@ later, optional pure-deletion follow-up). The original spec below is retained fo
 
 ### Original spec (reference)
 
-**Read `docs/ffi-migration-plan.md` first** (it IS in the repo) — it has the exact ABI diff,
-every verified consumer with line numbers, and the lockstep order. Status: 2.3/2.4/2.5 landed;
+The FFI plan (kept outside the repository) has the exact ABI diff, every verified consumer
+and the lockstep order. Status: 2.3/2.4/2.5 landed;
 **2.1 + 2.2 are the remaining pair** and were deliberately NOT started because they touch live
 wallet signing across three consumer repos and the macOS host could not verify the iOS/Android
 archive consumers.

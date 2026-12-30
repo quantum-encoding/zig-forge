@@ -2,6 +2,8 @@
 
 **The Phi Temporal Stream: Absolute Timeline for Multi-Agent Warfare**
 
+Experimental and unaudited: not for production.
+
 ```
 🕐 Monotonic. Atomic. Eternal.
 ```
