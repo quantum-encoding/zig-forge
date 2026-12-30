@@ -31,23 +31,14 @@ theme.zig    → PC-98 amber palette
 
 ## Build
 
-Requires Zig 0.16.0.
-
 ```sh
 # Hosted (Linux/macOS): full zig_tui + terminal_mux, libc
 zig build
 zig build run
-
-# Zigix freestanding (no libc, syscall-based):
-zig build -Dtarget=riscv64-freestanding
-zig build -Dtarget=aarch64-freestanding
-zig build -Dtarget=x86_64-freestanding
 ```
 
-The freestanding build links against the Zigix userspace syscall library
-(`../../zigix/userspace/lib/sys.zig`) and an architecture-appropriate linker
-script; the hosted build pulls in the in-tree `zig_tui` and `terminal_mux`
-modules.
+The build for Zigix (`-Dtarget=x86_64-freestanding` and others) needs a `zigix` folder beside `programs/`, which is
+not in this repository.
 
 ## Keybindings (Ctrl+Alt)
 
