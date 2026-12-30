@@ -47,7 +47,7 @@ are not recorded. [chronos-ledger/DESIGN.md](chronos-ledger/DESIGN.md) has the f
 
 ## License
 
-GNU General Public License v3.0 ([LICENSE-GPL](LICENSE-GPL)) or, for commercial use, integration into proprietary
+GNU General Public License v3.0 or later ([LICENSE-GPL](LICENSE-GPL)) or, for commercial use, integration into proprietary
 systems and use by Anthropic PBC, a commercial license ([LICENSE-COMMERCIAL](LICENSE-COMMERCIAL)).
 
 Richard Tune / Quantum Encoding Ltd, info@quantumencoding.io
