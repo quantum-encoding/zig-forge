@@ -52,7 +52,8 @@ pub fn isPort(v: Value) bool {
 
 /// Whether a port can be sent on: once.
 pub fn canMove(v: Value) bool {
-    return (bind.cast(Port, v) orelse return false).moved == null;
+    const p = bind.cast(Port, v) orelse return false;
+    return p.moved == null and !p.closed;
 }
 
 /// An empty port for one to arrive as. Rooted.

@@ -264,16 +264,19 @@ fn gather(w: *World, first: NodeId, last: NodeId) Error!void {
     }
 }
 
-/// The nodes from `first` to `last` were put in the document.
+/// The nodes from `first` to `last` were put in a document.
 pub fn inserted(w: *World, first: NodeId, last: NodeId) Error!void {
     if (w.custom.list.items.len == 0) return;
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
     try gather(w, first, last);
     const n = w.pins.items.len;
+    // Other documents have no window, and so nothing to upgrade by.
+    const ours = w.doc.isConnected(first);
     for (w.pins.items[m..n]) |id| {
         const d = definitionFor(w, id) orelse continue;
-        try enqueue(w, id, d, if (customAt(w, id) != null) .connectedCallback else null, &.{});
+        const is = customAt(w, id) != null;
+        if (is or ours) try enqueue(w, id, d, if (is) .connectedCallback else null, &.{});
     }
     for (m..n) |i| try drain(w, w.pins.items[i]);
 }
@@ -282,7 +285,7 @@ fn customAt(w: *const World, id: NodeId) ?*Definition {
     return if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.custom else null else null;
 }
 
-/// The tree under `top` was taken out of the document.
+/// The tree under `top` was taken out of a document.
 pub fn removed(w: *World, top: NodeId) Error!void {
     if (w.custom.list.items.len == 0) return;
     const m = w.pins.items.len;

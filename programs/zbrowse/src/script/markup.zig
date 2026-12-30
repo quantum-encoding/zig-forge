@@ -97,7 +97,7 @@ const Out = struct {
     fn inner(o: *Out, id: NodeId) NodeId {
         const n = o.w.doc.get(id);
         if (isVoid(n)) return dom.none;
-        return if (n.content != dom.none) o.w.doc.get(n.content).first else n.first;
+        return if (n.kind == .element and n.content != dom.none) o.w.doc.get(n.content).first else n.first;
     }
 
     /// Up from a child, through the contents of templates too.

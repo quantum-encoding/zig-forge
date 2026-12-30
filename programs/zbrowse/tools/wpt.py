@@ -14,7 +14,7 @@ url xhr fetch/api FileAPI custom-elements resize-observer intersection-observer 
 # What the tests load from elsewhere.
 SHARED = "resources common interfaces".split()
 LEFT_OUT = re.compile(r"\.tentative\.|/tentative/|-manual\.|\.https\.|/crashtests/|-ref\.|\.worker\.js$|/moveBefore/|\.h2\.|\.serviceworker\.|\.sharedworker\.")
-TEXT = (".html", ".htm", ".js", ".mjs", ".json", ".css", ".txt", ".idl", ".xml", ".svg", ".xhtml", ".headers")
+TEXT = (".html", ".htm", ".js", ".mjs", ".json", ".css", ".txt", ".idl", ".xml", ".svg", ".xhtml", ".headers", ".asis")
 SET_UP = '<script>self.GLOBAL = { isWindow() { return true }, isWorker() { return false }, isShadowRealm() { return false } }</script>'
 
 root = os.path.abspath(sys.argv[1])
@@ -41,6 +41,7 @@ def page(p):
         return None
     s = "<!doctype html>\n<meta charset=utf-8>\n" + "".join(f"<title>{v}</title>\n" for k, v in meta if k == "title")
     s += "".join(f'<meta name="variant" content="{v}">\n' for k, v in meta if k == "variant")
+    s += "".join('<meta name="timeout" content="long">\n' for k, v in meta if (k, v) == ("timeout", "long"))
     s += SET_UP + '\n<script src="/resources/testharness.js"></script>\n<script src="/resources/testharnessreport.js"></script>\n'
     s += "".join(f'<script src="{v}"></script>\n' for k, v in meta if k == "script")
     return s + f'<div id=log></div>\n<script src="/{p}"></script>\n'
@@ -100,7 +101,7 @@ shutil.copyfile(os.path.join(root, "LICENSE.md"), os.path.join(out, "LICENSE.md"
 write("resources/testharnessreport.js", """// Tells the console how each test went, for tools/wpt.zig.
 // Time is counted, not waited for, and a page's ends after a few seconds of it.
 setup({ output: false, explicit_timeout: true });
-setTimeout(timeout, 4000);
+setTimeout(timeout, document.querySelector('meta[name=timeout][content=long]') ? 40000 : 4000);
 add_completion_callback(function (tests, status) {
   var pass = 0;
   tests.forEach(function (t) {

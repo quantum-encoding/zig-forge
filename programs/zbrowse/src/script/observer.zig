@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const dom = @import("../html/dom.zig");
+const node = @import("node.zig");
 const bind = @import("bind.zig");
 const collection = @import("collection.zig");
 const events = @import("events.zig");
@@ -63,10 +64,13 @@ pub const Observer = struct {
     has_root: bool = false,
     margins: [4]Margin = @splat(.{}),
     thresholds: std.ArrayList(f64) = .empty,
+    /// The same for scripts, once one has asked.
+    frozen: ?*js.Object = null,
 
     pub fn trace(o: *Observer, h: *js.Heap) void {
         h.visitValue(o.callback);
         for (o.records.items) |r| h.visitValue(r);
+        if (o.frozen) |x| h.visit(&x.cell);
     }
 
     pub fn deinit(o: *Observer) void {
@@ -460,9 +464,9 @@ fn sizeList(w: *World, s: [2]f32) Error!Value {
     const e = try entry(w, .ResizeObserverSize);
     e.set(.inlineSize, bind.number(s[0]));
     e.set(.blockSize, bind.number(s[1]));
-    const l = try w.rt.newArray(&.{.{ .object = e.object }});
-    try w.rt.heap.root(&l.cell);
-    return .{ .object = l };
+    const v = try bind.frozen(w.rt, &.{.{ .object = e.object }});
+    try w.rt.rootValue(v);
+    return v;
 }
 
 fn tooDeep(w: *World) Error!void {
@@ -519,7 +523,8 @@ fn places(w: *World, v: *View) Error!void {
     var any = false;
     for (list.items) |o| for (o.regs.items) |*r| {
         const id = w.doc.deref(r.node);
-        if (id == none) continue;
+        // One in another document is in no window; only a root of its own is there to compare with.
+        if (id == none or !o.has_root and try node.documentOf(w, id) != dom.Document.root) continue;
         try rt.tick(10);
         _ = v.fresh() catch return error.OutOfMemory;
         const root = if (o.has_root) w.doc.deref(o.root) else dom.Document.root;
@@ -553,7 +558,7 @@ fn places(w: *World, v: *View) Error!void {
         const e = try entry(w, .IntersectionObserverEntry);
         e.set(.target, try w.value(id));
         e.set(.time, bind.number(w.host.now(w.host.ctx)));
-        e.set(.rootBounds, try frame.value(w));
+        e.set(.rootBounds, try (if (shown) frame else Area{ .x = 0, .y = 0, .w = 0, .h = 0 }).value(w));
         e.set(.boundingClientRect, try target.value(w));
         e.set(.intersectionRect, try (seen orelse Area{ .x = 0, .y = 0, .w = 0, .h = 0 }).value(w));
         e.set(.isIntersecting, bind.boolean(seen != null));
@@ -576,7 +581,13 @@ fn visible(w: *World, v: *View, id: NodeId, root: NodeId, target: Area, frame: A
     while (up != none and w.doc.get(up).kind == .element) : (up = w.doc.get(up).parent) {
         try w.rt.tick(1);
         if (up == root) {
-            found = true;
+            // Only if it is one of the boxes the target is placed in.
+            const s = (v.styleOf(up) catch return error.OutOfMemory) orelse return null;
+            found = switch (style.position) {
+                .fixed => s.transform != null or s.move != null,
+                .absolute => s.isPositioned(),
+                else => true,
+            };
             break;
         }
         if (style.position == .fixed) continue;
@@ -800,10 +811,13 @@ fn option(rt: *Runtime, c: *const Call) Error!Value {
             return bind.string(rt, b.items);
         },
         .thresholds => {
-            const l = try rt.newArray(&.{});
-            try rt.heap.root(&l.cell);
-            for (o.thresholds.items, 0..) |t, i| try l.put(rt, .{ .index = @intCast(i) }, bind.number(t), .all);
-            return .{ .object = l };
+            if (o.frozen) |x| return .{ .object = x };
+            const list = try w.a.alloc(Value, o.thresholds.items.len);
+            defer w.a.free(list);
+            for (o.thresholds.items, list) |t, *v| v.* = bind.number(t);
+            const v = try bind.frozen(rt, list);
+            o.frozen = v.object;
+            return v;
         },
     }
 }

@@ -73,6 +73,8 @@ pub const Session = struct {
     /// See `Live.steps`.
     steps: []const []const u8 = &.{},
     live: ?*Live = null,
+    /// What scripts may load. Only the tests ever set another.
+    rules: core.script_policy.Rules = core.script_policy.rules,
 
     const workers = 6;
 

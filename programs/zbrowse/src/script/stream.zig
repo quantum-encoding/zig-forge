@@ -2,6 +2,7 @@
 //! no byte readers and no `pipeTo`.
 
 const std = @import("std");
+const abort = @import("abort.zig");
 const bind = @import("bind.zig");
 const js = bind.js;
 const World = @import("world.zig").World;
@@ -32,11 +33,13 @@ pub const Stream = struct {
     /// No more will come; what is queued can still be read.
     ending: bool = false,
     high: f64 = 1,
+    /// Of the fetch it came from: what has not been read when that is aborted is gone.
+    signal: ?*Object = null,
 
     pub fn trace(s: *Stream, h: *js.Heap) void {
         for ([_]Value{ s.reason, s.source, s.pull, s.cancel }) |v| h.visitValue(v);
         for (s.queue.items[s.head..]) |v| h.visitValue(v);
-        for ([_]?*Object{ s.reader, s.controller }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*Object{ s.reader, s.controller, s.signal }) |o| if (o) |x| h.visit(&x.cell);
     }
 
     pub fn deinit(s: *Stream) void {
@@ -104,10 +107,14 @@ pub const Stream = struct {
     fn read(s: *Stream, r: *Reader) Error!*Object {
         const rt = s.world.rt;
         s.disturbed = true;
+        if (s.signal) |o| {
+            const x = bind.cast(abort.Signal, .{ .object = o }).?;
+            if (x.aborted) try s.fail(x.reason);
+        }
         const p = try js.promise.newPromise(rt);
         try rt.heap.root(&p.cell);
         switch (s.state) {
-            .closed => try js.promise.resolvePromise(rt, p, try rt.iterResult(.undefined, true)),
+            .closed => try js.promise.resolvePromise(rt, p, try r.piece(.undefined, true)),
             .errored => try js.promise.rejectPromise(rt, p, s.reason),
             .readable => if (s.size() > 0) {
                 const v = s.queue.items[s.head];
@@ -118,7 +125,7 @@ pub const Stream = struct {
                     s.head = 0;
                 }
                 if (s.ending and s.size() == 0) try s.finish() else try s.fill();
-                try js.promise.resolvePromise(rt, p, try rt.iterResult(v, false));
+                try js.promise.resolvePromise(rt, p, try r.piece(v, false));
             } else {
                 try r.pending.append(s.world.a, p);
                 try s.fill();
@@ -269,6 +276,8 @@ pub const Reader = struct {
     /// Promises of reads that came before their pieces.
     pending: std.ArrayList(*Object) = .empty,
     head: usize = 0,
+    /// The browser itself reads: what it is given has no prototype a page could put a `then` in.
+    ours: bool = false,
 
     pub fn trace(r: *Reader, h: *js.Heap) void {
         if (r.stream) |s| h.visit(&s.cell);
@@ -295,7 +304,17 @@ pub const Reader = struct {
         const rt = r.world.rt;
         const p = r.take() orelse return;
         try rt.heap.root(&p.cell);
-        try js.promise.resolvePromise(rt, p, try rt.iterResult(v, done));
+        try js.promise.resolvePromise(rt, p, try r.piece(v, done));
+    }
+
+    fn piece(r: *Reader, v: Value, done: bool) Error!Value {
+        const rt = r.world.rt;
+        if (!r.ours) return rt.iterResult(v, done);
+        const o = try Object.create(rt, null, .ordinary);
+        try rt.heap.root(&o.cell);
+        try o.put(rt, rt.key(.value), v, .all);
+        try o.put(rt, rt.key(.done), bind.boolean(done), .all);
+        return .{ .object = o };
     }
 
     pub fn next(r: *Reader) Error!*Object {
@@ -478,6 +497,7 @@ pub fn tee(s: *Stream, copies: bool) Error![2]*Stream {
     const w = s.world;
     const rt = w.rt;
     const r = try hold(s);
+    r.ours = true;
     const p = try js.promise.newPromise(rt);
     try rt.heap.root(&p.cell);
     const t = try bind.make(Tee, w, rt.realm.get(.object_prototype), .{ .world = w, .reader = r.object, .cancelled = p, .copies = copies });

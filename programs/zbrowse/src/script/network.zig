@@ -18,12 +18,15 @@ pub const Hop = struct {
     method: []const u8,
     headers: []const Header,
     body: ?[]const u8,
-    /// The page's own origin, which may be on this computer because the page is.
-    own: bool,
+    /// This may be on this computer or its network, as the page itself is: its own origin, or
+    /// another port when the rules let it ask those.
+    near: bool,
 };
 
 pub const Raw = struct {
     status: u16 = 0,
+    /// The words after the number, if the server's are to be had.
+    reason: ?[]const u8 = null,
     headers: []const Header = &.{},
     body: []const u8 = "",
     /// Why there is no answer; empty when there is one.
@@ -52,9 +55,8 @@ pub fn answer(a: Allocator, w: Wire, page: *const Url, rules: policy.Rules, r: h
     var headers: std.ArrayList(Header) = .empty;
     for (r.headers) |h| {
         if (!isToken(h.name) or !isValue(h.value)) return failed("A header is malformed");
-        // The browser says itself who it is.
-        if (isForbidden(h.name, h.value) or eql(h.name, "user-agent")) continue;
-        if (r.mode == .no_cors and !isSafe(h)) continue;
+        if (isForbidden(h.name, h.value)) continue;
+        if (r.mode == .no_cors and (!isSafe(h) or eql(h.name, "range"))) continue;
         try headers.append(a, h);
     }
     if (r.mode == .no_cors and !isSimple(method)) return failed("The method needs CORS");
@@ -82,31 +84,41 @@ const State = struct {
         var hops: usize = 0;
         while (true) : (hops += 1) {
             const own = u.sameOrigin(s.page);
+            const near = own or rules.fetch_other_local_ports and policy.isThisComputer(u.host orelse "");
             const ok = if (s.r.kind == .script) policy.mayLoadCode(rules, s.page, &u) else policy.mayFetch(rules, s.page, &u) != .refused;
             if (!ok) return failed("This address is not one the page may ask");
             if (!own) s.crossed = true;
             if (s.crossed and s.r.mode == .same_origin) return failed("The address is of another origin");
+            if (s.crossed and s.r.mode == .no_cors and s.r.redirect != .follow) return failed("Without CORS redirects can only be followed");
             const cors = s.crossed and s.r.mode == .cors;
             if (cors and (u.username.len > 0 or u.password.len > 0) and hops > 0) return failed("The redirect carries a name or password");
 
             const address = try u.requestString(a);
-            if (cors) if (try s.preflight(address, own)) |why| return failed(why);
+            if (cors) if (try s.preflight(address, near)) |why| return failed(why);
             var send: std.ArrayList(Header) = .empty;
-            try send.appendSlice(a, s.headers.items);
+            for (s.headers.items) |h| {
+                const same = for (send.items) |*x| {
+                    if (eql(x.name, h.name)) break x;
+                } else {
+                    try send.append(a, h);
+                    continue;
+                };
+                same.value = try std.mem.concat(a, u8, &.{ same.value, ", ", h.value });
+            }
             const reads = std.mem.eql(u8, s.method, "GET") or std.mem.eql(u8, s.method, "HEAD");
             if (cors or !reads) try send.append(a, .{ .name = "Origin", .value = if (s.crossed and s.r.mode == .no_cors) "null" else s.origin });
-            const raw = try s.w.send(s.w.ctx, a, .{ .url = address, .kind = s.r.kind, .method = s.method, .headers = send.items, .body = s.body, .own = own });
+            const raw = try s.w.send(s.w.ctx, a, .{ .url = address, .kind = s.r.kind, .method = s.method, .headers = send.items, .body = s.body, .near = near });
             if (raw.failure.len > 0) return failed(if (s.crossed) "The request failed" else raw.failure);
             if (cors and !s.allowed(raw.headers)) return failed("The other origin does not let this page read the answer");
 
-            const to = if (isRedirect(raw.status)) valueOf(raw.headers, "location") else null;
-            if (to == null) return s.finish(&raw, &u, hops > 0);
-            switch (s.r.redirect) {
+            if (isRedirect(raw.status)) switch (s.r.redirect) {
                 .@"error" => return failed("The address redirects"),
                 // The page learns that there was a redirect, and nothing of where to.
                 .manual => return .{ .kind = .opaque_redirect, .url = s.r.url },
                 .follow => {},
-            }
+            };
+            const to = if (isRedirect(raw.status)) valueOf(raw.headers, "location") else null;
+            if (to == null) return s.finish(&raw, &u, hops > 0);
             if (hops >= max_redirects) return failed("There were too many redirects");
             var next = parse(a, to.?, &u) catch |e| return bad(e);
             if (!next.isHttp()) return failed("The redirect leads to another scheme");
@@ -141,7 +153,7 @@ const State = struct {
     }
 
     /// Ask before a request that a form could not have made. Null when it may be sent, else why not.
-    fn preflight(s: *State, address: []const u8, own: bool) error{OutOfMemory}!?[]const u8 {
+    fn preflight(s: *State, address: []const u8, near: bool) error{OutOfMemory}!?[]const u8 {
         const a = s.a;
         var unsafe: std.ArrayList([]const u8) = .empty;
         var safe_bytes: usize = 0;
@@ -149,22 +161,31 @@ const State = struct {
             if (isSafe(h)) safe_bytes += h.value.len else try unsafe.append(a, try std.ascii.allocLowerString(a, h.name));
         }
         if (safe_bytes > 1024) for (s.headers.items) |h| if (isSafe(h)) try unsafe.append(a, try std.ascii.allocLowerString(a, h.name));
-        if (isSimple(s.method) and unsafe.items.len == 0) return null;
+        if (isSimple(s.method) and unsafe.items.len == 0 and !s.r.ask_first) return null;
         std.mem.sort([]const u8, unsafe.items, {}, struct {
             fn less(_: void, x: []const u8, y: []const u8) bool {
                 return std.mem.lessThan(u8, x, y);
             }
         }.less);
+        var n: usize = 0;
+        for (unsafe.items) |x| if (n == 0 or !std.mem.eql(u8, unsafe.items[n - 1], x)) {
+            unsafe.items[n] = x;
+            n += 1;
+        };
+        unsafe.shrinkRetainingCapacity(n);
         var ask: std.ArrayList(Header) = .empty;
         try ask.append(a, .{ .name = "Origin", .value = s.origin });
         try ask.append(a, .{ .name = "Access-Control-Request-Method", .value = s.method });
         if (unsafe.items.len > 0) try ask.append(a, .{ .name = "Access-Control-Request-Headers", .value = try std.mem.join(a, ",", unsafe.items) });
-        const raw = try s.w.send(s.w.ctx, a, .{ .url = address, .kind = s.r.kind, .method = "OPTIONS", .headers = ask.items, .body = null, .own = own });
+        const raw = try s.w.send(s.w.ctx, a, .{ .url = address, .kind = s.r.kind, .method = "OPTIONS", .headers = ask.items, .body = null, .near = near });
         if (raw.failure.len > 0) return "The request failed";
         // A redirect is no permission.
         if (raw.status < 200 or raw.status > 299 or !s.allowed(raw.headers)) return "The other origin did not allow the request";
-        if (!isSimple(s.method) and !lists(raw.headers, "access-control-allow-methods", s.method, false)) return "The other origin does not allow this method";
-        for (unsafe.items) |n| if (!lists(raw.headers, "access-control-allow-headers", n, std.mem.eql(u8, n, "authorization"))) return "The other origin does not allow a header of this request";
+        const methods = List.of(raw.headers, "access-control-allow-methods") orelse return "The other origin's list of methods is malformed";
+        const names = List.of(raw.headers, "access-control-allow-headers") orelse return "The other origin's list of headers is malformed";
+        const any = s.r.credentials != .include;
+        if (!isSimple(s.method) and !methods.has(s.method, true) and !(any and methods.has("*", true))) return "The other origin does not allow this method";
+        for (unsafe.items) |x| if (!names.has(x, false) and !(any and names.has("*", true) and !std.mem.eql(u8, x, "authorization"))) return "The other origin does not allow a header of this request";
         return null;
     }
 
@@ -176,26 +197,34 @@ const State = struct {
             found = std.mem.trim(u8, h.value, " \t");
         };
         const v = found orelse return false;
-        return std.mem.eql(u8, v, "*") or std.mem.eql(u8, v, s.origin);
+        if (s.r.credentials != .include) return std.mem.eql(u8, v, "*") or std.mem.eql(u8, v, s.origin);
+        var may: ?[]const u8 = null;
+        for (headers) |h| if (eql(h.name, "access-control-allow-credentials")) {
+            if (may != null) return false;
+            may = std.mem.trim(u8, h.value, " \t");
+        };
+        return std.mem.eql(u8, v, s.origin) and std.mem.eql(u8, may orelse "", "true");
     }
 
     fn finish(s: *State, raw: *const Raw, u: *const Url, redirected: bool) error{OutOfMemory}!Answer {
         if (s.crossed and s.r.mode == .no_cors) return .{ .kind = .@"opaque" };
         var out: std.ArrayList(Header) = .empty;
+        const exposed = List.of(raw.headers, "access-control-expose-headers") orelse List{ .headers = &.{}, .name = "" };
+        const all = s.r.credentials != .include and exposed.has("*", true);
         for (raw.headers) |h| {
             if (eql(h.name, "set-cookie") or eql(h.name, "set-cookie2")) continue;
             if (s.crossed) {
                 const always = for ([_][]const u8{ "cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma" }) |n| {
                     if (eql(n, h.name)) break true;
                 } else false;
-                if (!always and !lists(raw.headers, "access-control-expose-headers", h.name, false)) continue;
+                if (!always and !all and !exposed.has(h.name, false)) continue;
             }
             try out.append(s.a, .{ .name = try s.a.dupe(u8, h.name), .value = try s.a.dupe(u8, h.value) });
         }
         const empty = raw.status == 204 or raw.status == 205 or raw.status == 304 or std.mem.eql(u8, s.method, "HEAD");
         return .{
             .status = raw.status,
-            .status_text = phrase(raw.status),
+            .status_text = if (raw.reason) |x| try s.a.dupe(u8, x) else phrase(raw.status),
             .kind = if (s.crossed) .cors else .basic,
             .url = try u.toString(s.a),
             .redirected = redirected,
@@ -226,17 +255,34 @@ fn valueOf(headers: []const Header, name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Whether a list in an answer names `x`. `*` names everything but `Authorization`.
-fn lists(headers: []const Header, name: []const u8, x: []const u8, literal: bool) bool {
-    for (headers) |h| if (eql(h.name, name)) {
-        var it = std.mem.splitScalar(u8, h.value, ',');
-        while (it.next()) |part| {
-            const p = std.mem.trim(u8, part, " \t");
-            if (eql(p, x) or !literal and std.mem.eql(u8, p, "*")) return true;
-        }
-    };
-    return false;
-}
+/// The names in all headers called `name`.
+const List = struct {
+    headers: []const Header,
+    name: []const u8,
+
+    /// Null when something in it is no name.
+    fn of(headers: []const Header, name: []const u8) ?List {
+        for (headers) |h| if (eql(h.name, name)) {
+            var it = std.mem.splitScalar(u8, h.value, ',');
+            while (it.next()) |part| {
+                const p = std.mem.trim(u8, part, " \t");
+                if (p.len > 0 and !isToken(p)) return null;
+            }
+        };
+        return .{ .headers = headers, .name = name };
+    }
+
+    fn has(l: List, x: []const u8, exact: bool) bool {
+        for (l.headers) |h| if (eql(h.name, l.name)) {
+            var it = std.mem.splitScalar(u8, h.value, ',');
+            while (it.next()) |part| {
+                const p = std.mem.trim(u8, part, " \t");
+                if (if (exact) std.mem.eql(u8, p, x) else eql(p, x)) return true;
+            }
+        };
+        return false;
+    }
+};
 
 pub fn isToken(s: []const u8) bool {
     for (s) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) return false;
@@ -298,6 +344,16 @@ pub fn isSafe(h: Header) bool {
     if (eql(h.name, "accept-language") or eql(h.name, "content-language")) {
         for (h.value) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, " *,-.;=", c) == null) return false;
         return true;
+    }
+    // One range with a start: "bytes=0-" or "bytes=0-9".
+    if (eql(h.name, "range")) {
+        if (!std.mem.startsWith(u8, h.value, "bytes=")) return false;
+        const dash = std.mem.indexOfScalar(u8, h.value, '-') orelse return false;
+        const from = h.value["bytes=".len..dash];
+        const to = h.value[dash + 1 ..];
+        for ([_][]const u8{ from, to }) |n| for (n) |c| if (!std.ascii.isDigit(c)) return false;
+        const first = std.fmt.parseInt(u64, from, 10) catch return false;
+        return to.len == 0 or first <= std.fmt.parseInt(u64, to, 10) catch return false;
     }
     return false;
 }
@@ -492,4 +548,48 @@ test "what a page sees of another origin's answer" {
     // Code comes from the page's own origin alone.
     try testing.expect((try f.ask(.{ .id = 1, .kind = .script, .url = "https://open.example/" })).failure.len > 0);
     try testing.expectEqualStrings("", f.log.items);
+}
+
+test "with credentials a star permits nothing, and methods are told apart by case" {
+    const own = "http://localhost:5173";
+    const by_name: Header = .{ .name = "Access-Control-Allow-Origin", .value = own };
+    const yes: Header = .{ .name = "Access-Control-Allow-Credentials", .value = "true" };
+    const every: []const Header = &.{ .{ .name = "Access-Control-Allow-Methods", .value = "*" }, .{ .name = "Access-Control-Allow-Headers", .value = "*" }, .{ .name = "Access-Control-Expose-Headers", .value = "*" }, .{ .name = "X-Own", .value = "1" } };
+    var f: Fake = .{ .replies = &.{
+        .{ .url = "https://star.example/", .raw = .{ .status = 200, .headers = &([_]Header{star} ++ every[0..4].*) } },
+        .{ .url = "https://named.example/", .raw = .{ .status = 200, .headers = &([_]Header{ by_name, yes } ++ every[0..4].*) } },
+        .{ .url = "https://unsure.example/", .raw = .{ .status = 200, .headers = &.{ by_name, .{ .name = "Access-Control-Allow-Credentials", .value = "True" } } } },
+        .{ .url = "https://broken.example/", .raw = .{ .status = 200, .headers = &.{ star, .{ .name = "Access-Control-Allow-Methods", .value = "PUT, a b" } } } },
+        .{ .url = "https://lower.example/", .raw = .{ .status = 200, .headers = &.{ star, .{ .name = "Access-Control-Allow-Methods", .value = "patch" } } } },
+    } };
+    defer f.arena.deinit();
+    const x: []const Header = &.{.{ .name = "X-A", .value = "1" }};
+    for ([_]struct { url: []const u8, method: []const u8 = "GET", headers: []const Header = &.{}, include: bool = true, ok: bool, seen: usize = 0 }{
+        .{ .url = "https://star.example/", .ok = false },
+        .{ .url = "https://star.example/", .include = false, .method = "PUT", .headers = x, .ok = true, .seen = 5 },
+        .{ .url = "https://named.example/", .ok = true },
+        .{ .url = "https://named.example/", .method = "PUT", .ok = false },
+        .{ .url = "https://named.example/", .headers = x, .ok = false },
+        .{ .url = "https://unsure.example/", .ok = false },
+        .{ .url = "https://unsure.example/", .include = false, .ok = true },
+        .{ .url = "https://broken.example/", .include = false, .method = "PUT", .ok = false },
+        .{ .url = "https://lower.example/", .include = false, .method = "PATCH", .ok = false },
+        .{ .url = "https://lower.example/", .include = false, .method = "patch", .ok = true },
+    }) |t| {
+        const r = try f.ask(.{ .id = 1, .kind = .fetch, .url = t.url, .method = t.method, .headers = t.headers, .credentials = if (t.include) .include else .same_origin });
+        try testing.expectEqual(t.ok, r.failure.len == 0);
+        if (t.ok) try testing.expectEqual(t.seen, r.headers.len);
+    }
+}
+
+test "headers of one name go out as one, and one simple range needs no permission" {
+    var f: Fake = .{ .replies = &.{.{ .url = "https://a.example/", .raw = .{ .status = 200, .headers = &.{star} } }} };
+    defer f.arena.deinit();
+    _ = try f.ask(.{ .id = 1, .kind = .fetch, .url = "https://a.example/", .headers = &.{ .{ .name = "Accept", .value = "a" }, .{ .name = "ACCEPT", .value = "b" }, .{ .name = "Range", .value = "bytes=0-9" } } });
+    try testing.expectEqualStrings("GET https://a.example/ Accept=a, b Range=bytes=0-9 Origin=http://localhost:5173\n", f.log.items);
+    for ([_][]const u8{ "bytes=-9", "bytes=9-0", "bytes=0-1,3-4", "bytes=a-", "bytes=0", "bytes=+1-", "rows=0-" }) |v| try testing.expect(!isSafe(.{ .name = "range", .value = v }));
+    _ = try f.ask(.{ .id = 1, .kind = .fetch, .url = "https://a.example/", .method = "POST", .body = "x", .ask_first = true });
+    try testing.expectEqualStrings("OPTIONS https://a.example/ Origin=http://localhost:5173 Access-Control-Request-Method=POST\nPOST https://a.example/ Origin=http://localhost:5173 [x]\n", f.log.items);
+    _ = try f.ask(.{ .id = 1, .kind = .fetch, .url = "https://a.example/", .mode = .no_cors, .headers = &.{ .{ .name = "Range", .value = "bytes=0-9" }, .{ .name = "Accept", .value = "a" } } });
+    try testing.expectEqualStrings("GET https://a.example/ Accept=a\n", f.log.items);
 }

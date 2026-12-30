@@ -21,6 +21,8 @@ pub const Listener = struct {
     kind: *js.string.String,
     /// Null for an `onclick` that was set to nothing: it keeps its place in the order.
     callback: ?*js.Object,
+    /// Of an attribute: its text, until it is compiled.
+    source: ?*js.string.String = null,
     signal: ?*js.Object = null,
     /// Tells listeners apart while an event walks a list that changes.
     serial: u64,
@@ -33,13 +35,15 @@ pub const Listener = struct {
     pub fn trace(l: *Listener, h: *js.Heap) void {
         h.visit(&l.kind.cell);
         if (l.callback) |o| h.visit(&o.cell);
+        if (l.source) |s| h.visit(&s.cell);
         if (l.signal) |o| h.visit(&o.cell);
     }
 };
 
 // ---- the interfaces and their fields ----------------------------------------------------------------
 
-const FieldKind = enum { long, double, boolean, string, any, window, ports };
+/// `given` is `undefined` when it was not given, `required` has to be.
+const FieldKind = enum { long, double, boolean, string, any, given, required, form, transfer, window, ports };
 const Field = struct { []const u8, FieldKind };
 const Shape = struct { id: bind.Id, parent: ?bind.Id = .Event, fields: []const Field = &.{} };
 
@@ -55,19 +59,24 @@ const shapes = [_]Shape{
     .{ .id = .UIEvent, .fields = &.{ .{ "view", .window }, .{ "detail", .long }, .{ "which", .long }, .{ "ctrlKey", .boolean }, .{ "shiftKey", .boolean }, .{ "altKey", .boolean }, .{ "metaKey", .boolean } } },
     .{ .id = .MouseEvent, .parent = .UIEvent, .fields = &mouse },
     .{ .id = .PointerEvent, .parent = .MouseEvent, .fields = &.{ .{ "pointerId", .long }, .{ "width", .double }, .{ "height", .double }, .{ "pressure", .double }, .{ "pointerType", .string }, .{ "isPrimary", .boolean } } },
+    .{ .id = .DragEvent, .parent = .MouseEvent, .fields = &.{.{ "dataTransfer", .transfer }} },
     .{ .id = .WheelEvent, .parent = .MouseEvent, .fields = &.{ .{ "deltaX", .double }, .{ "deltaY", .double }, .{ "deltaZ", .double }, .{ "deltaMode", .long } } },
     .{ .id = .KeyboardEvent, .parent = .UIEvent, .fields = &.{ .{ "key", .string }, .{ "code", .string }, .{ "location", .long }, .{ "repeat", .boolean }, .{ "isComposing", .boolean }, .{ "charCode", .long }, .{ "keyCode", .long } } },
     .{ .id = .InputEvent, .parent = .UIEvent, .fields = &.{ .{ "data", .any }, .{ "inputType", .string }, .{ "isComposing", .boolean } } },
     .{ .id = .CompositionEvent, .parent = .UIEvent, .fields = &.{.{ "data", .string }} },
     .{ .id = .FocusEvent, .parent = .UIEvent, .fields = &.{.{ "relatedTarget", .any }} },
     .{ .id = .MessageEvent, .fields = &.{ .{ "data", .any }, .{ "origin", .string }, .{ "lastEventId", .string }, .{ "source", .any }, .{ "ports", .ports } } },
-    .{ .id = .ErrorEvent, .fields = &.{ .{ "message", .string }, .{ "filename", .string }, .{ "lineno", .long }, .{ "colno", .long }, .{ "error", .any } } },
-    .{ .id = .PromiseRejectionEvent, .fields = &.{ .{ "promise", .any }, .{ "reason", .any } } },
+    .{ .id = .ErrorEvent, .fields = &.{ .{ "message", .string }, .{ "filename", .string }, .{ "lineno", .long }, .{ "colno", .long }, .{ "error", .given } } },
+    .{ .id = .PromiseRejectionEvent, .fields = &.{ .{ "promise", .required }, .{ "reason", .given } } },
     .{ .id = .PopStateEvent, .fields = &.{.{ "state", .any }} },
     .{ .id = .HashChangeEvent, .fields = &.{ .{ "oldURL", .string }, .{ "newURL", .string } } },
     .{ .id = .PageTransitionEvent, .fields = &.{.{ "persisted", .boolean }} },
     .{ .id = .ProgressEvent, .fields = &.{ .{ "lengthComputable", .boolean }, .{ "loaded", .double }, .{ "total", .double } } },
+    .{ .id = .FormDataEvent, .fields = &.{.{ "formData", .form }} },
+    // `returnValue` of the event itself is the older one, a boolean.
+    .{ .id = .BeforeUnloadEvent },
     .{ .id = .SubmitEvent, .fields = &.{.{ "submitter", .any }} },
+    .{ .id = .ToggleEvent, .fields = &.{ .{ "oldState", .string }, .{ "newState", .string } } },
     .{ .id = .MediaQueryListEvent, .fields = &.{ .{ "media", .string }, .{ "matches", .boolean } } },
     .{ .id = .TransitionEvent, .fields = &.{ .{ "propertyName", .string }, .{ "elapsedTime", .double }, .{ "pseudoElement", .string } } },
     .{ .id = .AnimationPlaybackEvent, .fields = &.{ .{ "currentTime", .any }, .{ "timelineTime", .any } } },
@@ -90,6 +99,15 @@ const starts = blk: {
     var s: [shapes.len]u8 = undefined;
     for (shapes, 0..) |_, i| s[i] = if (parents[i]) |p| s[p] + shapes[p].fields.len else 0;
     break :blk s;
+};
+
+/// Events that cannot be made without a dictionary.
+const has_required = blk: {
+    var r: [shapes.len]bool = @splat(false);
+    for (shapes, 0..) |s, i| for (s.fields) |f| if (f[1] == .required or f[1] == .form) {
+        r[i] = true;
+    };
+    break :blk r;
 };
 
 fn isA(shape: u8, base: u8) bool {
@@ -158,7 +176,8 @@ fn blank(rt: *Runtime, k: FieldKind) Value {
         .long, .double => .{ .number = 0 },
         .boolean => .{ .bool = false },
         .string => .{ .string = rt.empty_string },
-        .any, .window, .ports => .null,
+        .any, .window, .ports, .transfer => .null,
+        .given, .required, .form => .undefined,
     };
 }
 
@@ -188,7 +207,9 @@ fn convert(rt: *Runtime, k: FieldKind, v: Value) Error!Value {
         .double => bind.number(try bind.finite(rt, v)),
         .boolean => bind.boolean(rt.toBoolean(v)),
         .string => .{ .string = try rt.toStr(v) },
-        .any => v,
+        .any, .given, .required => v,
+        .transfer => if (v.isNullish()) .null else if (@import("transfer.zig").isTransfer(v)) v else rt.throwType("member dataTransfer is not of type 'DataTransfer'", .{}),
+        .form => if (@import("blob.zig").isForm(v)) v else rt.throwType("member formData is not of type 'FormData'", .{}),
         .ports => blk: {
             var list: std.ArrayList(Value) = .empty;
             defer list.deinit(rt.gpa);
@@ -221,6 +242,7 @@ pub fn createLegacy(w: *World, name: []const u8) Error!?*Event {
         .{ "svgevents", .Event },             .{ "uievent", .UIEvent },         .{ "uievents", .UIEvent },   .{ "mouseevent", .MouseEvent },
         .{ "mouseevents", .MouseEvent },      .{ "keyboardevent", .KeyboardEvent }, .{ "focusevent", .FocusEvent }, .{ "messageevent", .MessageEvent },
         .{ "hashchangeevent", .HashChangeEvent }, .{ "compositionevent", .CompositionEvent },
+        .{ "beforeunloadevent", .BeforeUnloadEvent }, .{ "dragevent", .DragEvent },
     });
     var buf: [32]u8 = undefined;
     if (name.len > buf.len) return null;
@@ -243,14 +265,17 @@ fn construct(rt: *Runtime, c: *const Call) Error!Value {
     const e = try make(w, shape, proto, kind);
     const d = c.arg(1);
     if (!d.isNullish() and d != .object) return rt.throwType("The event's init dictionary is not an object", .{});
-    if (d != .object) return e.value();
+    if (d != .object and !has_required[shape]) return e.value();
     e.bubbles = try bind.flag(rt, d, "bubbles");
     e.cancelable = try bind.flag(rt, d, "cancelable");
     e.composed = try bind.flag(rt, d, "composed");
     var s: ?u8 = shape;
     while (s) |x| : (s = parents[x]) for (shapes[x].fields, 0..) |f, i| {
         const v = try bind.member(rt, d, f[0]);
-        if (v == .undefined) continue;
+        if (v == .undefined) {
+            if (f[1] == .required or f[1] == .form) return rt.throwType("required member {s} is undefined", .{f[0]});
+            continue;
+        }
         e.fields[starts[x] + i] = try convert(rt, f[1], v);
     };
     return e.value();
@@ -517,19 +542,38 @@ fn dispatchEvent(rt: *Runtime, c: *const Call) Error!Value {
     return bind.boolean(try dispatch(w, e, b.object));
 }
 
-/// The value of an `on…` property.
-pub fn handler(b: *const bind.Base, kind: *js.string.String) Value {
-    for (b.listeners.items) |l| if (l.handler and l.kind == kind) return if (l.callback) |o| .{ .object = o } else .null;
-    return .null;
+pub fn handlerOf(b: *const bind.Base, kind: *js.string.String) ?*Listener {
+    for (b.listeners.items) |*l| if (l.handler and l.kind == kind) return l;
+    return null;
 }
 
+/// The value of an `on…` property that has no attribute.
+pub fn handler(b: *const bind.Base, kind: *js.string.String) Value {
+    const l = handlerOf(b, kind) orelse return .null;
+    return if (l.callback) |o| .{ .object = o } else .null;
+}
+
+/// Another function takes the place of the one before. Null gives the place up.
 pub fn setHandler(w: *World, b: *bind.Base, kind: *js.string.String, v: Value) Error!void {
-    const f: ?*js.Object = if (v == .object) v.object else null;
-    for (b.listeners.items) |*l| if (l.handler and l.kind == kind) {
-        l.callback = f;
+    if (v == .object) return putHandler(w, b, kind, v.object, null);
+    for (b.listeners.items, 0..) |l, i| if (l.handler and l.kind == kind) {
+        _ = b.listeners.orderedRemove(i);
         return;
     };
-    if (f != null) try add(w, b, .{ .kind = kind, .callback = f, .serial = 0, .handler = true, .passive = passiveByDefault(w, b, kind) });
+}
+
+/// The same with the text of an attribute.
+pub fn setSource(w: *World, b: *bind.Base, kind: *js.string.String, s: *js.string.String) Error!void {
+    return putHandler(w, b, kind, null, s);
+}
+
+fn putHandler(w: *World, b: *bind.Base, kind: *js.string.String, f: ?*js.Object, s: ?*js.string.String) Error!void {
+    if (handlerOf(b, kind)) |l| {
+        l.callback = f;
+        l.source = s;
+        return;
+    }
+    try add(w, b, .{ .kind = kind, .callback = f, .source = s, .serial = 0, .handler = true, .passive = passiveByDefault(w, b, kind) });
 }
 
 // ---- dispatch ---------------------------------------------------------------------------------------
@@ -630,7 +674,7 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
             _ = b.listeners.orderedRemove(i);
             continue;
         }
-        const f = l.callback orelse continue;
+        const f = (if (l.source != null) try handlers.current(w, b, l.kind) else l.callback) orelse continue;
         try rt.heap.root(&f.cell);
         if (l.once) _ = b.listeners.orderedRemove(i);
         e.in_passive = l.passive;

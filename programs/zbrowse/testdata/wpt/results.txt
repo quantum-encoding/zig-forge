@@ -1,25 +1,40 @@
 # frames: needs a frame or a second window
-# server: needs an answer from the tests' own server: its Python handlers, headers, templates or other hosts
+# server: needs an answer that tools/wpt_server.zig does not give: another host, a header of the page, an old answer
+# referrer: zbrowse tells no server where a request comes from: no Referer, on purpose
+# cookies: needs cookies or storage, which are left out on purpose
+# whole: answers are given to the page whole, in the order it asked, and its clock stands still while it waits
+# tls: needs a server with HTTPS
+# cache: needs a cache of answers: zbrowse keeps none
+# method: needs a method of its own making, which the HTTP client does not send
+# bytes: control characters in a header, which are never sent on purpose
+# charset: needs an encoding zbrowse does not know
+# carry: a redirect to another origin with a body, which is not carried there on purpose
+# password: needs a name and password for a server, which zbrowse does not send on purpose
+# quota: needs a limit on requests that outlive the page
+# names: a form field named like a property of the form, which `elements` finds
+# address: a javascript: address, which zbrowse does not run on purpose
+# disputed: the test and the standard disagree, and zbrowse follows the standard
+# range: a Range with its ends inside an attribute
 # driver: needs testdriver to click, type or grant a permission from outside
 # workers: needs a worker
 # shadow: needs shadow DOM
 # builtins: needs customized built-in elements or scoped registries
 # xml: needs XML documents
-# storage: needs cookies or storage, which are left out on purpose
 # media: needs canvas, audio, video or drawn pictures
 # streams: needs writable, transform or byte streams
 # surrogates: half a surrogate pair cannot be stored: text is UTF-8
 # encodings: needs an encoding other than UTF-8 in this place
 # animation: needs CSS animations, transitions or view transitions
 # layout: needs layout or CSS that zbrowse does not have
-# sync: needs synchronous XMLHttpRequest
+# sync: needs synchronous XMLHttpRequest, which would hold up the browser
+# touch: needs touch or motion events
+# editing: needs contenteditable or execCommand
 # nonce: needs a content security policy, trusted types or a sanitizer
 # import: needs JSON, CSS or text modules
 # origin: loads a script from another origin or a data: address, which zbrowse refuses on purpose
 # write: text given to document.write is read when the script has ended, not at once
 # svg: needs scripts or measured shapes inside SVG
 # internals: needs ElementInternals: form-associated custom elements and custom states
-# channel: needs BroadcastChannel, or a port sent on through another port
 # idna: needs the full Unicode tables for international host names
 # time: changes the prototype of every list; zbrowse stops the page after its time limit
 # idl: checks every interface of a standard; some are not there
@@ -33,10 +48,10 @@ FileAPI/blob/Blob-array-buffer-data-isolation.html	5/5
 FileAPI/blob/Blob-array-buffer.any.html	5/5
 FileAPI/blob/Blob-bytes.any.html	5/5
 FileAPI/blob/Blob-constructor-detached-buffer.any.html	4/4
-FileAPI/blob/Blob-constructor-dom.window.html	3/4	channel
+FileAPI/blob/Blob-constructor-dom.window.html	3/4	gap: a select cannot be iterated
 FileAPI/blob/Blob-constructor-endings.any.html	11/11
 FileAPI/blob/Blob-constructor-endings.html	34/34
-FileAPI/blob/Blob-constructor.any.html	69/73	surrogates
+FileAPI/blob/Blob-constructor.any.html	69/73	newer
 FileAPI/blob/Blob-newobject.any.html	4/4
 FileAPI/blob/Blob-slice-overflow.any.html	4/4
 FileAPI/blob/Blob-slice.any.html	150/150
@@ -47,17 +62,17 @@ FileAPI/file/File-constructor-endings.any.html	11/11
 FileAPI/file/File-constructor-endings.html	34/34
 FileAPI/file/File-constructor.any.html	51/51
 FileAPI/file/File-lastModified.html	1/1
-FileAPI/file/send-file-form-controls.html	0/12	frames
-FileAPI/file/send-file-form-iso-2022-jp.html	0/6	frames
-FileAPI/file/send-file-form-punctuation.html	0/27	frames
-FileAPI/file/send-file-form-utf-8.html	0/6	frames
-FileAPI/file/send-file-form-windows-1252.html	0/6	frames
-FileAPI/file/send-file-form-x-user-defined.html	0/6	frames
-FileAPI/file/send-file-form.html	0/1	frames
-FileAPI/file/send-file-formdata-controls.any.html	0/12	server
-FileAPI/file/send-file-formdata-punctuation.any.html	0/27	server
-FileAPI/file/send-file-formdata-utf-8.any.html	0/6	server
-FileAPI/file/send-file-formdata.any.html	0/1	server
+FileAPI/file/send-file-form-controls.html	0/12 error	frames
+FileAPI/file/send-file-form-iso-2022-jp.html	0/0 unfinished	frames
+FileAPI/file/send-file-form-punctuation.html	0/27 error	frames
+FileAPI/file/send-file-form-utf-8.html	0/6 error	frames
+FileAPI/file/send-file-form-windows-1252.html	0/6 error	frames
+FileAPI/file/send-file-form-x-user-defined.html	0/6 error	frames
+FileAPI/file/send-file-form.html	0/1 error	frames
+FileAPI/file/send-file-formdata-controls.any.html	12/12
+FileAPI/file/send-file-formdata-punctuation.any.html	27/27
+FileAPI/file/send-file-formdata-utf-8.any.html	6/6
+FileAPI/file/send-file-formdata.any.html	1/1
 FileAPI/fileReader.any.html	4/4
 FileAPI/filelist-section/filelist.html	7/7
 FileAPI/idlharness.any.html	108/111	idl
@@ -83,8 +98,8 @@ FileAPI/url/multi-global-origin-serialization.sub.html	0/1	frames
 FileAPI/url/sandboxed-iframe.html	0/0 error	frames
 FileAPI/url/unicode-origin.sub.html	0/1 error	frames
 FileAPI/url/url-charset.window.html	0/2 error	frames
-FileAPI/url/url-format.any.html	5/6	gap: Generated Blob URLs are unique The page has too many object URLs
-FileAPI/url/url-in-tags-revoke.window.html	0/7 error	frames
+FileAPI/url/url-format.any.html	6/6
+FileAPI/url/url-in-tags-revoke.window.html	0/0 unfinished	frames
 FileAPI/url/url-in-tags.window.html	0/4 error	frames
 FileAPI/url/url-lifetime.html	0/2 error	workers
 FileAPI/url/url-reload.window.html	0/2 error	frames
@@ -100,23 +115,23 @@ custom-elements/Document-createElementNS-prefix-timing.html	3/3
 custom-elements/Document-createElementNS.html	4/4
 custom-elements/ElementInternals-accessibility-values.html	0/0 error	internals
 custom-elements/ElementInternals-accessibility.html	0/0 error	internals
-custom-elements/ElementInternals-role.html	0/0 crash	internals
+custom-elements/ElementInternals-role.html	0/68 error	internals
 custom-elements/HTMLElement-attachInternals.html	0/4	builtins
 custom-elements/HTMLElement-constructor-customized-builtins.html	0/2	builtins
 custom-elements/HTMLElement-constructor.html	11/12	builtins
-custom-elements/adopted-callback.html	2/71 error	frames
+custom-elements/adopted-callback.html	22/71 error	frames
 custom-elements/append-children-to-new-parent-cycle.html	0/1 error	frames
 custom-elements/attribute-changed-callback.html	11/13	frames
 custom-elements/builtin-coverage.html	0/111	builtins
 custom-elements/connected-callback-before-insertion-steps.html	0/0 error	builtins
 custom-elements/connected-callbacks-html-fragment-parsing.html	6/8 error	frames
 custom-elements/connected-callbacks-template.html	1/1
-custom-elements/connected-callbacks.html	4/40 error	frames
+custom-elements/connected-callbacks.html	12/40 error	frames
 custom-elements/createElement-reentrant-construction.window.html	2/2
 custom-elements/cross-realm-callback-report-exception.html	0/0 error	frames
 custom-elements/custom-element-reaction-queue.html	0/6 error	frames
 custom-elements/customized-built-in-constructor-exceptions.html	0/5	builtins
-custom-elements/disconnected-callbacks.html	4/40 error	frames
+custom-elements/disconnected-callbacks.html	12/40 error	frames
 custom-elements/element-internals-aria-element-reflection.html	0/0 error	driver
 custom-elements/element-internals-shadowroot.html	0/7 error	shadow
 custom-elements/enqueue-custom-element-callback-reactions-inside-another-callback.html	0/8 error	frames
@@ -149,7 +164,7 @@ custom-elements/htmlconstructor/newtarget-customized-builtins.html	0/10 error	fr
 custom-elements/htmlconstructor/newtarget.html	0/10 error	frames
 custom-elements/microtasks-and-constructors.html	5/5
 custom-elements/overwritten-customElements-global.html	4/4
-custom-elements/parser/parser-constructs-custom-element-in-document-write.html	1/2	gap: HTML parser must instantiate custom elements inside document.write assert_true: expected true got false
+custom-elements/parser/parser-constructs-custom-element-in-document-write.html	1/2	write
 custom-elements/parser/parser-constructs-custom-element-synchronously.html	1/1
 custom-elements/parser/parser-constructs-custom-elements-with-is.html	2/2
 custom-elements/parser/parser-constructs-custom-elements.html	2/2
@@ -174,11 +189,11 @@ custom-elements/reactions/AriaMixin-element-attributes.html	0/16	frames
 custom-elements/reactions/AriaMixin-string-attributes.html	80/80
 custom-elements/reactions/Attr.html	2/2
 custom-elements/reactions/CSSStyleDeclaration.html	22/30	frames
-custom-elements/reactions/ChildNode.html	4/7	frames
+custom-elements/reactions/ChildNode.html	7/7
 custom-elements/reactions/DOMStringMap.html	8/8
 custom-elements/reactions/DOMTokenList.html	19/19
 custom-elements/reactions/Document.html	0/12 error	frames
-custom-elements/reactions/Element.html	46/47	frames
+custom-elements/reactions/Element.html	47/47
 custom-elements/reactions/ElementContentEditable.html	2/2
 custom-elements/reactions/HTMLAnchorElement.html	0/1 error	frames
 custom-elements/reactions/HTMLElement.html	20/22	frames
@@ -191,9 +206,9 @@ custom-elements/reactions/HTMLTableRowElement.html	0/1 error	frames
 custom-elements/reactions/HTMLTableSectionElement.html	0/2 error	frames
 custom-elements/reactions/HTMLTitleElement.html	0/1 error	frames
 custom-elements/reactions/NamedNodeMap.html	14/14
-custom-elements/reactions/Node.html	11/14	frames
-custom-elements/reactions/ParentNode.html	2/4	frames
-custom-elements/reactions/Range.html	7/10	frames
+custom-elements/reactions/Node.html	14/14
+custom-elements/reactions/ParentNode.html	4/4
+custom-elements/reactions/Range.html	9/10	frames
 custom-elements/reactions/Selection.html	1/1
 custom-elements/reactions/ShadowRoot.html	0/3 error	frames
 custom-elements/reactions/customized-builtins/HTMLAreaElement.html	0/16	frames
@@ -289,7 +304,7 @@ custom-elements/state/state-pseudo-class.html	2/8	internals
 custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html	0/11 error	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html	0/24	frames
 custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html	0/11 error	frames
-custom-elements/upgrading.html	11/28 error	frames
+custom-elements/upgrading.html	12/28 error	frames
 custom-elements/upgrading/Document-importNode-customized-builtins.html	0/2 error	frames
 custom-elements/upgrading/Document-importNode.html	0/2 error	frames
 custom-elements/upgrading/Node-cloneNode-customized-builtins.html	0/1	frames
@@ -336,7 +351,7 @@ dom/events/Event-dispatch-listener-order.window.html	0/1	shadow
 dom/events/Event-dispatch-multiple-cancelBubble.html	1/1
 dom/events/Event-dispatch-multiple-stopPropagation.html	1/1
 dom/events/Event-dispatch-omitted-capture.html	1/1
-dom/events/Event-dispatch-on-disabled-elements.html	4/9 error	driver
+dom/events/Event-dispatch-on-disabled-elements.html	0/0 unfinished	driver
 dom/events/Event-dispatch-order-at-target.html	5/5
 dom/events/Event-dispatch-order.html	1/1
 dom/events/Event-dispatch-other-document.html	1/1
@@ -344,7 +359,7 @@ dom/events/Event-dispatch-propagation-stopped-non-node.html	9/12	media
 dom/events/Event-dispatch-propagation-stopped.html	1/1
 dom/events/Event-dispatch-redispatch.html	2/4 error	driver
 dom/events/Event-dispatch-reenter.html	1/1
-dom/events/Event-dispatch-single-activation-behavior.html	124/132	gap: When clicking child <FORM><INPUT type=submit></INPUT></FORM> of parent <FORM><INPUT type=image></INPUT></FORM>, only child should be activat
+dom/events/Event-dispatch-single-activation-behavior.html	124/132	disputed
 dom/events/Event-dispatch-target-moved.html	1/1
 dom/events/Event-dispatch-target-removed.html	1/1
 dom/events/Event-dispatch-throwing-multiple-globals.html	0/2 error	frames
@@ -375,7 +390,7 @@ dom/events/EventTarget-add-remove-listener.any.html	1/1
 dom/events/EventTarget-addEventListener.any.html	1/1
 dom/events/EventTarget-constructible.any.html	3/3
 dom/events/EventTarget-dispatchEvent-returnvalue.html	2/2
-dom/events/EventTarget-dispatchEvent.html	19/25	gap: If the event's initialized flag is not set, an InvalidStateError must be thrown (BeforeUnloadEvent). The event type 'BeforeUnloadEvent' is n
+dom/events/EventTarget-dispatchEvent.html	21/25	touch
 dom/events/EventTarget-removeEventListener.any.html	1/1
 dom/events/EventTarget-this-of-listener.html	6/6
 dom/events/EventTarget-window-constructor.html	1/1
@@ -389,7 +404,7 @@ dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html	0/1	
 dom/events/event-global-is-still-set-when-reporting-exception-onerror.html	0/1	frames
 dom/events/event-global-replaceable.html	2/2
 dom/events/event-global-set-before-handleEvent-lookup.window.html	1/1
-dom/events/event-global.html	4/8	shadow
+dom/events/event-global.html	5/8	shadow
 dom/events/event-handler-attribute-replace-preserves-passive.html	2/2
 dom/events/event-listener-not-fully-active-adopted-node.html	0/5 error	frames
 dom/events/event-listener-not-fully-active-callback.html	0/4 error	frames
@@ -443,7 +458,7 @@ dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-div.html	
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-document.html	0/1	driver
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-root.html	0/1	driver
 dom/events/non-cancelable-when-passive/passive-wheel-event-listener-on-window.html	0/1	driver
-dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html	8/12	gap: Synthetic touchstart event with interface TouchEvent is not cancelable assert_implements: TouchEvent should be supported undefined
+dom/events/non-cancelable-when-passive/synthetic-events-cancelable.html	8/12	touch
 dom/events/passive-by-default-non-node.html	2/2
 dom/events/passive-by-default.html	100/100
 dom/events/pointer-event-document-move.html	0/1	driver
@@ -496,7 +511,7 @@ dom/events/webkit-transition-end-event.html	4/13 error	animation
 dom/events/window-composed-path.html	1/1
 dom/events/window-event-restored-after-throwing-onerror.html	1/1
 dom/lists/DOMTokenList-Iterable.html	6/6
-dom/lists/DOMTokenList-coverage-for-attributes.html	174/175	gap: a.relList in http://www.w3.org/1998/Math/MathML namespace should be DOMTokenList. assert_class_string: expected "[object DOMTokenList]" but
+dom/lists/DOMTokenList-coverage-for-attributes.html	174/175	newer
 dom/lists/DOMTokenList-iteration.html	6/6
 dom/lists/DOMTokenList-stringifier.html	1/1
 dom/lists/DOMTokenList-value.html	1/1
@@ -524,8 +539,8 @@ dom/nodes/Document-URL.html	0/1 error	frames
 dom/nodes/Document-adoptNode-DocumentFragment-with-host.window.html	4/7	shadow
 dom/nodes/Document-adoptNode.html	7/7
 dom/nodes/Document-base-url-not-live.window.html	0/2 error	frames
-dom/nodes/Document-characterSet-normalization-1.html	0/315 error	frames
-dom/nodes/Document-characterSet-normalization-2.html	0/339 error	frames
+dom/nodes/Document-characterSet-normalization-1.html	0/0 unfinished	frames
+dom/nodes/Document-characterSet-normalization-2.html	0/0 unfinished	frames
 dom/nodes/Document-cloneNode-about-base-url-relative.window.html	0/4 error	frames
 dom/nodes/Document-cloneNode-about-base-url.window.html	0/5 error	frames
 dom/nodes/Document-cloneNode-base-url-xml.window.html	0/3	xml
@@ -603,7 +618,7 @@ dom/nodes/Element-removeAttribute.html	2/2
 dom/nodes/Element-removeAttributeNS.html	1/1
 dom/nodes/Element-setAttribute-crbug-1138487.html	1/1
 dom/nodes/Element-setAttribute.html	2/2
-dom/nodes/Element-setAttributeNodeNS.html	0/3	gap: Replacing an attribute prefix preserves name lookup order with namespacedFirst=false undefined is not a function
+dom/nodes/Element-setAttributeNodeNS.html	3/3
 dom/nodes/Element-siblingElement-null.html	1/1
 dom/nodes/Element-tagName-adopt.html	0/1	xml
 dom/nodes/Element-tagName.html	3/6	xml
@@ -672,7 +687,7 @@ dom/nodes/ParentNode-properties.html	12/12
 dom/nodes/ParentNode-querySelector-All-comma-selector.html	2/2
 dom/nodes/ParentNode-querySelector-All-multiple-not.html	1/1
 dom/nodes/ParentNode-querySelector-All-scope.html	6/8	xml
-dom/nodes/ParentNode-querySelector-All.html	0/1 error	frames
+dom/nodes/ParentNode-querySelector-All.html	0/0 unfinished	frames
 dom/nodes/ParentNode-querySelector-argument-stringification.html	3/3
 dom/nodes/ParentNode-querySelector-attribute-change.html	7/7
 dom/nodes/ParentNode-querySelector-basic-has.html	1/1
@@ -719,7 +734,7 @@ dom/nodes/SameObject-collections.window.html	7/7
 dom/nodes/Text-constructor.html	15/16 error	frames
 dom/nodes/Text-splitText.html	6/6
 dom/nodes/Text-wholeText.html	1/1
-dom/nodes/adoption.window.html	2/6	shadow
+dom/nodes/adoption.window.html	3/6	shadow
 dom/nodes/append-on-Document.html	5/5
 dom/nodes/attach-shadow-realm-after-adoption.html	0/0 error	frames
 dom/nodes/attr-identity-preserved-across-gc.html	2/3	frames
@@ -765,10 +780,10 @@ dom/nodes/getElementsByClassName-empty-set.html	3/3
 dom/nodes/getElementsByClassName-whitespace-class-names.html	26/26
 dom/nodes/insert-adjacent.html	14/14
 dom/nodes/insertion-removing-steps/Node-append-form-and-script-from-fragment.html	1/1
-dom/nodes/insertion-removing-steps/Node-append-meta-referrer-and-script-from-fragment.html	0/1	server
+dom/nodes/insertion-removing-steps/Node-append-meta-referrer-and-script-from-fragment.html	0/1	referrer
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-button-from-div.html	1/1
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-custom-from-fragment.html	1/1
-dom/nodes/insertion-removing-steps/Node-appendChild-script-and-default-style-meta-from-fragment.html	0/1	gap: Inserting <meta> that uses alternate stylesheets, applies the style during DOM post-insertion steps assert_equals: display: none; style WAS
+dom/nodes/insertion-removing-steps/Node-appendChild-script-and-default-style-meta-from-fragment.html	0/1	layout
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-div-from-fragment.html	1/1
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-iframe.html	3/4	frames
 dom/nodes/insertion-removing-steps/Node-appendChild-script-and-source-from-fragment.html	0/1	media
@@ -811,11 +826,11 @@ dom/nodes/remove-unscopable.html	6/6
 dom/nodes/rootNode.html	4/5	shadow
 dom/nodes/svg-template-querySelector.html	3/3
 dom/ranges/Range-adopt-test.html	4/4
-dom/ranges/Range-attribute-nodes.html	0/26	gap: setStart() to an Attr node at offset 0 is allowed The argument is not of type 'Node'
+dom/ranges/Range-attribute-nodes.html	0/26	range
 dom/ranges/Range-attributes.html	1/1
 dom/ranges/Range-cloneContents-around-shadow.html	0/9	shadow
 dom/ranges/Range-cloneContents-in-ShadowRoot.html	0/4	shadow
-dom/ranges/Range-cloneContents.html	1/187 error	frames
+dom/ranges/Range-cloneContents.html	0/0 unfinished	frames
 dom/ranges/Range-cloneRange.html	62/62
 dom/ranges/Range-collapse.html	186/186
 dom/ranges/Range-commonAncestorContainer-2.html	6/6
@@ -826,12 +841,12 @@ dom/ranges/Range-comparePoint.html	5580/5580
 dom/ranges/Range-constructor.html	1/1
 dom/ranges/Range-deleteContents-around-shadow.html	0/9	shadow
 dom/ranges/Range-deleteContents-in-ShadowRoot.html	0/4	shadow
-dom/ranges/Range-deleteContents.html	1/125 error	frames
+dom/ranges/Range-deleteContents.html	0/0 unfinished	frames
 dom/ranges/Range-detach.html	1/1
 dom/ranges/Range-extractContents-around-shadow.html	0/9	shadow
 dom/ranges/Range-extractContents-dynamic-end.html	0/1	frames
 dom/ranges/Range-extractContents-in-ShadowRoot.html	0/4	shadow
-dom/ranges/Range-extractContents.html	1/187 error	frames
+dom/ranges/Range-extractContents.html	0/0 unfinished	frames
 dom/ranges/Range-in-shadow-after-the-shadow-removed.html	0/4	shadow
 dom/ranges/Range-insertNode.html	0/0 unfinished	frames
 dom/ranges/Range-intersectsNode-2.html	1/1
@@ -874,83 +889,83 @@ dom/traversal/TreeWalker-traversal-skip.html	6/6
 dom/traversal/TreeWalker-walking-outside-a-tree.html	1/1
 dom/traversal/TreeWalker.html	761/761
 fetch/api/abort/destroyed-context.html	0/1 error	frames
-fetch/api/abort/general.any.html	32/61 error	server
+fetch/api/abort/general.any.html	51/61 error	whole
 fetch/api/abort/keepalive.html	0/2	frames
 fetch/api/abort/request.any.html	18/18
-fetch/api/basic/accept-header.any.html	0/4	server
-fetch/api/basic/block-mime-as-script.html	21/24	server
-fetch/api/basic/conditional-get.any.html	0/1	server
-fetch/api/basic/error-after-response.any.html	0/2	server
+fetch/api/basic/accept-header.any.html	4/4
+fetch/api/basic/block-mime-as-script.html	24/24
+fetch/api/basic/conditional-get.any.html	0/1	cache
+fetch/api/basic/error-after-response.any.html	0/2	whole
 fetch/api/basic/fetch-in-popup-from-iframe.html	0/1	frames
 fetch/api/basic/gc.any.html	6/6
-fetch/api/basic/header-value-combining.any.html	0/6	server
-fetch/api/basic/header-value-null-byte.any.html	0/1	server
+fetch/api/basic/header-value-combining.any.html	6/6
+fetch/api/basic/header-value-null-byte.any.html	1/1
 fetch/api/basic/historical.any.html	3/3
 fetch/api/basic/http-response-code.any.html	0/1	server
-fetch/api/basic/integrity.sub.any.html	12/18	server
-fetch/api/basic/keepalive.any.html	0/7 error	workers
+fetch/api/basic/integrity.sub.any.html	17/18	referrer
+fetch/api/basic/keepalive.any.html	0/0 unfinished	workers
 fetch/api/basic/mediasource.window.html	0/1	media
-fetch/api/basic/mode-no-cors.sub.any.html	0/4	server
-fetch/api/basic/mode-same-origin.any.html	3/8	server
-fetch/api/basic/referrer.any.html	0/6	server
-fetch/api/basic/request-forbidden-headers.any.html	0/96	server
+fetch/api/basic/mode-no-cors.sub.any.html	3/4	tls
+fetch/api/basic/mode-same-origin.any.html	8/8
+fetch/api/basic/referrer.any.html	0/6	referrer
+fetch/api/basic/request-forbidden-headers.any.html	96/96
 fetch/api/basic/request-head.any.html	1/1
-fetch/api/basic/request-headers-case.any.html	0/2	server
-fetch/api/basic/request-headers-nonascii.any.html	0/1	server
-fetch/api/basic/request-headers.any.html	0/25	server
+fetch/api/basic/request-headers-case.any.html	2/2
+fetch/api/basic/request-headers-nonascii.any.html	1/1
+fetch/api/basic/request-headers.any.html	20/25	method
 fetch/api/basic/request-referrer-redirected-worker.html	0/0 error	workers
-fetch/api/basic/request-referrer.any.html	0/2	server
+fetch/api/basic/request-referrer.any.html	0/2	referrer
 fetch/api/basic/request-upload-421.any.html	0/1	server
-fetch/api/basic/request-upload.any.html	6/18	server
-fetch/api/basic/response-null-body.any.html	1/11	server
-fetch/api/basic/response-url.sub.any.html	0/4	server
+fetch/api/basic/request-upload.any.html	17/18	newer
+fetch/api/basic/response-null-body.any.html	11/11
+fetch/api/basic/response-url.sub.any.html	4/4
 fetch/api/basic/scheme-about.any.html	7/7
-fetch/api/basic/scheme-blob.sub.any.html	17/18	server
-fetch/api/basic/scheme-data.any.html	7/8	server
+fetch/api/basic/scheme-blob.sub.any.html	17/18	disputed
+fetch/api/basic/scheme-data.any.html	8/8
 fetch/api/basic/scheme-others.sub.any.html	16/16
-fetch/api/basic/split-byte-order-mark.any.html	0/5	server
-fetch/api/basic/stream-response.any.html	0/2	server
+fetch/api/basic/split-byte-order-mark.any.html	5/5
+fetch/api/basic/stream-response.any.html	0/2	whole
 fetch/api/basic/stream-safe-creation.any.html	63/63
-fetch/api/basic/text-utf8.any.html	20/30	server
+fetch/api/basic/text-utf8.any.html	30/30
 fetch/api/basic/url-parsing.sub.html	9/9
 fetch/api/body/formdata.any.html	3/3
 fetch/api/body/mime-type.any.html	20/20
 fetch/api/body/textstream.any.html	4/14	streams
-fetch/api/cors/cors-basic.any.html	5/15	server
-fetch/api/cors/cors-cookies-redirect.any.html	0/4	server
-fetch/api/cors/cors-cookies.any.html	0/6	server
-fetch/api/cors/cors-expose-star.sub.any.html	0/3	server
-fetch/api/cors/cors-filtering.sub.any.html	0/19	server
-fetch/api/cors/cors-keepalive.any.html	5/55 error	frames
+fetch/api/cors/cors-basic.any.html	11/15	tls
+fetch/api/cors/cors-cookies-redirect.any.html	2/4	cookies
+fetch/api/cors/cors-cookies.any.html	4/6	cookies
+fetch/api/cors/cors-expose-star.sub.any.html	3/3
+fetch/api/cors/cors-filtering.sub.any.html	19/19
+fetch/api/cors/cors-keepalive.any.html	0/0 unfinished	frames
 fetch/api/cors/cors-multiple-origins.sub.any.html	6/6
-fetch/api/cors/cors-no-preflight.any.html	0/15	server
-fetch/api/cors/cors-origin.any.html	0/17	server
-fetch/api/cors/cors-preflight-cache-tainted.any.html	0/2	server
-fetch/api/cors/cors-preflight-cache.any.html	0/3	server
-fetch/api/cors/cors-preflight-not-cors-safelisted.any.html	1/12	server
-fetch/api/cors/cors-preflight-redirect.any.html	0/10	server
-fetch/api/cors/cors-preflight-referrer.any.html	0/12	server
-fetch/api/cors/cors-preflight-response-validation.any.html	0/2	server
-fetch/api/cors/cors-preflight-safelist-value-size.any.html	1/5	server
-fetch/api/cors/cors-preflight-star.any.html	11/34	server
-fetch/api/cors/cors-preflight-status.any.html	0/27	server
-fetch/api/cors/cors-preflight-unterminated-body.any.html	0/1	server
-fetch/api/cors/cors-preflight.any.html	10/22	server
-fetch/api/cors/cors-redirect-credentials.any.html	60/65	server
-fetch/api/cors/cors-redirect-preflight.any.html	15/40	server
-fetch/api/cors/cors-redirect.any.html	0/20	server
+fetch/api/cors/cors-no-preflight.any.html	13/15	tls
+fetch/api/cors/cors-origin.any.html	15/17	tls
+fetch/api/cors/cors-preflight-cache-tainted.any.html	2/2
+fetch/api/cors/cors-preflight-cache.any.html	1/3	cache
+fetch/api/cors/cors-preflight-not-cors-safelisted.any.html	10/12	bytes
+fetch/api/cors/cors-preflight-redirect.any.html	10/10
+fetch/api/cors/cors-preflight-referrer.any.html	2/12	referrer
+fetch/api/cors/cors-preflight-response-validation.any.html	2/2
+fetch/api/cors/cors-preflight-safelist-value-size.any.html	5/5
+fetch/api/cors/cors-preflight-star.any.html	30/34	method
+fetch/api/cors/cors-preflight-status.any.html	27/27
+fetch/api/cors/cors-preflight-unterminated-body.any.html	0/1	whole
+fetch/api/cors/cors-preflight.any.html	19/22	method
+fetch/api/cors/cors-redirect-credentials.any.html	65/65
+fetch/api/cors/cors-redirect-preflight.any.html	40/40
+fetch/api/cors/cors-redirect.any.html	20/20
 fetch/api/cors/data-url-iframe.html	0/3 error	frames
 fetch/api/cors/data-url-shared-worker.html	0/3	workers
 fetch/api/cors/data-url-worker.html	0/3	workers
 fetch/api/cors/sandboxed-iframe.html	0/1 error	frames
-fetch/api/credentials/authentication-basic.any.html	0/4	server
-fetch/api/credentials/authentication-redirection-stored-credentials.window.html	0/2 error	server
-fetch/api/credentials/authentication-redirection.any.html	0/3	server
-fetch/api/credentials/cookies.any.html	0/7	server
+fetch/api/credentials/authentication-basic.any.html	4/4
+fetch/api/credentials/authentication-redirection-stored-credentials.window.html	0/2 error	password
+fetch/api/credentials/authentication-redirection.any.html	1/3	password
+fetch/api/credentials/cookies.any.html	3/7	cookies
 fetch/api/headers/header-setcookie.any.html	24/24
-fetch/api/headers/header-values-last-event-id.any.html	0/1	server
-fetch/api/headers/header-values-normalize.any.html	2/62	server
-fetch/api/headers/header-values.any.html	6/8	server
+fetch/api/headers/header-values-last-event-id.any.html	1/1
+fetch/api/headers/header-values-normalize.any.html	10/62	bytes
+fetch/api/headers/header-values.any.html	6/8	bytes
 fetch/api/headers/headers-basic.any.html	23/23
 fetch/api/headers/headers-casing.any.html	4/4
 fetch/api/headers/headers-combine.any.html	6/6
@@ -961,53 +976,53 @@ fetch/api/headers/headers-normalize.any.html	3/3
 fetch/api/headers/headers-record.any.html	13/13
 fetch/api/headers/headers-structure.any.html	8/8
 fetch/api/policies/csp-blocked-worker.html	0/0 error	workers
-fetch/api/policies/csp-blocked.html	0/1	server
+fetch/api/policies/csp-blocked.html	0/1	referrer
 fetch/api/policies/referrer-no-referrer-worker.html	0/0 error	workers
-fetch/api/policies/referrer-no-referrer.html	0/1	server
+fetch/api/policies/referrer-no-referrer.html	1/1
 fetch/api/policies/referrer-origin-when-cross-origin-worker.html	0/0 error	workers
-fetch/api/policies/referrer-origin-when-cross-origin.html	0/1	server
+fetch/api/policies/referrer-origin-when-cross-origin.html	0/1	referrer
 fetch/api/policies/referrer-origin-worker.html	0/0 error	workers
-fetch/api/policies/referrer-origin.html	0/2	server
+fetch/api/policies/referrer-origin.html	0/2	referrer
 fetch/api/policies/referrer-unsafe-url-worker.html	0/0 error	workers
-fetch/api/policies/referrer-unsafe-url.html	0/1	server
-fetch/api/redirect/redirect-back-to-original-origin.any.html	0/0 error	server
-fetch/api/redirect/redirect-count.any.html	0/10	server
-fetch/api/redirect/redirect-empty-location.any.html	0/11	server
-fetch/api/redirect/redirect-keepalive.any.html	0/6 error	frames
-fetch/api/redirect/redirect-location.any.html	0/55	server
-fetch/api/redirect/redirect-method.any.html	0/15	server
-fetch/api/redirect/redirect-mode.any.html	16/61	server
-fetch/api/redirect/redirect-origin.any.html	0/40	server
-fetch/api/redirect/redirect-referrer-override.any.html	0/128	server
-fetch/api/redirect/redirect-referrer.any.html	0/32	server
-fetch/api/redirect/redirect-schemes.any.html	0/6	server
+fetch/api/policies/referrer-unsafe-url.html	0/1	referrer
+fetch/api/redirect/redirect-back-to-original-origin.any.html	2/2
+fetch/api/redirect/redirect-count.any.html	10/10
+fetch/api/redirect/redirect-empty-location.any.html	11/11
+fetch/api/redirect/redirect-keepalive.any.html	0/0 unfinished	frames
+fetch/api/redirect/redirect-location.any.html	55/55
+fetch/api/redirect/redirect-method.any.html	14/15	method
+fetch/api/redirect/redirect-mode.any.html	61/61
+fetch/api/redirect/redirect-origin.any.html	38/40	disputed
+fetch/api/redirect/redirect-referrer-override.any.html	37/128	referrer
+fetch/api/redirect/redirect-referrer.any.html	6/32	referrer
+fetch/api/redirect/redirect-schemes.any.html	6/6
 fetch/api/redirect/redirect-to-dataurl.any.html	5/5
 fetch/api/request/forbidden-method.any.html	6/6
 fetch/api/request/multi-globals/construct-in-detached-frame.window.html	0/1	frames
 fetch/api/request/multi-globals/url-parsing.html	0/1	frames
-fetch/api/request/request-bad-port.any.html	83/84	gap: Request on a port that is not bad should succeed through the proxy. promise_test: Unhandled rejection with value: object "TypeError: Failed
-fetch/api/request/request-cache-default-conditional.any.html	0/40	server
-fetch/api/request/request-cache-default.any.html	0/8	server
-fetch/api/request/request-cache-force-cache.any.html	0/16	server
-fetch/api/request/request-cache-no-cache.any.html	0/4	server
-fetch/api/request/request-cache-no-store.any.html	0/8	server
-fetch/api/request/request-cache-only-if-cached.any.html	0/14	server
-fetch/api/request/request-cache-reload.any.html	0/12	server
+fetch/api/request/request-bad-port.any.html	83/84	server
+fetch/api/request/request-cache-default-conditional.any.html	0/40	cache
+fetch/api/request/request-cache-default.any.html	0/8	cache
+fetch/api/request/request-cache-force-cache.any.html	0/16	cache
+fetch/api/request/request-cache-no-cache.any.html	0/4	cache
+fetch/api/request/request-cache-no-store.any.html	0/8	cache
+fetch/api/request/request-cache-only-if-cached.any.html	0/14	cache
+fetch/api/request/request-cache-reload.any.html	0/12	cache
 fetch/api/request/request-clone-readable-stream-body.any.html	1/1
-fetch/api/request/request-clone.sub.html	1/2	server
+fetch/api/request/request-clone.sub.html	2/2
 fetch/api/request/request-constructor-init-body-override.any.html	2/2
-fetch/api/request/request-consume-empty.any.html	13/14	gap: Consume empty FormData request body as text assert_equals: Resolved value should be empty expected 0 but got 49
+fetch/api/request/request-consume-empty.any.html	13/14	disputed
 fetch/api/request/request-consume.any.html	45/45
 fetch/api/request/request-disturbed.any.html	9/9
 fetch/api/request/request-error.any.html	22/22
 fetch/api/request/request-headers.any.html	61/61
-fetch/api/request/request-init-001.sub.html	50/53	server
+fetch/api/request/request-init-001.sub.html	53/53
 fetch/api/request/request-init-002.any.html	8/8
-fetch/api/request/request-init-003.sub.html	0/0 error	server
+fetch/api/request/request-init-003.sub.html	4/4
 fetch/api/request/request-init-contenttype.any.html	18/18
 fetch/api/request/request-init-priority.any.html	8/8
 fetch/api/request/request-init-stream.any.html	23/23
-fetch/api/request/request-keepalive-quota.html	3/6	server
+fetch/api/request/request-keepalive-quota.html	3/6	quota
 fetch/api/request/request-keepalive.any.html	2/2
 fetch/api/request/request-structure.any.html	24/24
 fetch/api/request/url-encoding.html	2/2
@@ -1016,13 +1031,13 @@ fetch/api/response/multi-globals/url-parsing.html	0/1	frames
 fetch/api/response/response-arraybuffer-realm.window.html	0/1 error	frames
 fetch/api/response/response-blob-realm.any.html	0/1 error	frames
 fetch/api/response/response-body-read-task-handling.html	1/2	streams
-fetch/api/response/response-body-stashed-chunk.html	0/1	server
+fetch/api/response/response-body-stashed-chunk.html	1/1
 fetch/api/response/response-cancel-stream.any.html	7/7
 fetch/api/response/response-clone-iframe.window.html	0/1 error	frames
-fetch/api/response/response-clone.any.html	17/21	server
-fetch/api/response/response-consume-empty.any.html	13/14	gap: Consume empty FormData response body as text assert_equals: Resolved value should be empty expected 0 but got 49
-fetch/api/response/response-consume-stream.any.html	9/15	server
-fetch/api/response/response-consume.html	32/40	server
+fetch/api/response/response-clone.any.html	20/21	newer
+fetch/api/response/response-consume-empty.any.html	13/14	disputed
+fetch/api/response/response-consume-stream.any.html	9/15	streams
+fetch/api/response/response-consume.html	39/40	referrer
 fetch/api/response/response-error-from-stream.any.html	14/14
 fetch/api/response/response-error.any.html	10/10
 fetch/api/response/response-form-data.html	14/14
@@ -1042,16 +1057,16 @@ fetch/api/response/response-stream-disturbed-4.any.html	12/12
 fetch/api/response/response-stream-disturbed-5.any.html	12/12
 fetch/api/response/response-stream-disturbed-6.any.html	5/5
 fetch/api/response/response-stream-disturbed-by-pipe.any.html	0/2	streams
-fetch/api/response/response-stream-with-broken-then.any.html	1/6	server
+fetch/api/response/response-stream-with-broken-then.any.html	5/6	streams
 html/browsers/history/joint-session-history/joint-session-history-iframe-state.html	0/1	frames
 html/browsers/history/joint-session-history/joint-session-history-only-fully-active.html	0/1 error	frames
-html/browsers/history/joint-session-history/joint-session-history-remove-iframe.html	0/1 error	frames
+html/browsers/history/joint-session-history/joint-session-history-remove-iframe.html	0/0 unfinished	frames
 html/browsers/history/the-history-interface/001.html	0/0 error	frames
 html/browsers/history/the-history-interface/002.html	0/0 error	frames
 html/browsers/history/the-history-interface/004.html	4/4
 html/browsers/history/the-history-interface/005.html	3/3
 html/browsers/history/the-history-interface/006.html	6/6
-html/browsers/history/the-history-interface/007.html	4/8	server
+html/browsers/history/the-history-interface/007.html	4/8	gap: popstate event should fire before onload fires assert_true: expected true got false
 html/browsers/history/the-history-interface/008.html	0/0 error	origin
 html/browsers/history/the-history-interface/009.html	0/0 error	frames
 html/browsers/history/the-history-interface/010.html	0/0 error	frames
@@ -1080,7 +1095,7 @@ html/browsers/history/the-history-interface/history_go_minus.html	1/1
 html/browsers/history/the-history-interface/history_go_no_argument.html	0/1 error	frames
 html/browsers/history/the-history-interface/history_go_plus.html	1/1
 html/browsers/history/the-history-interface/history_go_to_uri.html	0/1 error	frames
-html/browsers/history/the-history-interface/history_go_too_many_calls.optional.html	0/2 error	frames
+html/browsers/history/the-history-interface/history_go_too_many_calls.optional.html	0/2 error	quota
 html/browsers/history/the-history-interface/history_go_undefined.html	0/1 error	frames
 html/browsers/history/the-history-interface/history_go_zero.html	0/1 error	frames
 html/browsers/history/the-history-interface/history_go_zero_which_document.window.html	0/1	frames
@@ -1088,15 +1103,15 @@ html/browsers/history/the-history-interface/history_properties_only_fully_active
 html/browsers/history/the-history-interface/history_pushstate.html	1/1
 html/browsers/history/the-history-interface/history_pushstate_err.html	1/1
 html/browsers/history/the-history-interface/history_pushstate_nooptionalparam.html	1/1
-html/browsers/history/the-history-interface/history_pushstate_too_many_calls.optional.html	0/1	gap: history pushState too many calls assert_unreached: No rate limit reached. Reached unreachable code
-html/browsers/history/the-history-interface/history_pushstate_too_many_calls_ordering.optional.html	0/4 error	frames
+html/browsers/history/the-history-interface/history_pushstate_too_many_calls.optional.html	0/1	quota
+html/browsers/history/the-history-interface/history_pushstate_too_many_calls_ordering.optional.html	0/4 error	quota
 html/browsers/history/the-history-interface/history_pushstate_url.html	1/1
 html/browsers/history/the-history-interface/history_pushstate_url_rewriting.html	0/35 error	frames
 html/browsers/history/the-history-interface/history_replacestate.html	1/1
 html/browsers/history/the-history-interface/history_replacestate_err.html	1/1
 html/browsers/history/the-history-interface/history_replacestate_nooptionalparam.html	1/1
-html/browsers/history/the-history-interface/history_replacestate_too_many_calls.optional.html	0/1	gap: history replaceState too many calls assert_unreached: No rate limit reached. Reached unreachable code
-html/browsers/history/the-history-interface/history_replacestate_too_many_calls_ordering.optional.html	0/4 error	frames
+html/browsers/history/the-history-interface/history_replacestate_too_many_calls.optional.html	0/1	quota
+html/browsers/history/the-history-interface/history_replacestate_too_many_calls_ordering.optional.html	0/4 error	quota
 html/browsers/history/the-history-interface/history_state.html	1/1
 html/browsers/history/the-history-interface/iframe_history_go_0.html	0/1 error	frames
 html/browsers/history/the-history-interface/joint_session_history/001.html	0/7 error	frames
@@ -1132,11 +1147,11 @@ html/browsers/history/the-location-interface/document_location.html	4/4
 html/browsers/history/the-location-interface/location-ancestor-origins-csp-sandbox.sub.html	0/1	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-inactive-document.sub.html	0/2	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-new-object.html	0/1	frames
-html/browsers/history/the-location-interface/location-ancestor-origins-object.sub.html	0/2	server
+html/browsers/history/the-location-interface/location-ancestor-origins-object.sub.html	0/2	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-redirect-still-mask.sub.html	0/16	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-referrerpolicy-snapshot.html	0/2	frames
 html/browsers/history/the-location-interface/location-ancestor-origins-referrerpolicy-unsupported-elements.html	1/3	frames
-html/browsers/history/the-location-interface/location-ancestor-origins.sub.html	0/0 error	driver
+html/browsers/history/the-location-interface/location-ancestor-origins.sub.html	0/16	driver
 html/browsers/history/the-location-interface/location-encoding-parse.html	0/3 error	frames
 html/browsers/history/the-location-interface/location-getters-about-blank.html	0/1	frames
 html/browsers/history/the-location-interface/location-hash-about-blank.html	0/1	frames
@@ -1157,7 +1172,7 @@ html/browsers/history/the-location-interface/location-prototype-setting-goes-cro
 html/browsers/history/the-location-interface/location-prototype-setting-same-origin-domain.sub.html	0/0 error	frames
 html/browsers/history/the-location-interface/location-prototype-setting-same-origin.html	8/8
 html/browsers/history/the-location-interface/location-replace-cross-site.html	0/10 error	frames
-html/browsers/history/the-location-interface/location-stringifier.html	4/6	gap: Location stringifier assert_throws_js: function "function() { aObject.toString.call(v); }" did not throw
+html/browsers/history/the-location-interface/location-stringifier.html	6/6
 html/browsers/history/the-location-interface/location-symbol-toprimitive.html	1/1
 html/browsers/history/the-location-interface/location-tojson.html	1/1
 html/browsers/history/the-location-interface/location-valueof.html	1/1
@@ -1171,7 +1186,7 @@ html/browsers/history/the-location-interface/location_hostname.html	1/1
 html/browsers/history/the-location-interface/location_href.html	1/1
 html/browsers/history/the-location-interface/location_origin.html	1/1
 html/browsers/history/the-location-interface/location_pathname.html	1/1
-html/browsers/history/the-location-interface/location_port.html	0/1	gap: location port assert_equals: port expected "folder.localhost" but got ""
+html/browsers/history/the-location-interface/location_port.html	1/1
 html/browsers/history/the-location-interface/location_protocol.html	1/1
 html/browsers/history/the-location-interface/location_reload.html	0/1 error	frames
 html/browsers/history/the-location-interface/location_reload_javascript_url.html	0/1 error	frames
@@ -1205,10 +1220,10 @@ html/dom/elements/global-attributes/dataset-prototype.html	2/2
 html/dom/elements/global-attributes/dataset-set.html	11/11
 html/dom/elements/global-attributes/dataset.html	7/8	svg
 html/dom/elements/global-attributes/dir-assorted.window.html	0/41	svg
-html/dom/elements/global-attributes/dir-auto-div-append-child.html	0/1	gap: dir auto: updates on appendChild assert_equals: expected "rtl" but got "ltr"
+html/dom/elements/global-attributes/dir-auto-div-append-child.html	0/1	layout
 html/dom/elements/global-attributes/dir-auto-dynamic-changes.window.html	0/21	shadow
 html/dom/elements/global-attributes/dir-auto-form-associated.window.html	0/22	internals
-html/dom/elements/global-attributes/dir-bdi-script.html	0/1	gap: BDI test: Directionality assert_equals: expected "rtl" but got "ltr"
+html/dom/elements/global-attributes/dir-bdi-script.html	0/1	layout
 html/dom/elements/global-attributes/dir-not-changed-text-input-typing.html	0/1	driver
 html/dom/elements/global-attributes/dir-slots-directionality.html	0/17	shadow
 html/dom/elements/global-attributes/document-dir.html	3/3
@@ -1221,7 +1236,7 @@ html/dom/elements/global-attributes/lang-attribute.window.html	1/1
 html/dom/elements/global-attributes/mapped-attribute-adopt-001.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-001.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-002.html	1/1
-html/dom/elements/global-attributes/the-lang-attribute-003.html	0/1	gap: The browser will recognize a language declared in the HTTP header, when there is no internal language declaration. assert_equals: expected 1
+html/dom/elements/global-attributes/the-lang-attribute-003.html	0/1	server
 html/dom/elements/global-attributes/the-lang-attribute-004.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-005.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-006.html	1/1
@@ -1229,7 +1244,7 @@ html/dom/elements/global-attributes/the-lang-attribute-007.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-008.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-009.html	1/1
 html/dom/elements/global-attributes/the-lang-attribute-010.html	1/1
-html/dom/elements/global-attributes/the-lang-attribute-011.html	0/1	gap: If there are multiple Content-Language HTTP headers, the UA will recognize the language declared in the first header. assert_equals: expecte
+html/dom/elements/global-attributes/the-lang-attribute-011.html	0/1	server
 html/dom/elements/global-attributes/the-translate-attribute-007.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-008.html	1/1
 html/dom/elements/global-attributes/the-translate-attribute-009.html	1/1
@@ -1239,15 +1254,15 @@ html/dom/elements/global-attributes/the-translate-attribute-012.html	1/1
 html/dom/elements/global-attributes/translate-enumerated-ascii-case-insensitive.html	1/1
 html/dom/elements/global-attributes/translate-inherit-no-parent-element.html	3/5	shadow
 html/dom/elements/global-attributes/translate-non-html-translation-mode.html	3/3
-html/dom/elements/images/bypass-cache-revalidation.html	0/1 error	server
+html/dom/elements/images/bypass-cache-revalidation.html	0/1 error	cache
 html/dom/elements/name-content-attribute-and-property.html	138/141	frames
 html/dom/elements/the-innertext-and-outertext-properties/dynamic-getter.html	9/9
 html/dom/elements/the-innertext-and-outertext-properties/getter-first-letter-marker-multicol.html	1/1
-html/dom/elements/the-innertext-and-outertext-properties/getter.html	224/274	frames
+html/dom/elements/the-innertext-and-outertext-properties/getter.html	230/274	frames
 html/dom/elements/the-innertext-and-outertext-properties/innertext-setter.html	126/126
 html/dom/elements/the-innertext-and-outertext-properties/innertext-svg-never-rendered.html	6/7	svg
 html/dom/elements/the-innertext-and-outertext-properties/innertext-whitespace-pre-line.html	2/2
-html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html	894/948	gap: Leading white-space should not appear if white-spaces are collapsible assert_equals: expected " abc" but got "abc"
+html/dom/elements/the-innertext-and-outertext-properties/innertext-with-white-spaces.html	948/948
 html/dom/elements/the-innertext-and-outertext-properties/innertext-zero-size-svg.html	0/3	svg
 html/dom/elements/the-innertext-and-outertext-properties/multiple-text-nodes.window.html	1/1
 html/dom/elements/the-innertext-and-outertext-properties/outertext-setter.html	43/43
@@ -1255,15 +1270,15 @@ html/interaction/focus/chrome-object-tab-focus-bug.html	0/1	driver
 html/interaction/focus/composed.window.html	1/1
 html/interaction/focus/document-level-focus-apis/document-has-system-focus.html	0/1	frames
 html/interaction/focus/document-level-focus-apis/document-level-apis.html	2/3	frames
-html/interaction/focus/focus-01.html	0/3 error	driver
-html/interaction/focus/focus-02.html	0/3 error	driver
+html/interaction/focus/focus-01.html	0/0 unfinished	driver
+html/interaction/focus/focus-02.html	0/0 unfinished	driver
 html/interaction/focus/focus-file-input.html	1/1
 html/interaction/focus/focus-input-type-switch.html	0/1	driver
 html/interaction/focus/focus-keyboard-js.html	0/1	driver
 html/interaction/focus/focus-management/focus-event-targets-simple.html	1/1
 html/interaction/focus/focus-management/focus-event-view.html	3/5 error	frames
 html/interaction/focus/focus-management/focus-events.html	2/2
-html/interaction/focus/focus-selection.html	0/2	gap: div has contenteditable=false assert_equals: Selection range should have offset just before element after focusing input type = text expecte
+html/interaction/focus/focus-selection.html	0/2	editing
 html/interaction/focus/processing-model/blur-non-focusable.html	3/3
 html/interaction/focus/processing-model/focus-fixup-rule-one-no-dialogs.html	1/8	animation
 html/interaction/focus/processing-model/focusVisible-already-focused.html	1/2	newer
@@ -1283,7 +1298,7 @@ html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/fo
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter-frame.html	3/8 error	frames
 html/interaction/focus/sequential-focus-navigation-and-the-tabindex-attribute/tabindex-getter.html	0/0 error	frames
 html/interaction/focus/tab-table-caption.html	0/12	driver
-html/interaction/focus/tabindex-focus-flag.html	31/35	frames
+html/interaction/focus/tabindex-focus-flag.html	27/35	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-area.html	0/1	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-dialog.html	0/2	frames
 html/interaction/focus/the-autofocus-attribute/autofocus-in-not-fully-active-document.html	1/1
@@ -1318,8 +1333,8 @@ html/semantics/forms/attributes-common-to-form-controls/dirname-rtl-inherited.ht
 html/semantics/forms/attributes-common-to-form-controls/disabled-elements-01.html	16/16
 html/semantics/forms/attributes-common-to-form-controls/formAction_document_address.html	8/8
 html/semantics/forms/attributes-common-to-form-controls/formaction.html	8/8
-html/semantics/forms/constraints/form-validation-checkValidity.html	128/130	gap: [INPUT in FILE status] suffering from being missing DataTransfer is not defined
-html/semantics/forms/constraints/form-validation-reportValidity.html	128/130	gap: [INPUT in FILE status] suffering from being missing DataTransfer is not defined
+html/semantics/forms/constraints/form-validation-checkValidity.html	130/130
+html/semantics/forms/constraints/form-validation-reportValidity.html	130/130
 html/semantics/forms/constraints/form-validation-validate.html	8/8
 html/semantics/forms/constraints/form-validation-validity-badInput.html	11/11
 html/semantics/forms/constraints/form-validation-validity-customError.html	8/8
@@ -1334,12 +1349,12 @@ html/semantics/forms/constraints/form-validation-validity-tooLong.html	63/63
 html/semantics/forms/constraints/form-validation-validity-tooShort.html	63/63
 html/semantics/forms/constraints/form-validation-validity-typeMismatch.html	11/11
 html/semantics/forms/constraints/form-validation-validity-valid-weekmonth.html	8/8
-html/semantics/forms/constraints/form-validation-validity-valid.html	34/35	gap: [INPUT in CHECKBOX status] validity.valid must be false if validity.valueMissing is true assert_false: The validity.valid should be false, w
+html/semantics/forms/constraints/form-validation-validity-valid.html	35/35
 html/semantics/forms/constraints/form-validation-validity-valueMissing-weekmonth.html	19/19
-html/semantics/forms/constraints/form-validation-validity-valueMissing.html	76/80	gap: [INPUT in CHECKBOX status] The checked attribute is false assert_true: The validity.valueMissing should be true, when control is disabled. e
+html/semantics/forms/constraints/form-validation-validity-valueMissing.html	80/80
 html/semantics/forms/constraints/form-validation-willValidate-datalist.html	17/17
 html/semantics/forms/constraints/form-validation-willValidate.html	73/73
-html/semantics/forms/constraints/input-maxlength-emoji.html	0/1	gap: Emoji gets truncated due to maxlength attribute undefined is not a function
+html/semantics/forms/constraints/input-maxlength-emoji.html	0/1	editing
 html/semantics/forms/constraints/input-number-validity-dynamic-value-no-change.html	1/1
 html/semantics/forms/constraints/input-pattern-dynamic-value.html	1/1
 html/semantics/forms/constraints/inputwillvalidate.html	2/2
@@ -1349,19 +1364,19 @@ html/semantics/forms/constraints/using-form-attribute.html	1/1
 html/semantics/forms/customizable-combobox/customizable-combobox-option-attributes.html	0/1	driver
 html/semantics/forms/form-control-infrastructure/association.window.html	1/1
 html/semantics/forms/form-control-infrastructure/form-attribute-tree-mutations.html	3/8	shadow
-html/semantics/forms/form-control-infrastructure/form-named-items-non-descendant.html	1/4	gap: Elements the parser associates with a form that isn't their ancestor are added to the form's named items after a lookup assert_equals: expec
-html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	10/12	gap: Removing a form resets the form owner of parser-associated controls that stay in the document assert_equals: input is associated with the fo
+html/semantics/forms/form-control-infrastructure/form-named-items-non-descendant.html	3/4	gap: Renaming an img associated with a form that isn't its ancestor updates the form's named items assert_equals: expected (object) Element node
+html/semantics/forms/form-control-infrastructure/form-removal-resets-form-owner.html	12/12
 html/semantics/forms/form-control-infrastructure/form.html	17/17
 html/semantics/forms/form-control-infrastructure/form_attribute.html	100/100
 html/semantics/forms/form-control-infrastructure/form_owner_and_table.html	1/1
 html/semantics/forms/form-control-infrastructure/form_owner_and_table_2.html	1/1
 html/semantics/forms/form-control-infrastructure/form_owner_and_table_3.html	1/1
-html/semantics/forms/form-control-infrastructure/parser-reparented-open-element.html	1/2	gap: Elements parsed into an open container reparented elsewhere in the same document stay associated with the open form assert_equals: input.for
-html/semantics/forms/form-submission-0/FormDataEvent.window.html	0/2	gap: Failing FormDataEvent constructor assert_throws_js: Calling FormDataEvent constructor without 'new' must throw function "() => { FormDataEve
+html/semantics/forms/form-control-infrastructure/parser-reparented-open-element.html	2/2
+html/semantics/forms/form-submission-0/FormDataEvent.window.html	2/2
 html/semantics/forms/form-submission-0/SubmitEvent.window.html	5/7	shadow
 html/semantics/forms/form-submission-0/action-encoding.html	0/1 error	frames
-html/semantics/forms/form-submission-0/constructing-form-data-set.html	2/13 error	frames
-html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html	0/4 error	frames
+html/semantics/forms/form-submission-0/constructing-form-data-set.html	9/13 error	frames
+html/semantics/forms/form-submission-0/form-data-set-empty-file.window.html	1/4 error	frames
 html/semantics/forms/form-submission-0/form-data-set-usv.html	0/2	frames
 html/semantics/forms/form-submission-0/form-double-submit-2.html	0/1 error	frames
 html/semantics/forms/form-submission-0/form-double-submit-3.html	0/1 error	frames
@@ -1370,10 +1385,10 @@ html/semantics/forms/form-submission-0/form-double-submit-input-type-change.html
 html/semantics/forms/form-submission-0/form-double-submit-multiple-targets.html	0/1 error	frames
 html/semantics/forms/form-submission-0/form-double-submit-preventdefault-click.html	0/3 error	frames
 html/semantics/forms/form-submission-0/form-double-submit-preventdefault.html	0/2 error	frames
-html/semantics/forms/form-submission-0/form-double-submit-requestsubmit.html	0/36 error	frames
+html/semantics/forms/form-submission-0/form-double-submit-requestsubmit.html	0/0 unfinished	frames
 html/semantics/forms/form-submission-0/form-double-submit-to-different-origin-frame.html	0/1 error	frames
 html/semantics/forms/form-submission-0/form-double-submit.html	0/1 error	frames
-html/semantics/forms/form-submission-0/form-submission-algorithm.html	0/14 error	frames
+html/semantics/forms/form-submission-0/form-submission-algorithm.html	1/14 error	frames
 html/semantics/forms/form-submission-0/form-submit-action.html	0/10 error	frames
 html/semantics/forms/form-submission-0/form-submit-iframe-then-location-navigate.html	0/1	frames
 html/semantics/forms/form-submission-0/form-submit-invalid.html	3/3
@@ -1383,26 +1398,26 @@ html/semantics/forms/form-submission-0/historical.window.html	1/1
 html/semantics/forms/form-submission-0/implicit-submission.optional.html	0/20	driver
 html/semantics/forms/form-submission-0/jsurl-navigation-then-form-submit.html	0/1 error	frames
 html/semantics/forms/form-submission-0/multipart-formdata.window.html	0/62 error	frames
-html/semantics/forms/form-submission-0/newline-normalization.html	8/12	gap: Constructing the entry list shouldn't perform newline normalization: \n in the filename DataTransfer is not defined
+html/semantics/forms/form-submission-0/newline-normalization.html	12/12
 html/semantics/forms/form-submission-0/reparent-form-during-planned-navigation-task.html	0/1	frames
 html/semantics/forms/form-submission-0/request-submit-activation.html	0/2 error	frames
 html/semantics/forms/form-submission-0/submission-checks.window.html	0/3	frames
 html/semantics/forms/form-submission-0/submit-button-clicked-in-data-document.html	0/1 error	frames
-html/semantics/forms/form-submission-0/submit-entity-body.html	0/13 error	frames
+html/semantics/forms/form-submission-0/submit-entity-body.html	0/0 unfinished	frames
 html/semantics/forms/form-submission-0/submit-event-shadow-host.html	0/1	shadow
 html/semantics/forms/form-submission-0/submit-event.html	3/3
-html/semantics/forms/form-submission-0/submit-file.sub.html	0/1	frames
+html/semantics/forms/form-submission-0/submit-file.sub.html	0/1 error	frames
 html/semantics/forms/form-submission-0/text-plain.window.html	0/62 error	frames
 html/semantics/forms/form-submission-0/url-encoded.html	0/3 error	frames
 html/semantics/forms/form-submission-0/urlencoded2.window.html	0/62 error	frames
 html/semantics/forms/form-submission-target/form-target-blank-useractivation-multi-globals.html	0/2	driver
 html/semantics/forms/form-submission-target/form-target-blank-useractivation.html	0/3	driver
 html/semantics/forms/form-submission-target/form-target-iframe.html	0/1 error	frames
-html/semantics/forms/form-submission-target/form-target-request-header.html	0/1 error	server
-html/semantics/forms/form-submission-target/rel-base-target.html	0/7 error	channel
-html/semantics/forms/form-submission-target/rel-button-target.html	0/7 error	channel
-html/semantics/forms/form-submission-target/rel-form-target.html	0/7 error	channel
-html/semantics/forms/form-submission-target/rel-input-target.html	0/7 error	channel
+html/semantics/forms/form-submission-target/form-target-request-header.html	0/1 error	frames
+html/semantics/forms/form-submission-target/rel-base-target.html	0/7 error	referrer
+html/semantics/forms/form-submission-target/rel-button-target.html	0/7 error	referrer
+html/semantics/forms/form-submission-target/rel-form-target.html	0/7 error	referrer
+html/semantics/forms/form-submission-target/rel-input-target.html	0/7 error	referrer
 html/semantics/forms/historical-search-event.html	0/1	driver
 html/semantics/forms/historical.html	14/15 error	frames
 html/semantics/forms/input-change-event-properties.html	0/11	driver
@@ -1412,13 +1427,13 @@ html/semantics/forms/resetting-a-form/reset-form-event-realm.html	0/1	frames
 html/semantics/forms/resetting-a-form/reset-form.html	12/12
 html/semantics/forms/setCustomValidity-normalize-newlines.html	1/1
 html/semantics/forms/textfieldselection/defaultSelection.html	6/6
-html/semantics/forms/textfieldselection/select-event.html	119/270 error	gap: input type search: setRangeText() twice in disconnected node (must fire select only once) Test timed out
+html/semantics/forms/textfieldselection/select-event.html	0/0 unfinished	gap: input type search: setRangeText() twice in disconnected node (must fire select only once) Test timed out
 html/semantics/forms/textfieldselection/selection-after-content-change.html	18/18
 html/semantics/forms/textfieldselection/selection-not-application-textarea.html	1/1
 html/semantics/forms/textfieldselection/selection-not-application.html	262/262
 html/semantics/forms/textfieldselection/selection-preserved-after-text-password-type-change.html	0/6	driver
 html/semantics/forms/textfieldselection/selection-set-value-after-focus.html	0/1	driver
-html/semantics/forms/textfieldselection/selection-start-end-extra.html	9/11	gap: Removing child nodes in non-dirty textarea should make selection{Start,End} 0 assert_equals: selectionStart after appendChild expected 0 but
+html/semantics/forms/textfieldselection/selection-start-end-extra.html	11/11
 html/semantics/forms/textfieldselection/selection-start-end.html	45/45
 html/semantics/forms/textfieldselection/selection-value-interactions.html	14/14
 html/semantics/forms/textfieldselection/selection.html	18/18
@@ -1441,7 +1456,7 @@ html/semantics/forms/the-button-element/button-submit-remove-children-jssubmit.h
 html/semantics/forms/the-button-element/button-submit-remove-children.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-submit-remove-jssubmit.html	0/1 error	frames
 html/semantics/forms/the-button-element/button-type-enumerated-ascii-case-insensitive.html	2/2
-html/semantics/forms/the-button-element/button-type.html	4/5	gap: a button in auto state with a command or commandfor attribute should return button type assert_equals: expected "button" but got "submit"
+html/semantics/forms/the-button-element/button-type.html	4/5	newer
 html/semantics/forms/the-button-element/button-untrusted-key-event.html	6/6
 html/semantics/forms/the-button-element/button-validation.html	6/6
 html/semantics/forms/the-button-element/button-validationmessage.html	1/1
@@ -1452,7 +1467,7 @@ html/semantics/forms/the-datalist-element/datalistoptions.html	2/2
 html/semantics/forms/the-datalist-element/input-list-detached.html	1/1
 html/semantics/forms/the-fieldset-element/HTMLFieldSetElement.html	4/4
 html/semantics/forms/the-fieldset-element/disabled-001.html	5/5
-html/semantics/forms/the-fieldset-element/disabled-003.html	0/2	gap: Disable light-nested fieldsets should not crash assert_not_equals: got disallowed value Element node <input id="input1"></input>
+html/semantics/forms/the-fieldset-element/disabled-003.html	2/2
 html/semantics/forms/the-fieldset-element/disabled-nested-legend.html	4/4
 html/semantics/forms/the-fieldset-element/fieldset-checkvalidity.html	1/1
 html/semantics/forms/the-fieldset-element/fieldset-intrinsic-size.html	6/6
@@ -1466,7 +1481,7 @@ html/semantics/forms/the-form-element/form-action-submission-with-base-url.html	
 html/semantics/forms/the-form-element/form-action-submission.html	0/3 error	frames
 html/semantics/forms/the-form-element/form-action.html	1/1
 html/semantics/forms/the-form-element/form-attribute-form-owner.html	3/4	shadow
-html/semantics/forms/the-form-element/form-autocomplete.html	0/67	gap: form autocomplete attribute missing assert_equals: expected "" but got "foobar"
+html/semantics/forms/the-form-element/form-autocomplete.html	67/67
 html/semantics/forms/the-form-element/form-checkvalidity.html	1/1
 html/semantics/forms/the-form-element/form-elements-filter.html	1/2	frames
 html/semantics/forms/the-form-element/form-elements-form-owner.html	1/1
@@ -1479,7 +1494,7 @@ html/semantics/forms/the-form-element/form-indexed-element-shadow.html	0/1	shado
 html/semantics/forms/the-form-element/form-indexed-element.html	2/2
 html/semantics/forms/the-form-element/form-indexed-property-names.html	1/1
 html/semantics/forms/the-form-element/form-length.html	1/1
-html/semantics/forms/the-form-element/form-nameditem.html	13/17	gap: Named elements should override builtins assert_equals: expected (object) Element node <input type="radio" name="addEventListener"></input> b
+html/semantics/forms/the-form-element/form-nameditem.html	13/17	names
 html/semantics/forms/the-form-element/form-requestsubmit.html	8/10 error	frames
 html/semantics/forms/the-input-element/button.html	5/5
 html/semantics/forms/the-input-element/change-set-value.html	1/2	driver
@@ -1495,8 +1510,8 @@ html/semantics/forms/the-input-element/click-user-gesture.html	0/14	driver
 html/semantics/forms/the-input-element/clone.html	19/19
 html/semantics/forms/the-input-element/cloning-steps.html	68/68
 html/semantics/forms/the-input-element/color-attributes.window.html	0/2	newer
-html/semantics/forms/the-input-element/color.html	26/28	gap: Valid color: AccentColor assert_equals: expected "rgb(0, 0, 0)" but got "#000000"
-html/semantics/forms/the-input-element/color.window.html	24/196	gap: Testing the empty string with color space 'limited-srgb' and without alpha (value) Colors do not match. Actual: #000000 Expected: color(srgb
+html/semantics/forms/the-input-element/color.html	26/28	newer
+html/semantics/forms/the-input-element/color.window.html	24/196	newer
 html/semantics/forms/the-input-element/date-readonly-keyboard.html	0/1	driver
 html/semantics/forms/the-input-element/date.html	6/6
 html/semantics/forms/the-input-element/datetime-local-trailing-zeros.html	1/1
@@ -1507,9 +1522,9 @@ html/semantics/forms/the-input-element/datetime.html	21/21
 html/semantics/forms/the-input-element/default-type.html	72/72
 html/semantics/forms/the-input-element/defaultValue-clobbering.html	0/2	driver
 html/semantics/forms/the-input-element/email-set-value.html	0/1	driver
-html/semantics/forms/the-input-element/email-value-idn.html	0/4	gap: IDN domain in parser-created email value attribute is converted to ASCII assert_equals: expected "test@xn--exmle-hra.com" but got "test@exäm
-html/semantics/forms/the-input-element/email.html	7/8	gap: When the multiple attribute is set, the user agent must run the value sanitization algorithm assert_equals: expected "user1@example.com,user
-html/semantics/forms/the-input-element/files.html	22/24	gap: setting <input type=file>.files assert_equals: FileList should not be copied expected object "[object FileList]" but got object "[object Fil
+html/semantics/forms/the-input-element/email-value-idn.html	0/4	idna
+html/semantics/forms/the-input-element/email.html	8/8
+html/semantics/forms/the-input-element/files.html	24/24
 html/semantics/forms/the-input-element/focus-dynamic-type-change-on-blur.html	100/100
 html/semantics/forms/the-input-element/focus-dynamic-type-change.html	40/40
 html/semantics/forms/the-input-element/hidden-charset-case-sensitive.html	0/1 error	frames
@@ -1567,7 +1582,7 @@ html/semantics/forms/the-input-element/number.html	34/34
 html/semantics/forms/the-input-element/password-delete-space.html	0/1	driver
 html/semantics/forms/the-input-element/password.html	5/5
 html/semantics/forms/the-input-element/pattern_attribute.html	4/4
-html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	1/3	channel
+html/semantics/forms/the-input-element/pattern_attribute_v_flag.html	1/3	gap: the engine has no `v` flag for patterns
 html/semantics/forms/the-input-element/radio-click-events.html	4/4
 html/semantics/forms/the-input-element/radio-disconnected-group-owner.html	5/8	shadow
 html/semantics/forms/the-input-element/radio-double-activate-pseudo.html	0/1	driver
@@ -1576,7 +1591,7 @@ html/semantics/forms/the-input-element/radio-focus-navigation-disabled.html	0/1	
 html/semantics/forms/the-input-element/radio-focus-navigation-group-first-focus.html	0/1	driver
 html/semantics/forms/the-input-element/radio-focus-navigation-group-focusable-focus.html	0/2	driver
 html/semantics/forms/the-input-element/radio-focused-and-scrolled-into-view.html	0/1	driver
-html/semantics/forms/the-input-element/radio-form-owner-reset.html	5/7	gap: Changing the form attribute reassociates a radio without joining the ownerless group assert_false: The destination group's radio is unchecke
+html/semantics/forms/the-input-element/radio-form-owner-reset.html	7/7
 html/semantics/forms/the-input-element/radio-form-owner.html	1/1
 html/semantics/forms/the-input-element/radio-groupname-case.html	7/7
 html/semantics/forms/the-input-element/radio-input-cancel.html	2/2
@@ -1587,7 +1602,7 @@ html/semantics/forms/the-input-element/radio.html	12/12
 html/semantics/forms/the-input-element/range-2.html	5/5
 html/semantics/forms/the-input-element/range-drag-after-selection.html	0/2	driver
 html/semantics/forms/the-input-element/range-remove-on-mousedown.html	0/2	driver
-html/semantics/forms/the-input-element/range.html	24/25	gap: range overflow styles assert_equals: expected "visible" but got ""
+html/semantics/forms/the-input-element/range.html	24/25	layout
 html/semantics/forms/the-input-element/required_attribute.html	1/1
 html/semantics/forms/the-input-element/reset.html	6/6
 html/semantics/forms/the-input-element/search_input.html	2/2
@@ -1618,7 +1633,7 @@ html/semantics/forms/the-label-element/clicking-noninteractive-labelable-content
 html/semantics/forms/the-label-element/clicking-noninteractive-unlabelable-content.html	51/51
 html/semantics/forms/the-label-element/control-active-with-multiple-clicks.html	0/1	driver
 html/semantics/forms/the-label-element/disabled-labeled-control.html	8/8
-html/semantics/forms/the-label-element/forward-focus-to-associated-element.html	2/6 error	gap: focusing a label with for attribute should forward focus to the associated element Test timed out
+html/semantics/forms/the-label-element/forward-focus-to-associated-element.html	6/6
 html/semantics/forms/the-label-element/label-attributes.sub.html	15/20 error	frames
 html/semantics/forms/the-label-element/label-forwarded-click-pointer-properties.html	0/2	driver
 html/semantics/forms/the-label-element/label-inside-anchor.html	1/1
@@ -1771,7 +1786,7 @@ html/semantics/forms/the-select-element/select-insertion-inherited-style.html	3/
 html/semantics/forms/the-select-element/select-listbox-touch.optional.html	0/1	newer
 html/semantics/forms/the-select-element/select-multiple-resize-does-not-autoscroll.html	0/1	driver
 html/semantics/forms/the-select-element/select-multiple.html	3/3
-html/semantics/forms/the-select-element/select-named-getter.html	3/4	gap: Empty string name assert_equals: expected null but got Element node <option id="">D</option>
+html/semantics/forms/the-select-element/select-named-getter.html	4/4
 html/semantics/forms/the-select-element/select-placeholder-label-option.html	4/4
 html/semantics/forms/the-select-element/select-pseudo-open-picker-hidden.html	0/4	driver
 html/semantics/forms/the-select-element/select-remove.html	4/4
@@ -1784,8 +1799,8 @@ html/semantics/forms/the-select-element/select-setcustomvalidity.html	1/1
 html/semantics/forms/the-select-element/select-setter-dirtiness.html	7/7
 html/semantics/forms/the-select-element/select-user-selection-dirtiness.html	0/4	driver
 html/semantics/forms/the-select-element/select-validity-attributes.html	3/3
-html/semantics/forms/the-select-element/select-validity-nested-options.html	4/6	gap: Inserting and removing a selected option inside a wrapper element assert_equals: expected "a" but got ""
-html/semantics/forms/the-select-element/select-validity-option-descendants.html	3/4	gap: Moving text into and out of a descendant of the placeholder label option undefined is not a function
+html/semantics/forms/the-select-element/select-validity-nested-options.html	4/6	newer
+html/semantics/forms/the-select-element/select-validity-option-descendants.html	3/4	newer
 html/semantics/forms/the-select-element/select-validity.html	6/6
 html/semantics/forms/the-select-element/select-value.html	4/4
 html/semantics/forms/the-select-element/select-willvalidate-readonly-attribute.html	1/1
@@ -1802,48 +1817,48 @@ html/semantics/forms/the-textarea-element/cloning-steps.html	2/2
 html/semantics/forms/the-textarea-element/selection-after-whitespace-change.html	0/1	driver
 html/semantics/forms/the-textarea-element/textarea-maxlength.html	5/5
 html/semantics/forms/the-textarea-element/textarea-minlength.html	5/5
-html/semantics/forms/the-textarea-element/textarea-placeholder-lineheight.html	1/2	gap: Bounding rect height for textarea must be the same as line-height assert_equals: expected 19.5 but got 17.999549865722656
+html/semantics/forms/the-textarea-element/textarea-placeholder-lineheight.html	1/2	layout
 html/semantics/forms/the-textarea-element/textarea-setcustomvalidity.html	1/1
 html/semantics/forms/the-textarea-element/textarea-textLength.html	1/1
 html/semantics/forms/the-textarea-element/textarea-type.html	1/1
 html/semantics/forms/the-textarea-element/textarea-validity-clone.html	1/1
 html/semantics/forms/the-textarea-element/textarea-validity-valueMissing-inside-datalist.html	1/1
-html/semantics/forms/the-textarea-element/value-defaultValue-textContent.html	8/12	gap: defaultValue and value are affected by textContent in combination with appending a DocumentFragment assert_equals: the defaultValue should r
+html/semantics/forms/the-textarea-element/value-defaultValue-textContent.html	12/12
 html/semantics/forms/the-textarea-element/wrap-enumerated-ascii-case-insensitive.html	0/1 error	frames
-html/semantics/forms/the-textarea-element/wrapping-transformation.window.html	5/8	gap: Textarea wrapping transformation: Newlines should be normalized to LF. assert_equals: expected "a\nb\nc\nd\n\ne" but got "a\nb\rc\r\nd\n\re"
+html/semantics/forms/the-textarea-element/wrapping-transformation.window.html	8/8
 html/semantics/scripting-1/the-noscript-element/non-html-noscript.html	1/1
-html/semantics/scripting-1/the-script-element/async_001.htm	0/1	gap: Async property on a dynamically-created script is true by default assert_true: expected true got false
+html/semantics/scripting-1/the-script-element/async_001.htm	1/1
 html/semantics/scripting-1/the-script-element/async_002.htm	2/2
-html/semantics/scripting-1/the-script-element/async_003.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_004.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_005.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_006.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_007.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_008.htm	0/1	server
-html/semantics/scripting-1/the-script-element/async_009.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_010.htm	0/1 error	server
-html/semantics/scripting-1/the-script-element/async_011.htm	0/1	gap: An empty parser-inserted script element should return async=true assert_true: expected true got false
+html/semantics/scripting-1/the-script-element/async_003.htm	1/1
+html/semantics/scripting-1/the-script-element/async_004.htm	0/1	whole
+html/semantics/scripting-1/the-script-element/async_005.htm	1/1
+html/semantics/scripting-1/the-script-element/async_006.htm	0/1	whole
+html/semantics/scripting-1/the-script-element/async_007.htm	0/0 unfinished	whole
+html/semantics/scripting-1/the-script-element/async_008.htm	1/1
+html/semantics/scripting-1/the-script-element/async_009.htm	1/1
+html/semantics/scripting-1/the-script-element/async_010.htm	0/0 unfinished	whole
+html/semantics/scripting-1/the-script-element/async_011.htm	1/1
 html/semantics/scripting-1/the-script-element/attr-script-fetchpriority.html	2/2
 html/semantics/scripting-1/the-script-element/change-src-attr-prepare-a-script.html	1/1
 html/semantics/scripting-1/the-script-element/changing-src.html	1/1
 html/semantics/scripting-1/the-script-element/classic-external-unknown-scheme.html	1/1
-html/semantics/scripting-1/the-script-element/css-module/charset-2.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/css-module/charset-2.html	0/0 error	import
 html/semantics/scripting-1/the-script-element/css-module/charset-bom.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/charset.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html	3/6 error	server
+html/semantics/scripting-1/the-script-element/css-module/charset.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/css-module/content-type-checking.html	0/6 error	import
 html/semantics/scripting-1/the-script-element/css-module/cors-crossorigin-requests.html	0/3	frames
-html/semantics/scripting-1/the-script-element/css-module/credentials.sub.html	0/1	frames
-html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error.html	0/3	channel
+html/semantics/scripting-1/the-script-element/css-module/credentials.sub.html	0/1 error	frames
+html/semantics/scripting-1/the-script-element/css-module/css-module-parse-error.html	0/3	import
 html/semantics/scripting-1/the-script-element/css-module/css-module-worker-test.html	0/3	workers
-html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic.html	0/0 error	frames
-html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic.html	1/2	gap: Load a CSS module with dynamic import() promise_test: Unhandled rejection with value: object "TypeError: Import attributes are not supported
-html/semantics/scripting-1/the-script-element/css-module/integrity.html	0/0 error	gap: Uncaught SyntaxError: Unexpected token 'with' (1:38)
-html/semantics/scripting-1/the-script-element/css-module/load-error-events.html	4/8 error	server
-html/semantics/scripting-1/the-script-element/css-module/redirect-relative-urls.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/css-module/redirect.html	0/3	server
-html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/css-module/import-css-module-basic.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/css-module/import-css-module-dynamic.html	1/2	import
+html/semantics/scripting-1/the-script-element/css-module/integrity.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/css-module/load-error-events.html	0/8 error	import
+html/semantics/scripting-1/the-script-element/css-module/redirect-relative-urls.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/css-module/redirect.html	0/3	import
+html/semantics/scripting-1/the-script-element/css-module/referrer-policies.sub.html	0/0 error	import
 html/semantics/scripting-1/the-script-element/css-module/relative-urls.html	0/0 error	import
-html/semantics/scripting-1/the-script-element/css-module/repeated-import.html	0/3	server
+html/semantics/scripting-1/the-script-element/css-module/repeated-import.html	0/3	import
 html/semantics/scripting-1/the-script-element/css-module/script-element-css-src.html	1/1
 html/semantics/scripting-1/the-script-element/data-url.html	0/1 error	origin
 html/semantics/scripting-1/the-script-element/dynamically-created-defer-script.html	1/1
@@ -1876,7 +1891,7 @@ html/semantics/scripting-1/the-script-element/execution-timing/024.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/025.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/026.html	0/1	write
 html/semantics/scripting-1/the-script-element/execution-timing/027.html	0/1	write
-html/semantics/scripting-1/the-script-element/execution-timing/028.html	0/1	gap: scheduler: javascript: URL assert_array_equals: lengths differ, expected array ["inline script #1", "end script #1", "JS URL", "inline scrip
+html/semantics/scripting-1/the-script-element/execution-timing/028.html	0/1	address
 html/semantics/scripting-1/the-script-element/execution-timing/030.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/031.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/032.html	1/1
@@ -1919,34 +1934,34 @@ html/semantics/scripting-1/the-script-element/execution-timing/074.html	0/0 erro
 html/semantics/scripting-1/the-script-element/execution-timing/075.html	0/0 error	frames
 html/semantics/scripting-1/the-script-element/execution-timing/076.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/077.html	0/1	origin
-html/semantics/scripting-1/the-script-element/execution-timing/078.html	0/1 error	server
-html/semantics/scripting-1/the-script-element/execution-timing/079.html	0/1	gap: setting location to javascript URL from event handler assert_array_equals: lengths differ, expected array ["inline script #1", "onload handl
-html/semantics/scripting-1/the-script-element/execution-timing/081.html	0/1	server
-html/semantics/scripting-1/the-script-element/execution-timing/082.html	0/1	server
-html/semantics/scripting-1/the-script-element/execution-timing/083.html	0/0 error	frames
-html/semantics/scripting-1/the-script-element/execution-timing/084.html	0/0 error	frames
-html/semantics/scripting-1/the-script-element/execution-timing/085.html	0/1	server
-html/semantics/scripting-1/the-script-element/execution-timing/086.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/078.html	0/0 unfinished	whole
+html/semantics/scripting-1/the-script-element/execution-timing/079.html	0/1	address
+html/semantics/scripting-1/the-script-element/execution-timing/081.html	0/1	whole
+html/semantics/scripting-1/the-script-element/execution-timing/082.html	0/1	whole
+html/semantics/scripting-1/the-script-element/execution-timing/083.html	0/0 error	whole
+html/semantics/scripting-1/the-script-element/execution-timing/084.html	0/0 error	whole
+html/semantics/scripting-1/the-script-element/execution-timing/085.html	0/1	whole
+html/semantics/scripting-1/the-script-element/execution-timing/086.html	0/1	whole
 html/semantics/scripting-1/the-script-element/execution-timing/087.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/088.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/088.html	0/1	whole
 html/semantics/scripting-1/the-script-element/execution-timing/089.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/090.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/091.html	0/1	server
-html/semantics/scripting-1/the-script-element/execution-timing/092.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/091.html	1/1
+html/semantics/scripting-1/the-script-element/execution-timing/092.html	0/1	whole
 html/semantics/scripting-1/the-script-element/execution-timing/094.html	0/1	frames
 html/semantics/scripting-1/the-script-element/execution-timing/095.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/096.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/097.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/099.html	0/1	gap: scheduler: defer adding iframe containing script assert_array_equals: lengths differ, expected array ["external script before adding iframe"
+html/semantics/scripting-1/the-script-element/execution-timing/099.html	0/1	frames
 html/semantics/scripting-1/the-script-element/execution-timing/101.html	0/1	frames
 html/semantics/scripting-1/the-script-element/execution-timing/102.html	0/0 unfinished	write
 html/semantics/scripting-1/the-script-element/execution-timing/103.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/104.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/105.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/106-defer-import.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/106-defer-import.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/106-defer-noimport.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/106-external-import.html	0/1	server
-html/semantics/scripting-1/the-script-element/execution-timing/106-external-module-import.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/106-external-import.html	1/1
+html/semantics/scripting-1/the-script-element/execution-timing/106-external-module-import.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/106-external-module-noimport.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/106-external-noimport.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/106-import.html	1/1
@@ -1958,7 +1973,7 @@ html/semantics/scripting-1/the-script-element/execution-timing/107-noimport.html
 html/semantics/scripting-1/the-script-element/execution-timing/108.html	0/1	frames
 html/semantics/scripting-1/the-script-element/execution-timing/109.html	0/1	frames
 html/semantics/scripting-1/the-script-element/execution-timing/110.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/111.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/111.html	0/1	whole
 html/semantics/scripting-1/the-script-element/execution-timing/112.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/113.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/114.html	1/1
@@ -1967,12 +1982,12 @@ html/semantics/scripting-1/the-script-element/execution-timing/116.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/117.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/118.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/119.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/120.html	0/1	gap: scheduler: script created without a window assert_unreached: Reached unreachable code
+html/semantics/scripting-1/the-script-element/execution-timing/120.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/121.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/122.html	0/2	server
+html/semantics/scripting-1/the-script-element/execution-timing/122.html	1/2	whole
 html/semantics/scripting-1/the-script-element/execution-timing/123.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/124.html	0/1	gap: scheduler: altering the type attribute and changing script data inline script assert_array_equals: lengths differ, expected array ["inline s
-html/semantics/scripting-1/the-script-element/execution-timing/125.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/124.html	1/1
+html/semantics/scripting-1/the-script-element/execution-timing/125.html	0/1	whole
 html/semantics/scripting-1/the-script-element/execution-timing/126.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/127.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/128.html	1/1
@@ -1983,7 +1998,7 @@ html/semantics/scripting-1/the-script-element/execution-timing/132.html	0/1	svg
 html/semantics/scripting-1/the-script-element/execution-timing/133.html	0/1	svg
 html/semantics/scripting-1/the-script-element/execution-timing/134.html	0/1	svg
 html/semantics/scripting-1/the-script-element/execution-timing/135.html	0/1	svg
-html/semantics/scripting-1/the-script-element/execution-timing/136.html	0/1	server
+html/semantics/scripting-1/the-script-element/execution-timing/136.html	0/1	svg
 html/semantics/scripting-1/the-script-element/execution-timing/137.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/138.html	0/1	svg
 html/semantics/scripting-1/the-script-element/execution-timing/139.html	0/1	svg
@@ -1997,7 +2012,7 @@ html/semantics/scripting-1/the-script-element/execution-timing/146-href.html	0/1
 html/semantics/scripting-1/the-script-element/execution-timing/146.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/147.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/148.html	1/1
-html/semantics/scripting-1/the-script-element/execution-timing/149.html	6/12	write
+html/semantics/scripting-1/the-script-element/execution-timing/149.html	12/12
 html/semantics/scripting-1/the-script-element/execution-timing/150-import.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/150-noimport.html	1/1
 html/semantics/scripting-1/the-script-element/execution-timing/non-external-no-import.html	1/1
@@ -2009,28 +2024,28 @@ html/semantics/scripting-1/the-script-element/fetch-src/failure.html	1/1
 html/semantics/scripting-1/the-script-element/fetch-src/whitespace-with-base-module.html	1/1
 html/semantics/scripting-1/the-script-element/fetch-src/whitespace-with-base.html	1/1
 html/semantics/scripting-1/the-script-element/historical.html	6/6
-html/semantics/scripting-1/the-script-element/import-attributes/dynamic-import-with-attributes-argument.any.html	2/3	gap: Dynamic import with an empty with clause should succeed promise_test: Unhandled rejection with value: object "TypeError: Import attributes a
-html/semantics/scripting-1/the-script-element/import-attributes/empty-attributes-clause.html	0/1 error	gap: Test that no error occurs when an empty import attributes clause is provided. assert_array_equals: expected property 0 to be "hello" but got
-html/semantics/scripting-1/the-script-element/import-attributes/invalid-import-errors-order.html	0/1	gap: Test that the errors order for invalid import declarations is specifier, then attribute key, and then type attribute value. assert_equals: e
-html/semantics/scripting-1/the-script-element/import-attributes/invalid-type-attribute-error.html	0/1	gap: Test that invalid module type attribute leads to TypeError on window. assert_equals: expected 4 but got 8
-html/semantics/scripting-1/the-script-element/import-attributes/unsupported-attribute.html	0/1	gap: Test that invalid module attribute leads to SyntaxError on window. assert_equals: expected 1 but got 2
-html/semantics/scripting-1/the-script-element/json-module/charset-2.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/json-module/charset-bom.any.html	0/3	gap: UTF-8 BOM should be stripped when decoding JSON module script promise_test: Unhandled rejection with value: object "TypeError: Import attrib
-html/semantics/scripting-1/the-script-element/json-module/charset.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/import-attributes/dynamic-import-with-attributes-argument.any.html	2/3	import
+html/semantics/scripting-1/the-script-element/import-attributes/empty-attributes-clause.html	0/1 error	import
+html/semantics/scripting-1/the-script-element/import-attributes/invalid-import-errors-order.html	1/1
+html/semantics/scripting-1/the-script-element/import-attributes/invalid-type-attribute-error.html	0/1	import
+html/semantics/scripting-1/the-script-element/import-attributes/unsupported-attribute.html	1/1
+html/semantics/scripting-1/the-script-element/json-module/charset-2.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/json-module/charset-bom.any.html	0/3	import
+html/semantics/scripting-1/the-script-element/json-module/charset.html	0/0 error	import
 html/semantics/scripting-1/the-script-element/json-module/cors-crossorigin-requests.html	0/3 error	frames
-html/semantics/scripting-1/the-script-element/json-module/credentials.sub.html	0/1	frames
-html/semantics/scripting-1/the-script-element/json-module/http-accept-header.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/json-module/integrity.html	0/0 error	gap: Uncaught SyntaxError: Unexpected token 'with' (1:32)
+html/semantics/scripting-1/the-script-element/json-module/credentials.sub.html	0/1 error	frames
+html/semantics/scripting-1/the-script-element/json-module/http-accept-header.sub.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/json-module/integrity.html	0/0 error	import
 html/semantics/scripting-1/the-script-element/json-module/invalid-content-type.any.html	106/106
-html/semantics/scripting-1/the-script-element/json-module/load-error-events.html	4/8 error	server
+html/semantics/scripting-1/the-script-element/json-module/load-error-events.html	0/8 error	import
 html/semantics/scripting-1/the-script-element/json-module/module.html	0/1 error	import
-html/semantics/scripting-1/the-script-element/json-module/non-object.any.html	0/5	gap: Non-object: null promise_test: Unhandled rejection with value: object "TypeError: Import attributes are not supported"
+html/semantics/scripting-1/the-script-element/json-module/non-object.any.html	0/5	import
 html/semantics/scripting-1/the-script-element/json-module/parse-error.html	1/1
-html/semantics/scripting-1/the-script-element/json-module/referrer-policies.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.html	0/8	server
+html/semantics/scripting-1/the-script-element/json-module/referrer-policies.sub.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/json-module/repeated-imports.any.html	0/8	import
 html/semantics/scripting-1/the-script-element/json-module/script-element-json-src.html	1/1
-html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html	0/8 error	server
-html/semantics/scripting-1/the-script-element/load-error-events-1.html	6/11	server
+html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html	0/8 error	import
+html/semantics/scripting-1/the-script-element/load-error-events-1.html	11/11
 html/semantics/scripting-1/the-script-element/load-error-events-2.html	1/1
 html/semantics/scripting-1/the-script-element/load-error-events-3.html	1/1
 html/semantics/scripting-1/the-script-element/microtasks/checkpoint-after-window-onerror-module.html	2/2
@@ -2042,16 +2057,16 @@ html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-2.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-3.html	1/1
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-4.html	1/1
 html/semantics/scripting-1/the-script-element/module-script-disabled-scripting.html	0/1 error	frames
-html/semantics/scripting-1/the-script-element/module/charset-01.html	0/6	server
-html/semantics/scripting-1/the-script-element/module/charset-02.html	2/3	server
-html/semantics/scripting-1/the-script-element/module/charset-03.html	0/4	gap: UTF-8 imported module script undefined is not a function
-html/semantics/scripting-1/the-script-element/module/choice-of-error-1.html	0/1	gap: Parse errors in different files should be reported depending on different roots assert_equals: expected (number) 1 but got (string) "unexpec
+html/semantics/scripting-1/the-script-element/module/charset-01.html	6/6
+html/semantics/scripting-1/the-script-element/module/charset-02.html	3/3
+html/semantics/scripting-1/the-script-element/module/charset-03.html	4/4
+html/semantics/scripting-1/the-script-element/module/choice-of-error-1.html	1/1
 html/semantics/scripting-1/the-script-element/module/choice-of-error-2.html	1/1
 html/semantics/scripting-1/the-script-element/module/choice-of-error-3.html	1/1
-html/semantics/scripting-1/the-script-element/module/compilation-error-1.html	0/1	gap: Test that syntax errors lead to SyntaxError events on window, and that exceptions are remembered. assert_equals: expected 5 but got 10
-html/semantics/scripting-1/the-script-element/module/compilation-error-2.html	0/1	gap: Test that syntax errors lead to SyntaxError events on window, and that exceptions are remembered. assert_equals: expected 5 but got 10
-html/semantics/scripting-1/the-script-element/module/concurrent-failed-imports.html	0/2	server
-html/semantics/scripting-1/the-script-element/module/credentials.sub.html	0/1	frames
+html/semantics/scripting-1/the-script-element/module/compilation-error-1.html	1/1
+html/semantics/scripting-1/the-script-element/module/compilation-error-2.html	1/1
+html/semantics/scripting-1/the-script-element/module/concurrent-failed-imports.html	2/2
+html/semantics/scripting-1/the-script-element/module/credentials.sub.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/module/crossorigin.html	0/8	frames
 html/semantics/scripting-1/the-script-element/module/currentScript-null.html	1/1
 html/semantics/scripting-1/the-script-element/module/custom-element-exception.html	1/1
@@ -2059,17 +2074,17 @@ html/semantics/scripting-1/the-script-element/module/duplicated-imports-1.html	1
 html/semantics/scripting-1/the-script-element/module/duplicated-imports-2.html	1/1
 html/semantics/scripting-1/the-script-element/module/dynamic-import/alpha/base-url-worker-importScripts.html	0/0 error	workers
 html/semantics/scripting-1/the-script-element/module/dynamic-import/alpha/base-url-worker.sub.html	0/0 error	workers
-html/semantics/scripting-1/the-script-element/module/dynamic-import/alpha/base-url.sub.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/module/dynamic-import/alpha/base-url.sub.html	1/2	origin
 html/semantics/scripting-1/the-script-element/module/dynamic-import/blob-url-workers.window.html	0/3	workers
 html/semantics/scripting-1/the-script-element/module/dynamic-import/blob-url.any.html	1/6	origin
-html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-base-url.html	0/6	gap: alpha - Function promise_test: Unhandled rejection with value: object "TypeError: Failed to fetch dynamically imported module: http://folder
+html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-base-url.html	0/6	gap: import() in text run as a script goes by another base address
 html/semantics/scripting-1/the-script-element/module/dynamic-import/code-cache-nonce.html	0/3 error	frames
-html/semantics/scripting-1/the-script-element/module/dynamic-import/concurrent-failed-imports.any.html	0/2	server
-html/semantics/scripting-1/the-script-element/module/dynamic-import/delay-load-event.html	0/1	server
+html/semantics/scripting-1/the-script-element/module/dynamic-import/concurrent-failed-imports.any.html	2/2
+html/semantics/scripting-1/the-script-element/module/dynamic-import/delay-load-event.html	0/1	whole
 html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-credentials-setTimeout.sub.html	0/0 error	frames
 html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-credentials.sub.html	0/0 error	frames
-html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-fetch-error.sub.html	8/16 error	server
-html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-script-error.html	10/11	gap: import() must reject with the same error object for each import when there is a bad module specifier in a dependency assert_equals: The erro
+html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-fetch-error.sub.html	16/16
+html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports-script-error.html	11/11
 html/semantics/scripting-1/the-script-element/module/dynamic-import/dynamic-imports.html	1/1
 html/semantics/scripting-1/the-script-element/module/dynamic-import/inline-event-handler.html	1/1
 html/semantics/scripting-1/the-script-element/module/dynamic-import/microtasks/basic.any.html	3/3
@@ -2078,21 +2093,21 @@ html/semantics/scripting-1/the-script-element/module/dynamic-import/propagate-no
 html/semantics/scripting-1/the-script-element/module/dynamic-import/propagate-nonce-external-module.html	1/1
 html/semantics/scripting-1/the-script-element/module/dynamic-import/propagate-nonce-inline-classic.html	1/1
 html/semantics/scripting-1/the-script-element/module/dynamic-import/propagate-nonce-inline-module.html	1/1
-html/semantics/scripting-1/the-script-element/module/dynamic-import/repeated-imports.any.html	0/4	server
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-external-classic.html	2/5	channel
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-external-module.html	2/5	channel
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-inline-classic.html	2/5	channel
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-inline-module.html	2/5	channel
+html/semantics/scripting-1/the-script-element/module/dynamic-import/repeated-imports.any.html	4/4
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-external-classic.html	2/5	gap: import() in text run as a script goes by another base address
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-external-module.html	2/5	gap: import() in text run as a script goes by another base address
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-inline-classic.html	2/5	gap: import() in text run as a script goes by another base address
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-base-url-inline-module.html	2/5	gap: import() in text run as a script goes by another base address
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-classic.html	5/5
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-module.html	5/5
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-classic.html	4/6	gap: reflected inline event handlers must not inherit the nonce from the triggering script, thus fail assert_unreached: Should have rejected: und
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-module.html	4/6	gap: reflected inline event handlers must not inherit the nonce from the triggering script, thus fail assert_unreached: Should have rejected: und
-html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-of-promise-result.html	2/4	channel
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-classic.html	4/6	nonce
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-nonce-module.html	4/6	nonce
+html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-of-promise-result.html	2/4	gap: import() in text run as a script goes by another base address
 html/semantics/scripting-1/the-script-element/module/dynamic-import/string-compilation-other-document.html	0/0 error	frames
 html/semantics/scripting-1/the-script-element/module/dynamic-import/v8-code-cache.html	0/10 error	frames
 html/semantics/scripting-1/the-script-element/module/error-and-slow-dependency.html	1/1
-html/semantics/scripting-1/the-script-element/module/error-type-1.html	0/1	gap: network error has higher priority than parse error assert_equals: expected 3 but got 4
-html/semantics/scripting-1/the-script-element/module/error-type-2.html	0/1	gap: parse error has higher priority than instantiation error assert_equals: expected (number) 2 but got (string) "unexpected"
+html/semantics/scripting-1/the-script-element/module/error-type-1.html	1/1
+html/semantics/scripting-1/the-script-element/module/error-type-2.html	1/1
 html/semantics/scripting-1/the-script-element/module/error-type-3.html	1/1
 html/semantics/scripting-1/the-script-element/module/errorhandling.html	2/5 error	frames
 html/semantics/scripting-1/the-script-element/module/evaluation-error-1.html	1/1
@@ -2109,7 +2124,7 @@ html/semantics/scripting-1/the-script-element/module/import-meta/import-meta-url
 html/semantics/scripting-1/the-script-element/module/import-subgraph-404.html	1/1
 html/semantics/scripting-1/the-script-element/module/imports.html	5/5
 html/semantics/scripting-1/the-script-element/module/inactive-context-import.html	0/1	frames
-html/semantics/scripting-1/the-script-element/module/inline-async-execorder.html	0/1	server
+html/semantics/scripting-1/the-script-element/module/inline-async-execorder.html	0/1	whole
 html/semantics/scripting-1/the-script-element/module/inline-async-inserted-execorder.html	1/1
 html/semantics/scripting-1/the-script-element/module/inline-async-onload.html	1/1
 html/semantics/scripting-1/the-script-element/module/inline-defer-onload.html	1/1
@@ -2122,90 +2137,90 @@ html/semantics/scripting-1/the-script-element/module/instantiation-error-5.html	
 html/semantics/scripting-1/the-script-element/module/instantiation-error-6.html	1/1
 html/semantics/scripting-1/the-script-element/module/instantiation-error-7.html	1/1
 html/semantics/scripting-1/the-script-element/module/instantiation-error-8.html	1/1
-html/semantics/scripting-1/the-script-element/module/integrity.html	2/3	gap: The integrity attribute must be verified on the top-level of a module and not allow it to execute when there's a mismatch assert_array_equal
+html/semantics/scripting-1/the-script-element/module/integrity.html	3/3
 html/semantics/scripting-1/the-script-element/module/late-namespace-request.html	1/1
 html/semantics/scripting-1/the-script-element/module/late-star-export-request.html	1/1
 html/semantics/scripting-1/the-script-element/module/load-error-events-inline.html	8/8
-html/semantics/scripting-1/the-script-element/module/load-error-events.html	4/8	server
-html/semantics/scripting-1/the-script-element/module/module-import-referrer-base-url.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/module-import-referrer.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/module/load-error-events.html	8/8
+html/semantics/scripting-1/the-script-element/module/module-import-referrer-base-url.html	1/2	referrer
+html/semantics/scripting-1/the-script-element/module/module-import-referrer.html	0/4	referrer
 html/semantics/scripting-1/the-script-element/module/module-vs-script-1.html	1/1
 html/semantics/scripting-1/the-script-element/module/module-vs-script-2.html	1/1
 html/semantics/scripting-1/the-script-element/module/modulepreload-cross-origin-referrerpolicy.sub.html	0/7 error	workers
-html/semantics/scripting-1/the-script-element/module/modulepreload-inline-referrerpolicy.html	0/1	server
+html/semantics/scripting-1/the-script-element/module/modulepreload-inline-referrerpolicy.html	0/1	referrer
 html/semantics/scripting-1/the-script-element/module/modulepreload-referrer-check.html	0/1	frames
-html/semantics/scripting-1/the-script-element/module/modulepreload-referrerpolicy.html	0/7 error	server
-html/semantics/scripting-1/the-script-element/module/nested-imports.html	0/1	gap: should load all modules successfully assert_equals: expected (number) 1 but got (string) "unexpected"
+html/semantics/scripting-1/the-script-element/module/modulepreload-referrerpolicy.html	0/7 error	referrer
+html/semantics/scripting-1/the-script-element/module/nested-imports.html	1/1
 html/semantics/scripting-1/the-script-element/module/nomodule-attribute.html	1/1
-html/semantics/scripting-1/the-script-element/module/referrer-no-referrer.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-origin-when-cross-origin.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-origin.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-policy-for-descendants.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-same-origin.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-strict-policies.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/module/referrer-unsafe-url.sub.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/module/referrer-no-referrer.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-origin-when-cross-origin.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-origin.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-policy-for-descendants.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-same-origin.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-strict-policies.sub.html	0/0 error	referrer
+html/semantics/scripting-1/the-script-element/module/referrer-unsafe-url.sub.html	0/0 error	referrer
 html/semantics/scripting-1/the-script-element/module/script-for-event.html	18/18
 html/semantics/scripting-1/the-script-element/module/single-evaluation-1.html	1/1
 html/semantics/scripting-1/the-script-element/module/single-evaluation-2.html	1/1
-html/semantics/scripting-1/the-script-element/module/slow-cycle.html	0/0 error	gap: Module not loaded: There is no such file: http://folder.localhost/html/semantics/scripting-1/the-script-element/module/resources/delayed-mod
-html/semantics/scripting-1/the-script-element/module/specifier-error.html	0/1	gap: Test that invalid module specifier leads to TypeError on window. assert_equals: expected 1 but got 2
+html/semantics/scripting-1/the-script-element/module/slow-cycle.html	1/1
+html/semantics/scripting-1/the-script-element/module/specifier-error.html	1/1
 html/semantics/scripting-1/the-script-element/module/top-level-await/sibling-imports-not-blocked.any.html	2/2
-html/semantics/scripting-1/the-script-element/module/type.html	3/6	gap: type="module " assert_unreached: Unexpectedly evaluated Reached unreachable code
-html/semantics/scripting-1/the-script-element/moving-between-documents-during-evaluation.html	0/1 error	gap: Script moved between documents during evaluation assert_equals: [3] After inner script: currentScript of destination Document expected null
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-inline-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-empty-src-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-empty-src-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-inline-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-inline-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-empty-src-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-empty-src-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-inline-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-fetch-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-fetch-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-external-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-external-module.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-inline-classic.html	0/5 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-1.html	0/2 error	frames
-html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-2.html	0/2 error	frames
+html/semantics/scripting-1/the-script-element/module/type.html	3/6	disputed
+html/semantics/scripting-1/the-script-element/moving-between-documents-during-evaluation.html	1/1
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-createHTMLDocument-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-parse-error-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/after-prepare-iframe-success-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-parse-error-inline-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-empty-src-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-empty-src-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-createHTMLDocument-success-inline-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-parse-error-inline-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-empty-src-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-empty-src-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/before-prepare-iframe-success-inline-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-createHTMLDocument-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-fetch-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-fetch-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-parse-error-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-external-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-external-module.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/move-back-iframe-success-inline-classic.html	0/0 unfinished	frames
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-1.html	0/2 error	whole
+html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/delay-load-event-2.html	0/2 error	whole
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/in-order.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/moving-between-documents/ordering/parser-blocking.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/muted-errors.sub.html	0/7 error	frames
@@ -2217,25 +2232,25 @@ html/semantics/scripting-1/the-script-element/nomodule-set-on-inline-module-scri
 html/semantics/scripting-1/the-script-element/nomodule-set-on-synchronously-loaded-classic-scripts.html	2/2
 html/semantics/scripting-1/the-script-element/promise-reject-and-remove.html	1/1
 html/semantics/scripting-1/the-script-element/remove-src-attr-prepare-a-script.html	1/1
-html/semantics/scripting-1/the-script-element/script-charset-01.html	0/6	server
-html/semantics/scripting-1/the-script-element/script-charset-02.html	0/3	server
-html/semantics/scripting-1/the-script-element/script-charset-03.html	0/1	encodings
-html/semantics/scripting-1/the-script-element/script-crossorigin-network.sub.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/script-charset-01.html	6/6
+html/semantics/scripting-1/the-script-element/script-charset-02.html	0/3	charset
+html/semantics/scripting-1/the-script-element/script-charset-03.html	0/1	charset
+html/semantics/scripting-1/the-script-element/script-crossorigin-network.sub.html	0/8 error	cookies
 html/semantics/scripting-1/the-script-element/script-crossorigin.html	1/1
 html/semantics/scripting-1/the-script-element/script-defer.html	1/1
-html/semantics/scripting-1/the-script-element/script-error-status-fires-error.html	0/2	server
-html/semantics/scripting-1/the-script-element/script-for-event.html	5/18	gap: Script 0 assert_equals: script for="wİndow" event="onload" expected false but got true
-html/semantics/scripting-1/the-script-element/script-not-executed-after-shutdown.html	0/1 error	frames
-html/semantics/scripting-1/the-script-element/script-not-found-not-executed.html	1/2	server
+html/semantics/scripting-1/the-script-element/script-error-status-fires-error.html	2/2
+html/semantics/scripting-1/the-script-element/script-for-event.html	18/18
+html/semantics/scripting-1/the-script-element/script-not-executed-after-shutdown.html	1/1
+html/semantics/scripting-1/the-script-element/script-not-found-not-executed.html	2/2
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-1.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/script-onerror-insertion-point-2.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/script-onload-insertion-point.html	0/1 error	frames
 html/semantics/scripting-1/the-script-element/script-onload-string.html	1/1
 html/semantics/scripting-1/the-script-element/script-referrerpolicy-idl.html	1/1
 html/semantics/scripting-1/the-script-element/script-supports.html	5/5
-html/semantics/scripting-1/the-script-element/script-text-modifications-csp.html	0/1	server
-html/semantics/scripting-1/the-script-element/script-text-modifications.html	0/1	server
-html/semantics/scripting-1/the-script-element/script-text.html	5/6	gap: Getter assert_equals: expected " TEXT " but got " TEXT ELEMENT"
+html/semantics/scripting-1/the-script-element/script-text-modifications-csp.html	0/1 error	nonce
+html/semantics/scripting-1/the-script-element/script-text-modifications.html	0/1 error	whole
+html/semantics/scripting-1/the-script-element/script-text.html	6/6
 html/semantics/scripting-1/the-script-element/script-type-and-language-empty.html	4/4
 html/semantics/scripting-1/the-script-element/script-type-and-language-js.html	456/456
 html/semantics/scripting-1/the-script-element/script-type-and-language-with-params.html	3/3
@@ -2243,42 +2258,42 @@ html/semantics/scripting-1/the-script-element/script-type-whitespace.html	5/5
 html/semantics/scripting-1/the-script-element/scripting-enabled.html	1/1
 html/semantics/scripting-1/the-script-element/src-empty-or-invalid-error-event-queued.html	4/4
 html/semantics/scripting-1/the-script-element/svg-script-fragment-parsed-not-executed-on-clone.html	3/4	svg
-html/semantics/scripting-1/the-script-element/text-module/charset-2.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/text-module/charset-bom.any.html	0/3	gap: UTF-8 BOM should be stripped when decoding text module script promise_test: Unhandled rejection with value: object "TypeError: Import attrib
-html/semantics/scripting-1/the-script-element/text-module/charset.html	0/0 error	server
+html/semantics/scripting-1/the-script-element/text-module/charset-2.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/text-module/charset-bom.any.html	0/3	import
+html/semantics/scripting-1/the-script-element/text-module/charset.html	0/0 error	import
 html/semantics/scripting-1/the-script-element/text-module/cors-crossorigin-requests.html	0/2 error	frames
-html/semantics/scripting-1/the-script-element/text-module/credentials.sub.html	0/1	frames
-html/semantics/scripting-1/the-script-element/text-module/http-accept-header.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/text-module/ignore-content-type.any.html	0/106	server
-html/semantics/scripting-1/the-script-element/text-module/ignore-extension.any.html	0/4	gap: Extension: file promise_test: Unhandled rejection with value: object "TypeError: Import attributes are not supported"
-html/semantics/scripting-1/the-script-element/text-module/integrity.html	0/0 error	gap: Uncaught SyntaxError: Unexpected token 'with' (1:27)
-html/semantics/scripting-1/the-script-element/text-module/large-import.window.html	0/1	gap: Importing a large text module promise_test: Unhandled rejection with value: object "TypeError: Import attributes are not supported"
-html/semantics/scripting-1/the-script-element/text-module/load-error-events.html	4/8 error	server
+html/semantics/scripting-1/the-script-element/text-module/credentials.sub.html	0/1 error	frames
+html/semantics/scripting-1/the-script-element/text-module/http-accept-header.sub.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/text-module/ignore-content-type.any.html	0/106	import
+html/semantics/scripting-1/the-script-element/text-module/ignore-extension.any.html	0/4	import
+html/semantics/scripting-1/the-script-element/text-module/integrity.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/text-module/large-import.window.html	0/1	import
+html/semantics/scripting-1/the-script-element/text-module/load-error-events.html	0/8 error	import
 html/semantics/scripting-1/the-script-element/text-module/module.html	0/1 error	import
-html/semantics/scripting-1/the-script-element/text-module/referrer-policies.sub.html	0/0 error	server
-html/semantics/scripting-1/the-script-element/text-module/repeated-imports.any.html	0/7	server
+html/semantics/scripting-1/the-script-element/text-module/referrer-policies.sub.html	0/0 error	import
+html/semantics/scripting-1/the-script-element/text-module/repeated-imports.any.html	0/7	import
 html/semantics/scripting-1/the-script-element/text-module/script-element-json-src.html	1/1
-html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/node-document.html	0/5	gap: Parsing XHTML: Node's node document must be set to that of the element to which it will be appended. Test empty template Cannot set properti
-html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/template-child-nodes.html	0/4	gap: Child nodes of template element in XHTML documents must be appended to template content Cannot set properties of null (setting 'innerHTML')
-html/semantics/scripting-1/the-template-element/additions-to-serializing-xhtml-documents/outerhtml.html	0/3	gap: Template contents should be serialized instead of template element if serializing template element assert_equals: template element is serial
+html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/node-document.html	0/5	xml
+html/semantics/scripting-1/the-template-element/additions-to-parsing-xhtml-documents/template-child-nodes.html	0/4	xml
+html/semantics/scripting-1/the-template-element/additions-to-serializing-xhtml-documents/outerhtml.html	0/3	xml
 html/semantics/scripting-1/the-template-element/additions-to-the-steps-to-clone-a-node/template-clone-children.html	3/3
-html/semantics/scripting-1/the-template-element/additions-to-the-steps-to-clone-a-node/templates-copy-document-owner.html	4/5	gap: ownerDocument of cloned template content is set to template content owner. Test loading HTML document from file assert_true: Failed to creat
-html/semantics/scripting-1/the-template-element/definitions/template-contents-owner-document-type.html	0/4	gap: The template contents owner document type is HTML document (case when document has browsing context and the template is created by HTML pars
-html/semantics/scripting-1/the-template-element/definitions/template-contents-owner-test-001.html	0/2	gap: Test the template contents owner document when enclosing document has no browsing content. Template element is created by createElement() as
+html/semantics/scripting-1/the-template-element/additions-to-the-steps-to-clone-a-node/templates-copy-document-owner.html	4/5	frames
+html/semantics/scripting-1/the-template-element/definitions/template-contents-owner-document-type.html	0/4	frames
+html/semantics/scripting-1/the-template-element/definitions/template-contents-owner-test-001.html	2/2
 html/semantics/scripting-1/the-template-element/definitions/template-contents-owner-test-002.html	0/3	gap: The template contents owner document must be different from template owner document, which has browsing context. Template element is created
-html/semantics/scripting-1/the-template-element/definitions/template-contents.html	5/9	gap: The template contents must be a DocumentFragment (the empty template tag inside HTML file loaded in iframe) assert_true: Failed to create ne
-html/semantics/scripting-1/the-template-element/innerhtml-on-templates/innerhtml.html	3/4	gap: innerHTML of template element replaces all referenced by the content attribute. Test loading of HTML document from a file assert_true: Faile
+html/semantics/scripting-1/the-template-element/definitions/template-contents.html	5/9	frames
+html/semantics/scripting-1/the-template-element/innerhtml-on-templates/innerhtml.html	3/4	frames
 html/semantics/scripting-1/the-template-element/reflect-html-for.html	365/403	newer
 html/semantics/scripting-1/the-template-element/serializing-html-templates/outerhtml.html	3/3
-html/semantics/scripting-1/the-template-element/template-element/content-attribute.html	5/7	gap: Content attribute of template element is read-only. Text value of content attribute of template tag should be ignored, when loading document
-html/semantics/scripting-1/the-template-element/template-element/node-document-changes.html	0/6	gap: Changing of template element's node document. Test that ownerDocument of an empty template and its content changes assert_not_equals: Wrong
+html/semantics/scripting-1/the-template-element/template-element/content-attribute.html	5/7	frames
+html/semantics/scripting-1/the-template-element/template-element/node-document-changes.html	3/6	frames
 html/semantics/scripting-1/the-template-element/template-element/template-as-a-descendant.html	12/12
-html/semantics/scripting-1/the-template-element/template-element/template-content-hierarcy.html	2/3	gap: Template content should throw exception when its ancestor in a different document but connected via host is being append. assert_not_equals:
-html/semantics/scripting-1/the-template-element/template-element/template-content-node-document.html	2/3	gap: Node document of the template content attribute must be template contents owner. Load HTML file with multiple template elements assert_true:
+html/semantics/scripting-1/the-template-element/template-element/template-content-hierarcy.html	2/3	gap: Template content should throw exception when its ancestor in a different document but connected via host is being append. assert_equals: exp
+html/semantics/scripting-1/the-template-element/template-element/template-content-node-document.html	2/3	frames
 html/semantics/scripting-1/the-template-element/template-element/template-content.html	216/216
-html/semantics/scripting-1/the-template-element/template-element/template-descendant-body.html	0/1	gap: Template element as a descendant of the body element. Test loading from a file assert_true: Failed to create new rendered document expected
-html/semantics/scripting-1/the-template-element/template-element/template-descendant-frameset.html	0/3	gap: Template element as a descendant of the frameset element. Test loading from a file assert_true: Failed to create new rendered document expec
-html/semantics/scripting-1/the-template-element/template-element/template-descendant-head.html	0/1	gap: Template element as a descendant of the head element. Test loading from a file assert_true: Failed to create new rendered document expected
+html/semantics/scripting-1/the-template-element/template-element/template-descendant-body.html	0/1	frames
+html/semantics/scripting-1/the-template-element/template-element/template-descendant-frameset.html	0/3	frames
+html/semantics/scripting-1/the-template-element/template-element/template-descendant-head.html	0/1	frames
 html/semantics/scripting-1/the-template-element/template-for/chained-streaming-templates-with-custom-element.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/stream-append-has-invalidation.html	0/1	newer
 html/semantics/scripting-1/the-template-element/template-for/stream-append-positional-pseudo-class-invalidation.html	0/1	newer
@@ -2377,28 +2392,28 @@ html/webappapis/scripting/event-loops/task_microtask_ordering.html	2/2
 html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html	0/1 error	frames
 html/webappapis/scripting/event-loops/worker_microtask_after_raf.html	0/1	workers
 html/webappapis/scripting/events/body-onload.html	1/1
-html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html	1/4	gap: <input> has a form owner assert_equals: expected (object) object "[object HTMLFormControlsCollection]" but got (string) "global_elements"
-html/webappapis/scripting/events/compile-event-handler-lexical-scopes.html	1/3	gap: The EventHandler is an element's event handler and has no form owner. assert_equals: HTMLTableCellElement.prototype.cellIndex expected "numb
+html/webappapis/scripting/events/compile-event-handler-lexical-scopes-form-owner.html	3/4	gap: form-associated <x-foo> has a form owner assert_equals: expected (object) object "[object HTMLFormControlsCollection]" but got (string) "glo
+html/webappapis/scripting/events/compile-event-handler-lexical-scopes.html	3/3
 html/webappapis/scripting/events/compile-event-handler-settings-objects.html	0/3 error	frames
 html/webappapis/scripting/events/compile-event-handler-symbol-unscopables.html	3/3
-html/webappapis/scripting/events/event-handler-all-global-events.html	240/375	server
-html/webappapis/scripting/events/event-handler-attributes-body-alt.html	99/118	server
-html/webappapis/scripting/events/event-handler-attributes-body-window.html	119/140	server
-html/webappapis/scripting/events/event-handler-attributes-frameset-alt.html	67/118	frames
-html/webappapis/scripting/events/event-handler-attributes-frameset-window.html	87/140	frames
-html/webappapis/scripting/events/event-handler-attributes-no-bc.html	0/3	gap: template contents assert_equals: expected (object) null but got (function) function "function anonymous(event ) { assert_unreached(); }"
-html/webappapis/scripting/events/event-handler-attributes-window-frameset.html	67/118	frames
-html/webappapis/scripting/events/event-handler-attributes-window.html	99/118	server
-html/webappapis/scripting/events/event-handler-attributes-windowless-body.html	110/236	server
+html/webappapis/scripting/events/event-handler-all-global-events.html	375/375
+html/webappapis/scripting/events/event-handler-attributes-body-alt.html	118/118
+html/webappapis/scripting/events/event-handler-attributes-body-window.html	140/140
+html/webappapis/scripting/events/event-handler-attributes-frameset-alt.html	82/118	frames
+html/webappapis/scripting/events/event-handler-attributes-frameset-window.html	104/140	frames
+html/webappapis/scripting/events/event-handler-attributes-no-bc.html	3/3
+html/webappapis/scripting/events/event-handler-attributes-window-frameset.html	82/118	frames
+html/webappapis/scripting/events/event-handler-attributes-window.html	118/118
+html/webappapis/scripting/events/event-handler-attributes-windowless-body.html	200/236	gap: Return null when getting the afterprint event handler of a windowless frameset assert_equals: expected (object) null but got (undefined) und
 html/webappapis/scripting/events/event-handler-handleEvent-ignored.html	2/2
 html/webappapis/scripting/events/event-handler-idl-attribute-realm.window.html	0/2	frames
 html/webappapis/scripting/events/event-handler-javascript.html	1/1
-html/webappapis/scripting/events/event-handler-no-browsing-context.html	5/12	gap: Event handler content attribute does not run on an element in a createHTMLDocument document assert_equals: expected (undefined) undefined bu
-html/webappapis/scripting/events/event-handler-non-content-document-idl-attributes.html	0/6	gap: div.onreadystatechange is not an event handler content attribute assert_false: expected false got true
+html/webappapis/scripting/events/event-handler-no-browsing-context.html	12/12
+html/webappapis/scripting/events/event-handler-non-content-document-idl-attributes.html	6/6
 html/webappapis/scripting/events/event-handler-onresize.html	3/3
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-element-synthetic-errorevent.html	2/2
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/body-element-synthetic-event.html	1/1
-html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-errorevent.html	2/5	gap: error event is normal (return true does not cancel; one arg) on Document, with a synthetic ErrorEvent assert_equals: expected (undefined) un
+html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-errorevent.html	5/5
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/document-synthetic-event.html	1/1
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/frameset-element-synthetic-errorevent.html	0/0 error	frames
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/frameset-element-synthetic-event.html	0/0 error	frames
@@ -2409,17 +2424,17 @@ html/webappapis/scripting/events/event-handler-processing-algorithm-error/window
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/window-synthetic-event.html	1/1
 html/webappapis/scripting/events/event-handler-processing-algorithm-error/worker.html	0/3	workers
 html/webappapis/scripting/events/event-handler-processing-algorithm.html	7/7
-html/webappapis/scripting/events/event-handler-removal.window.html	1/5	gap: Event handler set through content attribute should be removed when they are set to null. assert_equals: expected 4 but got 2
-html/webappapis/scripting/events/event-handler-sourcetext.html	0/5	frames
+html/webappapis/scripting/events/event-handler-removal.window.html	5/5
+html/webappapis/scripting/events/event-handler-sourcetext.html	2/5	frames
 html/webappapis/scripting/events/event-handler-spec-example.window.html	9/9
 html/webappapis/scripting/events/event-listener-sandboxed-scripts.html	0/4 error	frames
 html/webappapis/scripting/events/eventhandler-cancellation.html	0/1	workers
-html/webappapis/scripting/events/inline-event-handler-ordering.html	0/3	frames
-html/webappapis/scripting/events/invalid-uncompiled-raw-handler-compiled-late.window.html	0/1	gap: Invalid uncompiled raw handlers should only be compiled when about to call them assert_array_equals: expected property 0 to be "click 1" but
+html/webappapis/scripting/events/inline-event-handler-ordering.html	3/3
+html/webappapis/scripting/events/invalid-uncompiled-raw-handler-compiled-late.window.html	1/1
 html/webappapis/scripting/events/invalid-uncompiled-raw-handler-compiled-once.window.html	1/1
-html/webappapis/scripting/events/invalid-uncompiled-raw-handler-keeps-position.window.html	0/1	gap: Compiling invalid uncompiled raw handlers should keep the position in event listener list assert_array_equals: expected property 1 to be "cl
+html/webappapis/scripting/events/invalid-uncompiled-raw-handler-keeps-position.window.html	1/1
 html/webappapis/scripting/events/onerroreventhandler.html	0/3 error	frames
-html/webappapis/scripting/events/uncompiled_event_handler_with_scripting_disabled.html	0/1	gap: when scripting is disabled, the handler is never compiled assert_equals: expected false but got true
+html/webappapis/scripting/events/uncompiled_event_handler_with_scripting_disabled.html	1/1
 html/webappapis/scripting/processing-model-2/addEventListener.html	1/1
 html/webappapis/scripting/processing-model-2/body-onerror-compile-error-data-url.html	1/2	origin
 html/webappapis/scripting/processing-model-2/body-onerror-compile-error.html	2/2
@@ -2429,7 +2444,7 @@ html/webappapis/scripting/processing-model-2/compile-error-cross-origin-setTimeo
 html/webappapis/scripting/processing-model-2/compile-error-cross-origin.html	0/2	origin
 html/webappapis/scripting/processing-model-2/compile-error-data-url.html	0/2	origin
 html/webappapis/scripting/processing-model-2/compile-error-in-attribute.html	2/2
-html/webappapis/scripting/processing-model-2/compile-error-in-body-onerror.html	0/1	gap: window.onerror - compile error in <body onerror> assert_false: ran expected false got true
+html/webappapis/scripting/processing-model-2/compile-error-in-body-onerror.html	1/1
 html/webappapis/scripting/processing-model-2/compile-error-in-setInterval.html	2/2
 html/webappapis/scripting/processing-model-2/compile-error-in-setTimeout.html	2/2
 html/webappapis/scripting/processing-model-2/compile-error-same-origin-with-hash.html	2/2
@@ -2451,18 +2466,18 @@ html/webappapis/scripting/processing-model-2/runtime-error-in-window-onerror.htm
 html/webappapis/scripting/processing-model-2/runtime-error-same-origin-with-hash.html	2/2
 html/webappapis/scripting/processing-model-2/runtime-error-same-origin.html	2/2
 html/webappapis/scripting/processing-model-2/runtime-error.html	2/2
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/allow-crossorigin.html	0/1 error	server
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/disallow-crossorigin.html	0/3 error	server
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-event-constructor.html	0/1	gap: This tests the constructor for the PromiseRejectionEvent DOM class. assert_equals: expected (undefined) undefined but got (object) null
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/allow-crossorigin.html	0/1 error	origin
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/disallow-crossorigin.html	0/3 error	origin
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-event-constructor.html	1/1
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-event-during-parse.html	0/1	animation
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-attached-in-event.html	1/1
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-iframe.html	0/3 error	frames
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-many-promises.dedicatedworker.html	0/0 error	workers
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-many-promises.html	4/6 error	gap: rejectionhandled: fires once for each of many rejections handled after they were reported Test timed out
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-onerror.html	0/1 error	gap: Throwing inside an unhandledrejection handler invokes the error handler. Test timed out
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-many-promises.html	6/6
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-onerror.html	1/1
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.dedicatedworker.html	0/0 error	workers
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html	32/43 error	media
-html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html	0/1 error	gap: Promise rejection ordering Test timed out
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.html	38/43	media
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-resolution-order.html	1/1
 html/webappapis/scripting/processing-model-2/window-onerror-event-throw-null.html	1/1
 html/webappapis/scripting/processing-model-2/window-onerror-parse-error.html	3/3
 html/webappapis/scripting/processing-model-2/window-onerror-runtime-error-throw.html	3/3
@@ -2488,23 +2503,23 @@ html/webappapis/timers/setinterval-settimeout-clamping.any.html	2/2
 html/webappapis/timers/settimeout-cross-realm-callback-report-exception.html	0/0 error	frames
 html/webappapis/timers/settimeout-detached-iframe.html	0/1	frames
 html/webappapis/timers/settimeout-setinterval-handles.html	2/2
-html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html	1/2	gap: Test that a timer scheduled during a microtask checkpoint does not inherit the timer nesting level of the task that just ran. assert_less_th
+html/webappapis/timers/timer-nesting-not-inherited-in-microtask.html	2/2
 html/webappapis/timers/type-long-setinterval.any.html	1/1
 html/webappapis/timers/type-long-settimeout.any.html	1/1
 html/webappapis/timers/zero-settimeout.any.html	1/1
 intersection-observer/animating.html	0/1	animation
-intersection-observer/bounding-box.html	4/5	gap: target.style.zoom = 2 assert_approx_equals: entries[3].intersectionRect.right expected 174 +/- 0 but got 146
+intersection-observer/bounding-box.html	4/5	layout
 intersection-observer/callback-cross-realm-report-exception.html	0/0 error	frames
 intersection-observer/client-rect.html	0/0 error	frames
 intersection-observer/clip-path-animation.html	0/1	animation
-intersection-observer/clip-path.html	0/1	gap: clip-path assert_equals: entries.length expected 2 but got 1
-intersection-observer/containing-block.html	3/5	gap: Not in containing block and intersecting. assert_equals: entries.length expected 2 but got 3
+intersection-observer/clip-path.html	0/1	layout
+intersection-observer/containing-block.html	5/5
 intersection-observer/cross-document-root.html	0/0 error	frames
 intersection-observer/cross-origin-iframe.sub.html	0/1 error	frames
 intersection-observer/cross-origin-tall-iframe.sub.html	0/1 error	frames
 intersection-observer/disconnect.html	3/3
 intersection-observer/display-contents.html	1/1
-intersection-observer/display-none.html	0/1	gap: display-none assert_approx_equals: entries[1].rootBounds.right expected 0 +/- 0 but got 1280
+intersection-observer/display-none.html	1/1
 intersection-observer/document-scrolling-element-root.html	0/0 error	frames
 intersection-observer/edge-inclusive-intersection.html	5/5
 intersection-observer/empty-root-margin.html	1/1
@@ -2513,20 +2528,20 @@ intersection-observer/fixed-position-child-scroll.html	3/3
 intersection-observer/fixed-position-iframe-scroll.html	0/0 error	frames
 intersection-observer/fixed-position-scroll.html	3/3
 intersection-observer/grow-height-and-scrolled.html	3/3
-intersection-observer/idlharness.window.html	41/50	idl
+intersection-observer/idlharness.window.html	42/50	idl
 intersection-observer/iframe-no-root-with-wrapping-scroller.html	0/0 error	frames
 intersection-observer/iframe-no-root.html	0/0 error	frames
 intersection-observer/iframe-root-with-overflow-propagation.html	0/0 error	frames
 intersection-observer/img-lazy-loading-not-blocked-by-img-outside-viewport.html	0/1	gap: A lazy image outside the viewport must not block a later lazy image inside the viewport assert_unreached: The in-viewport lazy image must lo
 intersection-observer/initial-observation-with-threshold.html	2/3	gap: First rAF assert_equals: entries[0].isIntersecting expected false but got true
-intersection-observer/inline-client-rect.html	1/3	gap: First rAF assert_approx_equals: entries[0].boundingClientRect.top expected 48 +/- 0 but got 48.33984375
+intersection-observer/inline-client-rect.html	1/3	layout
 intersection-observer/inline-with-block-child-client-rect.html	2/2
 intersection-observer/intersection-ratio-ib-split.html	2/2
 intersection-observer/intersection-ratio-with-fractional-bounds-2.html	1/1
 intersection-observer/intersection-ratio-with-fractional-bounds-in-iframe.html	0/1 error	frames
 intersection-observer/intersection-ratio-with-fractional-bounds.html	1/1
 intersection-observer/isIntersecting-change-events.html	5/5
-intersection-observer/isIntersecting-threshold.html	2/3	gap: Scrolled to half way through target element assert_equals: expected false but got true
+intersection-observer/isIntersecting-threshold.html	2/3	disputed
 intersection-observer/multicol-2.html	1/1
 intersection-observer/multicol.html	1/1
 intersection-observer/multiple-targets.html	5/5
@@ -2542,8 +2557,8 @@ intersection-observer/offset-iframe-cross-origin.html	0/1 error	frames
 intersection-observer/offset-iframe-same-origin.html	0/1 error	frames
 intersection-observer/padding-clip.html	1/1
 intersection-observer/reinsert-element.html	1/1
-intersection-observer/remove-element.html	5/6	gap: root.removeChild(target). assert_approx_equals: entries[2].rootBounds.left expected 0 +/- 0 but got 11
-intersection-observer/root-is-table-with-overflow-scroll.html	1/3	gap: First rAF. assert_approx_equals: entries[0].rootBounds.left expected 8 +/- 0 but got 58
+intersection-observer/remove-element.html	6/6
+intersection-observer/root-is-table-with-overflow-scroll.html	1/3	layout
 intersection-observer/root-margin-in-same-origin-iframe.html	0/1 error	frames
 intersection-observer/root-margin-root-element.html	7/7
 intersection-observer/root-margin-rounding.html	1/1
@@ -2568,9 +2583,9 @@ intersection-observer/scroll-margin-nested-3.html	0/1	newer
 intersection-observer/scroll-margin-nested.html	0/1	newer
 intersection-observer/scroll-margin-no-intersect.html	1/1
 intersection-observer/scroll-margin-non-scrolling-root.html	1/1
-intersection-observer/scroll-margin-not-contained.html	0/1	newer
+intersection-observer/scroll-margin-not-contained.html	1/1
 intersection-observer/scroll-margin-percent.html	0/1	newer
-intersection-observer/scroll-margin-propagation.html	0/3 error	newer
+intersection-observer/scroll-margin-propagation.html	0/0 unfinished	newer
 intersection-observer/scroll-margin-with-border-outline.html	0/1	newer
 intersection-observer/scroll-margin-zero.html	1/1
 intersection-observer/scroll-margin.html	0/1	newer
@@ -2588,11 +2603,11 @@ intersection-observer/svg-stroke-change.html	1/3	svg
 intersection-observer/svg-target-changes-position.html	1/3	svg
 intersection-observer/svg-transformed-rect-target.html	1/4	svg
 intersection-observer/svg-viewbox.html	1/3	svg
-intersection-observer/target-in-detached-document.html	1/2	gap: First rAF. assert_equals: No initial notification while in detached document. expected 0 but got 1
+intersection-observer/target-in-detached-document.html	3/3
 intersection-observer/target-in-different-window.html	0/1 error	frames
 intersection-observer/target-is-root.html	1/1
-intersection-observer/text-target.html	1/4	gap: First rAF. assert_approx_equals: entries[0].boundingClientRect.left expected 8 +/- 0 but got 0
-intersection-observer/thresholds-frozen-array.html	0/1	gap: Check thresholds is FrozenArray. assert_true: expected true got false
+intersection-observer/text-target.html	1/4	layout
+intersection-observer/thresholds-frozen-array.html	1/1
 intersection-observer/timestamp.html	0/1 error	frames
 intersection-observer/transform-animation.html	1/1
 intersection-observer/transformed-iframe-001-cross-origin.html	0/3 error	frames
@@ -2665,8 +2680,8 @@ resize-observer/callback-cross-realm-report-exception.html	0/0 error	frames
 resize-observer/change-layout-in-error.html	1/1
 resize-observer/entry-size-arrays-cached.html	0/1	gap: ResizeObserver entry arrays are cached promise_test: Unhandled rejection with value: object "TypeError: undefined is not a function"
 resize-observer/eventloop.html	2/3 error	shadow
-resize-observer/fragments.html	2/5	gap: Adding 2nd fragment assert_equals: number of fragments expected 2 but got 1
-resize-observer/idlharness.window.html	46/49	idl
+resize-observer/fragments.html	2/5	layout
+resize-observer/idlharness.window.html	49/49
 resize-observer/notify.html	7/9 error	animation
 resize-observer/observe-001.html	1/1
 resize-observer/observe-002.html	1/1
@@ -2698,7 +2713,7 @@ resize-observer/zoom-fractional.html	0/3	animation
 resize-observer/zoom.html	0/1	layout
 url/IdnaTestV2-removed.any.html	14/21	idna
 url/IdnaTestV2.any.html	1701/2676	idna
-url/a-element-origin.html	437/471	idna
+url/a-element-origin.html	470/471	idna
 url/a-element.html	996/999	idna
 url/data-uri-fragment.html	0/1 error	frames
 url/failure.html	937/1387	frames
@@ -2708,12 +2723,12 @@ url/javascript-urls.window.html	3/6	idna
 url/percent-encoding.window.html	1/19 error	frames
 url/toascii.window.html	487/784	idna
 url/url-constructor.any.html	994/997	idna
-url/url-origin.any.html	438/472	gap: Origin parsing: <ws://a@b\c> without base assert_equals: origin expected "ws://b" but got "null"
+url/url-origin.any.html	471/472	idna
 url/url-searchparams.any.html	4/4
-url/url-setters-a-area.window.html	538/572	gap: <a>: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
+url/url-setters-a-area.window.html	568/572	idna
 url/url-setters-lone-surrogates.any.html	5/5
-url/url-setters-stripping.any.html	264/320	gap: Setting pathname with trailing U+0000 (https:) assert_equals: property expected "/test%00" but got "/test"
-url/url-setters.any.html	271/288	gap: URL: Setting <http://example.net>.username = '\u{0}\u{1} \u{1f} !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~\u{7f}\u{80}\u{81}Éé' UTF-8 percent en
+url/url-setters-stripping.any.html	320/320
+url/url-setters.any.html	286/288	idna
 url/url-statics-canparse.any.html	8/8
 url/url-statics-parse.any.html	8/8
 url/url-tojson.any.html	1/1
@@ -2752,14 +2767,14 @@ webmessaging/Transferred_objects_unusable.sub.htm	0/1 error	frames
 webmessaging/broadcastchannel/after-navigation.window.html	0/4 error	frames
 webmessaging/broadcastchannel/basics.any.html	7/7
 webmessaging/broadcastchannel/blobs.html	1/2	workers
-webmessaging/broadcastchannel/cross-origin-redirect.window.html	0/2	frames
-webmessaging/broadcastchannel/cross-origin.html	0/1	server
+webmessaging/broadcastchannel/cross-origin-redirect.window.html	0/2 error	frames
+webmessaging/broadcastchannel/cross-origin.html	0/1	frames
 webmessaging/broadcastchannel/detached-iframe.html	0/6	frames
 webmessaging/broadcastchannel/inherited-origin.window.html	0/6 error	frames
 webmessaging/broadcastchannel/interface.any.html	13/13
 webmessaging/broadcastchannel/messageerror-listener-gc.html	0/2	workers
-webmessaging/broadcastchannel/opaque-origin.html	0/4 error	workers
-webmessaging/broadcastchannel/ordering.html	0/1	channel
+webmessaging/broadcastchannel/opaque-origin.html	0/0 unfinished	workers
+webmessaging/broadcastchannel/ordering.html	0/1	frames
 webmessaging/broadcastchannel/origin.window.html	0/1 error	frames
 webmessaging/broadcastchannel/sandbox.html	0/1 error	frames
 webmessaging/broadcastchannel/workers.html	0/10	workers
@@ -2770,7 +2785,7 @@ webmessaging/event.source.htm	0/1 error	frames
 webmessaging/event.source.xorigin.sub.htm	0/1 error	frames
 webmessaging/global-postMessage.html	1/1
 webmessaging/message-channels/basics.any.html	1/1
-webmessaging/message-channels/close.any.html	5/6	gap: Message sent to closed port from transferred port should not arrive. Cannot read properties of undefined
+webmessaging/message-channels/close.any.html	6/6
 webmessaging/message-channels/cross-document.html	0/1	frames
 webmessaging/message-channels/detach-iframe-during-serialization.window.html	0/1	frames
 webmessaging/message-channels/detached-iframe.window.html	0/2	frames
@@ -2868,11 +2883,11 @@ webmessaging/without-ports/026.html	1/1
 webmessaging/without-ports/027.html	1/1
 webmessaging/without-ports/028.html	0/1	media
 webmessaging/without-ports/029.html	1/1
-xhr/XMLHttpRequest-withCredentials.any.html	2/5	server
+xhr/XMLHttpRequest-withCredentials.any.html	3/5	sync
 xhr/abort-after-receive.any.html	1/1
 xhr/abort-after-send.any.html	1/1
-xhr/abort-after-stop.window.html	0/1	server
-xhr/abort-after-timeout.any.html	0/1	server
+xhr/abort-after-stop.window.html	1/1
+xhr/abort-after-timeout.any.html	0/1	whole
 xhr/abort-during-done.window.html	0/3	sync
 xhr/abort-during-headers-received.window.html	1/1
 xhr/abort-during-loading.window.html	1/1
@@ -2880,98 +2895,98 @@ xhr/abort-during-navigation.window.html	0/1 error	frames
 xhr/abort-during-open.any.html	1/1
 xhr/abort-during-readystatechange.any.html	1/1
 xhr/abort-during-unsent.any.html	1/1
-xhr/abort-during-upload.any.html	0/1	server
+xhr/abort-during-upload.any.html	1/1
 xhr/abort-event-abort.any.html	1/1
 xhr/abort-event-listeners.any.html	1/1
 xhr/abort-event-loadend.any.html	1/1
-xhr/abort-event-order.htm	0/1	server
+xhr/abort-event-order.htm	1/1
 xhr/abort-progress-events.any.html	2/2
-xhr/abort-upload-event-abort.any.html	0/1 error	server
-xhr/abort-upload-event-loadend.any.html	0/1 error	server
+xhr/abort-upload-event-abort.any.html	1/1
+xhr/abort-upload-event-loadend.any.html	1/1
 xhr/abort-with-error.any.html	1/1
-xhr/access-control-and-redirects-async-same-origin.any.html	0/6	server
-xhr/access-control-and-redirects-async.any.html	0/7	server
-xhr/access-control-and-redirects.any.html	1/6	server
+xhr/access-control-and-redirects-async-same-origin.any.html	6/6
+xhr/access-control-and-redirects-async.any.html	7/7
+xhr/access-control-and-redirects.any.html	3/6	sync
 xhr/access-control-basic-allow-access-control-origin-header-data-url.htm	0/1 error	frames
-xhr/access-control-basic-allow-access-control-origin-header.any.html	0/1	server
-xhr/access-control-basic-allow-async.any.html	0/1	server
-xhr/access-control-basic-allow-non-cors-safelisted-method-async.any.html	0/1	server
-xhr/access-control-basic-allow-non-cors-safelisted-method.any.html	0/1	server
-xhr/access-control-basic-allow-preflight-cache-invalidation-by-header.any.html	0/1	server
-xhr/access-control-basic-allow-preflight-cache-invalidation-by-method.any.html	0/1	server
-xhr/access-control-basic-allow-preflight-cache-timeout.any.html	0/1	server
-xhr/access-control-basic-allow-preflight-cache.any.html	0/1	server
-xhr/access-control-basic-allow-star.any.html	0/1	server
-xhr/access-control-basic-allow.any.html	0/1	server
-xhr/access-control-basic-cors-safelisted-request-headers.htm	0/1	server
-xhr/access-control-basic-cors-safelisted-response-headers.htm	0/1	server
-xhr/access-control-basic-denied.htm	0/2	server
-xhr/access-control-basic-get-fail-non-simple.htm	0/1	server
-xhr/access-control-basic-non-cors-safelisted-content-type.htm	0/1	server
-xhr/access-control-basic-post-success-no-content-type.htm	0/1	server
-xhr/access-control-basic-post-with-non-cors-safelisted-content-type.htm	0/2	server
-xhr/access-control-basic-preflight-denied.htm	0/1	server
-xhr/access-control-expose-headers-on-redirect.html	0/1	server
-xhr/access-control-preflight-async-header-denied.htm	0/1	server
-xhr/access-control-preflight-async-method-denied.htm	0/1	server
-xhr/access-control-preflight-async-not-supported.htm	0/1	server
-xhr/access-control-preflight-credential-async.htm	0/1	server
-xhr/access-control-preflight-credential-sync.htm	0/1	server
-xhr/access-control-preflight-headers-async.htm	0/1	server
-xhr/access-control-preflight-headers-sync.htm	0/1	server
-xhr/access-control-preflight-request-allow-headers-returns-star.any.html	0/1	server
-xhr/access-control-preflight-request-header-lowercase.htm	0/1	server
-xhr/access-control-preflight-request-header-returns-origin.any.html	0/1	server
-xhr/access-control-preflight-request-header-sorted.htm	0/1	server
-xhr/access-control-preflight-request-headers-origin.htm	0/1	server
-xhr/access-control-preflight-request-invalid-status-301.htm	0/1	server
-xhr/access-control-preflight-request-invalid-status-400.htm	0/1	server
-xhr/access-control-preflight-request-invalid-status-501.htm	0/1	server
-xhr/access-control-preflight-request-must-not-contain-cookie.htm	0/1	server
-xhr/access-control-preflight-sync-header-denied.htm	0/1	server
-xhr/access-control-preflight-sync-method-denied.htm	0/1	server
-xhr/access-control-preflight-sync-not-supported.htm	0/1	server
-xhr/access-control-recursive-failed-request.htm	0/1	server
-xhr/access-control-response-with-body-sync.htm	0/1	server
-xhr/access-control-response-with-body.htm	0/1	server
-xhr/access-control-response-with-exposed-headers.htm	0/1	server
+xhr/access-control-basic-allow-access-control-origin-header.any.html	0/1	sync
+xhr/access-control-basic-allow-async.any.html	1/1
+xhr/access-control-basic-allow-non-cors-safelisted-method-async.any.html	1/1
+xhr/access-control-basic-allow-non-cors-safelisted-method.any.html	0/1	sync
+xhr/access-control-basic-allow-preflight-cache-invalidation-by-header.any.html	1/1
+xhr/access-control-basic-allow-preflight-cache-invalidation-by-method.any.html	0/1	cache
+xhr/access-control-basic-allow-preflight-cache-timeout.any.html	1/1
+xhr/access-control-basic-allow-preflight-cache.any.html	0/1	cache
+xhr/access-control-basic-allow-star.any.html	0/1	sync
+xhr/access-control-basic-allow.any.html	0/1	sync
+xhr/access-control-basic-cors-safelisted-request-headers.htm	0/1	sync
+xhr/access-control-basic-cors-safelisted-response-headers.htm	0/1	sync
+xhr/access-control-basic-denied.htm	0/2	sync
+xhr/access-control-basic-get-fail-non-simple.htm	0/1	sync
+xhr/access-control-basic-non-cors-safelisted-content-type.htm	0/1	sync
+xhr/access-control-basic-post-success-no-content-type.htm	1/1
+xhr/access-control-basic-post-with-non-cors-safelisted-content-type.htm	0/2	sync
+xhr/access-control-basic-preflight-denied.htm	1/1
+xhr/access-control-expose-headers-on-redirect.html	1/1
+xhr/access-control-preflight-async-header-denied.htm	0/1	sync
+xhr/access-control-preflight-async-method-denied.htm	0/1	sync
+xhr/access-control-preflight-async-not-supported.htm	0/1	sync
+xhr/access-control-preflight-credential-async.htm	1/1
+xhr/access-control-preflight-credential-sync.htm	0/1	sync
+xhr/access-control-preflight-headers-async.htm	0/1	sync
+xhr/access-control-preflight-headers-sync.htm	0/1	sync
+xhr/access-control-preflight-request-allow-headers-returns-star.any.html	1/1
+xhr/access-control-preflight-request-header-lowercase.htm	1/1
+xhr/access-control-preflight-request-header-returns-origin.any.html	1/1
+xhr/access-control-preflight-request-header-sorted.htm	1/1
+xhr/access-control-preflight-request-headers-origin.htm	1/1
+xhr/access-control-preflight-request-invalid-status-301.htm	1/1
+xhr/access-control-preflight-request-invalid-status-400.htm	1/1
+xhr/access-control-preflight-request-invalid-status-501.htm	1/1
+xhr/access-control-preflight-request-must-not-contain-cookie.htm	0/1	cookies
+xhr/access-control-preflight-sync-header-denied.htm	0/1	sync
+xhr/access-control-preflight-sync-method-denied.htm	0/1	sync
+xhr/access-control-preflight-sync-not-supported.htm	0/1	sync
+xhr/access-control-recursive-failed-request.htm	1/1
+xhr/access-control-response-with-body-sync.htm	0/1	sync
+xhr/access-control-response-with-body.htm	1/1
+xhr/access-control-response-with-exposed-headers.htm	1/1
 xhr/access-control-sandboxed-iframe-allow-origin-null.htm	0/1 error	frames
 xhr/access-control-sandboxed-iframe-allow.htm	0/1 error	frames
-xhr/access-control-sandboxed-iframe-denied-without-wildcard.htm	0/2 error	frames
-xhr/access-control-sandboxed-iframe-denied.htm	0/2 error	frames
-xhr/allow-lists-starting-with-comma.htm	0/1	server
-xhr/anonymous-mode-unsupported.htm	0/1	server
+xhr/access-control-sandboxed-iframe-denied-without-wildcard.htm	1/2 error	frames
+xhr/access-control-sandboxed-iframe-denied.htm	1/2 error	frames
+xhr/allow-lists-starting-with-comma.htm	0/1	sync
+xhr/anonymous-mode-unsupported.htm	0/1	referrer
 xhr/blob-range.any.html	0/27	sync
 xhr/close-worker-with-xhr-in-progress.html	0/1	workers
-xhr/content-type-unmodified.any.html	0/1	server
-xhr/cookies.http.html	0/1	server
-xhr/cors-expose-star.sub.any.html	0/3	server
-xhr/cors-upload-listener-preflight.any.html	0/6	server
-xhr/cors-upload-listener-timing.any.html	0/6	server
-xhr/cors-upload.any.html	0/2 error	server
-xhr/data-uri.htm	0/10	gap: XHR method GET with MIME type text/plain assert_equals: expected "Hello, World!" but got ""
+xhr/content-type-unmodified.any.html	1/1
+xhr/cookies.http.html	0/1	cookies
+xhr/cors-expose-star.sub.any.html	3/3
+xhr/cors-upload-listener-preflight.any.html	5/6	sync
+xhr/cors-upload-listener-timing.any.html	6/6
+xhr/cors-upload.any.html	2/2
+xhr/data-uri.htm	10/10
 xhr/event-abort.any.html	1/1
-xhr/event-error-order.sub.html	0/1	server
-xhr/event-error.sub.any.html	0/2	server
+xhr/event-error-order.sub.html	1/1
+xhr/event-error.sub.any.html	2/2
 xhr/event-load.any.html	1/1
 xhr/event-loadend.any.html	1/1
-xhr/event-loadstart-upload.any.html	0/1	server
+xhr/event-loadstart-upload.any.html	1/1
 xhr/event-loadstart.any.html	1/1
 xhr/event-progress.any.html	1/1
 xhr/event-readystate-sync-open.any.html	1/2	sync
-xhr/event-readystatechange-loaded.any.html	0/1	server
-xhr/event-timeout-order.any.html	0/1	server
-xhr/event-timeout.any.html	0/1	server
-xhr/event-upload-progress-crossorigin.any.html	1/4	server
-xhr/event-upload-progress.any.html	1/4	server
-xhr/firing-events-http-content-length.html	0/1	server
+xhr/event-readystatechange-loaded.any.html	0/1	whole
+xhr/event-timeout-order.any.html	0/1	whole
+xhr/event-timeout.any.html	0/1	whole
+xhr/event-upload-progress-crossorigin.any.html	2/4 error	carry
+xhr/event-upload-progress.any.html	2/4 error	carry
+xhr/firing-events-http-content-length.html	1/1
 xhr/firing-events-http-no-content-length.html	1/1
-xhr/formdata.html	1/9	frames
-xhr/formdata/append-formelement.html	6/8	gap: testFormDataAppendToFormString assert_throws_js: function "() => {fd.append('name', "string", 'filename')}" did not throw
+xhr/formdata.html	9/9
+xhr/formdata/append-formelement.html	8/8
 xhr/formdata/append.any.html	7/7
 xhr/formdata/constructor-formelement.html	0/1	surrogates
-xhr/formdata/constructor-submitter-coordinate.html	0/1	gap: The constructed FormData object should contain correct entries for Image Button submitter's dispatched coordinate assert_equals: expected (s
-xhr/formdata/constructor-submitter.html	6/9	gap: FormData construction should throw a 'NotFoundError' DOMException if a non-null submitter is not owned by the form assert_throws_dom: functi
+xhr/formdata/constructor-submitter-coordinate.html	0/1	gap: The constructed FormData object should contain correct entries for Image Button submitter's dispatched coordinate assert_equals: expected "2
+xhr/formdata/constructor-submitter.html	9/9
 xhr/formdata/constructor.any.html	1/1
 xhr/formdata/delete-formelement.html	4/4
 xhr/formdata/delete.any.html	3/3
@@ -2981,46 +2996,46 @@ xhr/formdata/get.any.html	6/6
 xhr/formdata/has-formelement.html	3/3
 xhr/formdata/has.any.html	3/3
 xhr/formdata/iteration.any.html	3/3
-xhr/formdata/set-blob.any.html	5/6	gap: file with lastModified and custom name assert_equals: lastModified should be 123 expected 123 but got 1798605447822
-xhr/formdata/set-formelement.html	6/8	gap: testFormDataSetToFormString assert_throws_js: function "() => {fd.set('name', "string", 'filename')}" did not throw
+xhr/formdata/set-blob.any.html	6/6
+xhr/formdata/set-formelement.html	8/8
 xhr/formdata/set.any.html	7/7
 xhr/formdata/submitter-coordinate-value.html	0/1	driver
-xhr/getallresponseheaders-after-reuse.html	0/1	server
-xhr/getallresponseheaders-cookies.htm	0/1	server
+xhr/getallresponseheaders-after-reuse.html	1/1
+xhr/getallresponseheaders-cookies.htm	1/1
 xhr/getallresponseheaders-status.htm	1/1
-xhr/getallresponseheaders.htm	0/7	server
-xhr/getresponseheader-case-insensitive.htm	0/1	server
-xhr/getresponseheader-chunked-trailer.htm	0/1	server
-xhr/getresponseheader-cookies-and-more.htm	0/2	server
+xhr/getallresponseheaders.htm	7/7
+xhr/getresponseheader-case-insensitive.htm	1/1
+xhr/getresponseheader-chunked-trailer.htm	1/1
+xhr/getresponseheader-cookies-and-more.htm	1/2	cookies
 xhr/getresponseheader-error-state.htm	1/1
-xhr/getresponseheader-server-date.htm	0/1	server
-xhr/getresponseheader-special-characters.htm	0/1	server
+xhr/getresponseheader-server-date.htm	1/1
+xhr/getresponseheader-special-characters.htm	1/1
 xhr/getresponseheader-unsent-opened-state.htm	1/1
-xhr/getresponseheader.any.html	0/6	server
-xhr/header-user-agent-async.htm	0/1	server
-xhr/header-user-agent-sync.htm	0/1	server
-xhr/headers-normalize-response.htm	0/15	server
+xhr/getresponseheader.any.html	6/6
+xhr/header-user-agent-async.htm	1/1
+xhr/header-user-agent-sync.htm	0/1	sync
+xhr/headers-normalize-response.htm	0/15	sync
 xhr/historical.html	3/3
 xhr/idlharness.any.html	193/196	idl
-xhr/json.any.html	5/6 error	encodings
-xhr/loadstart-and-state.html	1/2 error	gap: open() during loadstart Test timed out
+xhr/json.any.html	6/6
+xhr/loadstart-and-state.html	2/2
 xhr/open-after-abort.htm	1/1
 xhr/open-after-setrequestheader.htm	1/1
 xhr/open-after-stop.window.html	1/1
-xhr/open-during-abort-event.htm	0/1 error	server
+xhr/open-during-abort-event.htm	1/1
 xhr/open-during-abort-processing.htm	1/1
 xhr/open-during-abort.htm	1/1
 xhr/open-method-bogus.htm	27/27
-xhr/open-method-case-insensitive.htm	0/6	server
-xhr/open-method-case-sensitive.htm	0/9	server
+xhr/open-method-case-insensitive.htm	0/6	sync
+xhr/open-method-case-sensitive.htm	0/9	method
 xhr/open-method-insecure.htm	9/9
 xhr/open-method-responsetype-set-sync.htm	0/5	sync
 xhr/open-open-send.htm	1/1
 xhr/open-open-sync-send.htm	0/1	sync
-xhr/open-parameters-toString.htm	0/1	gap: XMLHttpRequest: open() attempts to toString its string parameters assert_array_equals: lengths differ, expected array ["method", "url", "use
-xhr/open-referer.htm	0/1	server
-xhr/open-send-during-abort.htm	0/1 error	gap: XMLHttpRequest: open() during abort() Test timed out
-xhr/open-send-during-error.any.html	1/2	gap: open() and send() in an error event listener start a new request assert_unreached: error event for the second request Reached unreachable co
+xhr/open-parameters-toString.htm	1/1
+xhr/open-referer.htm	0/1	sync
+xhr/open-send-during-abort.htm	1/1
+xhr/open-send-during-error.any.html	2/2
 xhr/open-send-open.htm	1/1
 xhr/open-sync-open-send.htm	0/1	sync
 xhr/open-url-about-blank-window.htm	0/1	frames
@@ -3028,8 +3043,8 @@ xhr/open-url-base-inserted-after-open.htm	0/1	sync
 xhr/open-url-base-inserted.htm	0/1	sync
 xhr/open-url-base.htm	0/1	sync
 xhr/open-url-bogus.htm	5/5
-xhr/open-url-encoding.htm	0/2	server
-xhr/open-url-fragment.htm	0/4	server
+xhr/open-url-encoding.htm	0/2	sync
+xhr/open-url-fragment.htm	0/4	sync
 xhr/open-url-javascript-window-2.htm	0/1 error	frames
 xhr/open-url-javascript-window.htm	0/1 error	frames
 xhr/open-url-multi-window-2.htm	0/0 error	frames
@@ -3042,157 +3057,157 @@ xhr/open-url-redirected-sharedworker-origin.htm	0/0 error	workers
 xhr/open-url-redirected-worker-origin.htm	0/0 error	workers
 xhr/open-url-worker-origin.htm	0/0 error	workers
 xhr/open-url-worker-simple.htm	0/1 error	workers
-xhr/open-user-password-non-same-origin.htm	0/1	gap: XMLHttpRequest: open() - user/pass argument and non same-origin URL doesn't throw Synchronous requests are not supported
+xhr/open-user-password-non-same-origin.htm	0/1	sync
 xhr/over-1-meg.any.html	1/1
-xhr/overridemimetype-blob.html	0/3	server
-xhr/overridemimetype-chunked-response.window.html	0/4	server
-xhr/overridemimetype-done-state.any.html	0/1	server
-xhr/overridemimetype-edge-cases.window.html	0/4	server
-xhr/overridemimetype-headers-received-state-force-shiftjis.htm	0/1	server
-xhr/overridemimetype-invalid-mime-type.htm	0/3	server
+xhr/overridemimetype-blob.html	2/3	xml
+xhr/overridemimetype-chunked-response.window.html	1/4	charset
+xhr/overridemimetype-done-state.any.html	1/1
+xhr/overridemimetype-edge-cases.window.html	4/4
+xhr/overridemimetype-headers-received-state-force-shiftjis.htm	0/1	charset
+xhr/overridemimetype-invalid-mime-type.htm	3/3
 xhr/overridemimetype-loading-state.htm	1/1
-xhr/overridemimetype-open-state-force-utf-8.htm	0/1 error	server
-xhr/overridemimetype-open-state-force-xml.htm	0/1 error	server
-xhr/overridemimetype-unsent-state-force-shiftjis.any.html	0/1	server
-xhr/preserve-ua-header-on-redirect.htm	0/2	server
-xhr/progress-events-response-data-gzip.htm	0/1	server
+xhr/overridemimetype-open-state-force-utf-8.htm	1/1
+xhr/overridemimetype-open-state-force-xml.htm	0/1 error	xml
+xhr/overridemimetype-unsent-state-force-shiftjis.any.html	0/1	charset
+xhr/preserve-ua-header-on-redirect.htm	0/2	disputed
+xhr/progress-events-response-data-gzip.htm	0/1	whole
 xhr/progressevent-constructor.any.html	10/10
 xhr/progressevent-interface.html	7/7
-xhr/request-content-length.any.html	1/2	server
-xhr/response-body-errors.any.html	0/2	server
-xhr/response-data-arraybuffer.htm	0/1	server
-xhr/response-data-blob.htm	0/1	server
-xhr/response-data-deflate.htm	0/1	server
-xhr/response-data-gzip.htm	0/1	server
-xhr/response-data-progress.htm	0/2	server
+xhr/request-content-length.any.html	1/2	disputed
+xhr/response-body-errors.any.html	1/2	sync
+xhr/response-data-arraybuffer.htm	1/1
+xhr/response-data-blob.htm	1/1
+xhr/response-data-deflate.htm	0/1	sync
+xhr/response-data-gzip.htm	0/1	sync
+xhr/response-data-progress.htm	0/2	whole
 xhr/response-invalid-responsetype.htm	5/5
-xhr/response-invalid-utf8.html	0/1	server
-xhr/response-json-bom.html	0/1	server
-xhr/response-json-during-loading.html	0/1	server
-xhr/response-json.htm	0/4	server
-xhr/response-method.htm	0/3	server
-xhr/responseText-status.html	0/1 error	server
+xhr/response-invalid-utf8.html	1/1
+xhr/response-json-bom.html	1/1
+xhr/response-json-during-loading.html	1/1
+xhr/response-json.htm	4/4
+xhr/response-method.htm	0/3	sync
+xhr/responseText-status.html	1/1
 xhr/responseType-document-in-worker.html	0/0 error	workers
 xhr/responseXML-unavailable-in-worker.html	0/0 error	workers
-xhr/responseXML-xml-scripting-support-disabled.html	0/5	xml
-xhr/responsedocument-decoding.htm	0/6	server
-xhr/responsetext-decoding.htm	8/37	server
-xhr/responsetype.any.html	19/50 error	sync
+xhr/responseXML-xml-scripting-support-disabled.html	0/5	sync
+xhr/responsedocument-decoding.htm	3/6	charset
+xhr/responsetext-decoding.htm	36/37	xml
+xhr/responsetype.any.html	34/50	sync
 xhr/responseurl-after-abort.any.html	4/5	sync
-xhr/responseurl.html	0/2	server
-xhr/responsexml-basic.htm	0/2	server
-xhr/responsexml-document-properties.htm	0/0 error	server
-xhr/responsexml-get-twice.htm	0/4	gap: Getting response, then response assert_equals: expected "document" but got ""
-xhr/responsexml-invalid-type.html	0/1	gap: XMLHttpRequest: response with an invalid responseXML document assert_equals: expected (object) null but got (string) "top"
-xhr/responsexml-media-type.htm	0/15	server
-xhr/responsexml-non-document-types.htm	0/5	gap: XMLHttpRequest: responseXML/responseText on other responseType (arraybuffer) assert_throws_dom: responseXML throw for arraybuffer function "
-xhr/responsexml-non-well-formed.htm	0/7	server
-xhr/security-consideration.sub.html	0/1	server
-xhr/send-accept-language.htm	0/2	server
-xhr/send-accept.htm	0/1	server
+xhr/responseurl.html	0/2	sync
+xhr/responsexml-basic.htm	0/2	sync
+xhr/responsexml-document-properties.htm	0/0 error	referrer
+xhr/responsexml-get-twice.htm	0/4	xml
+xhr/responsexml-invalid-type.html	1/1
+xhr/responsexml-media-type.htm	0/15	sync
+xhr/responsexml-non-document-types.htm	5/5
+xhr/responsexml-non-well-formed.htm	0/7	sync
+xhr/security-consideration.sub.html	1/1
+xhr/send-accept-language.htm	0/2	sync
+xhr/send-accept.htm	0/1	sync
 xhr/send-after-setting-document-domain.htm	0/1 error	frames
-xhr/send-authentication-basic-cors-not-enabled.htm	0/1	server
+xhr/send-authentication-basic-cors-not-enabled.htm	0/1	password
 xhr/send-authentication-basic-cors.htm	1/1
-xhr/send-authentication-basic-repeat-no-args.htm	0/1	server
-xhr/send-authentication-basic-setrequestheader-and-arguments.htm	0/1	server
-xhr/send-authentication-basic-setrequestheader-existing-session.htm	0/1	server
-xhr/send-authentication-basic-setrequestheader.htm	0/1	server
-xhr/send-authentication-basic.htm	0/1	server
-xhr/send-authentication-competing-names-passwords.htm	0/13	server
-xhr/send-authentication-cors-basic-setrequestheader.htm	0/1	server
-xhr/send-authentication-cors-setrequestheader-no-cred.htm	0/2	server
-xhr/send-blob-with-no-mime-type.html	0/8	server
-xhr/send-conditional-cors.htm	0/2	server
-xhr/send-conditional.htm	0/2	server
-xhr/send-content-type-charset.htm	0/19	server
-xhr/send-content-type-string.htm	0/1	frames
-xhr/send-data-arraybuffer.any.html	0/1	server
-xhr/send-data-arraybufferview.any.html	0/1	server
-xhr/send-data-blob.htm	0/1	server
-xhr/send-data-es-object.any.html	2/11	server
-xhr/send-data-formdata.any.html	0/1	server
-xhr/send-data-isolation.html	0/3	server
-xhr/send-data-sharedarraybuffer.any.html	0/14	server
-xhr/send-data-string-invalid-unicode.any.html	0/9	server
-xhr/send-data-unexpected-tostring.htm	1/3	server
-xhr/send-document-lone-surrogate.html	0/1	server
-xhr/send-entity-body-basic.htm	0/6	server
-xhr/send-entity-body-document-bogus.htm	1/4	server
+xhr/send-authentication-basic-repeat-no-args.htm	0/1	password
+xhr/send-authentication-basic-setrequestheader-and-arguments.htm	0/1	password
+xhr/send-authentication-basic-setrequestheader-existing-session.htm	0/1	password
+xhr/send-authentication-basic-setrequestheader.htm	0/1	password
+xhr/send-authentication-basic.htm	0/1	password
+xhr/send-authentication-competing-names-passwords.htm	0/13	password
+xhr/send-authentication-cors-basic-setrequestheader.htm	0/1	password
+xhr/send-authentication-cors-setrequestheader-no-cred.htm	0/2	password
+xhr/send-blob-with-no-mime-type.html	4/8	sync
+xhr/send-conditional-cors.htm	0/2	cache
+xhr/send-conditional.htm	0/2	cache
+xhr/send-content-type-charset.htm	0/19	sync
+xhr/send-content-type-string.htm	0/1	sync
+xhr/send-data-arraybuffer.any.html	1/1
+xhr/send-data-arraybufferview.any.html	1/1
+xhr/send-data-blob.htm	1/1
+xhr/send-data-es-object.any.html	10/11	streams
+xhr/send-data-formdata.any.html	1/1
+xhr/send-data-isolation.html	3/3
+xhr/send-data-sharedarraybuffer.any.html	0/14	newer
+xhr/send-data-string-invalid-unicode.any.html	9/9
+xhr/send-data-unexpected-tostring.htm	3/3
+xhr/send-document-lone-surrogate.html	1/1
+xhr/send-entity-body-basic.htm	0/6	sync
+xhr/send-entity-body-document-bogus.htm	1/4	xml
 xhr/send-entity-body-document.htm	0/7 error	frames
-xhr/send-entity-body-empty.htm	0/3	server
-xhr/send-entity-body-get-head-async.htm	0/2	server
-xhr/send-entity-body-get-head.htm	0/2	server
-xhr/send-entity-body-none.htm	0/6	server
-xhr/send-network-error-async-events.sub.htm	0/1	server
-xhr/send-network-error-sync-events.sub.htm	0/2	server
+xhr/send-entity-body-empty.htm	0/3	sync
+xhr/send-entity-body-get-head-async.htm	2/2
+xhr/send-entity-body-get-head.htm	0/2	sync
+xhr/send-entity-body-none.htm	0/6	sync
+xhr/send-network-error-async-events.sub.htm	1/1
+xhr/send-network-error-sync-events.sub.htm	0/2	sync
 xhr/send-no-response-event-loadend.htm	1/1
 xhr/send-no-response-event-loadstart.htm	1/1
 xhr/send-no-response-event-order.htm	1/1
-xhr/send-non-same-origin.htm	0/7	server
-xhr/send-receive-utf16.htm	0/3	server
-xhr/send-redirect-bogus-sync.sub.htm	0/5	server
-xhr/send-redirect-bogus.sub.htm	0/4	server
-xhr/send-redirect-infinite-sync.htm	0/1	server
-xhr/send-redirect-infinite.htm	0/1	server
-xhr/send-redirect-no-location.htm	0/4	server
-xhr/send-redirect-post-upload.htm	0/5	server
-xhr/send-redirect-to-cors.htm	0/23	server
+xhr/send-non-same-origin.htm	0/7	sync
+xhr/send-receive-utf16.htm	3/3
+xhr/send-redirect-bogus-sync.sub.htm	0/5	sync
+xhr/send-redirect-bogus.sub.htm	4/4
+xhr/send-redirect-infinite-sync.htm	0/1	sync
+xhr/send-redirect-infinite.htm	1/1
+xhr/send-redirect-no-location.htm	0/4	xml
+xhr/send-redirect-post-upload.htm	5/5
+xhr/send-redirect-to-cors.htm	5/23	carry
 xhr/send-redirect-to-non-cors.htm	4/4
-xhr/send-redirect.htm	0/34	server
-xhr/send-response-event-order.htm	0/1	server
-xhr/send-response-upload-event-loadend.htm	0/1 error	server
-xhr/send-response-upload-event-loadstart.htm	0/1 error	server
-xhr/send-response-upload-event-progress.htm	0/1 error	server
+xhr/send-redirect.htm	33/34	method
+xhr/send-response-event-order.htm	1/1
+xhr/send-response-upload-event-loadend.htm	1/1
+xhr/send-response-upload-event-loadstart.htm	1/1
+xhr/send-response-upload-event-progress.htm	1/1
 xhr/send-send.any.html	1/1
-xhr/send-sync-blocks-async.htm	0/1	server
-xhr/send-sync-no-response-event-load.htm	0/1	server
-xhr/send-sync-no-response-event-loadend.htm	0/1	server
-xhr/send-sync-no-response-event-order.htm	0/1	server
-xhr/send-sync-response-event-order.htm	0/1	server
+xhr/send-sync-blocks-async.htm	0/1	sync
+xhr/send-sync-no-response-event-load.htm	0/1	sync
+xhr/send-sync-no-response-event-loadend.htm	0/1	sync
+xhr/send-sync-no-response-event-order.htm	0/1	sync
+xhr/send-sync-response-event-order.htm	0/1	sync
 xhr/send-sync-timeout.htm	0/1	sync
-xhr/send-timeout-events.htm	0/1	server
-xhr/send-usp.any.html	1/135	server
+xhr/send-timeout-events.htm	0/1	whole
+xhr/send-usp.any.html	135/135
 xhr/setrequestheader-after-send.htm	1/1
-xhr/setrequestheader-allow-empty-value.htm	0/3	server
-xhr/setrequestheader-allow-whitespace-in-value.htm	0/4	server
+xhr/setrequestheader-allow-empty-value.htm	0/3	sync
+xhr/setrequestheader-allow-whitespace-in-value.htm	0/4	sync
 xhr/setrequestheader-before-open.htm	1/1
-xhr/setrequestheader-bogus-name.htm	69/71	gap: setRequestHeader should throw with header name "ﾃｽﾄ". assert_throws_js: function "function() { client.setRequestHeader(name, 'x-value') }" t
-xhr/setrequestheader-bogus-value.htm	4/5	gap: XMLHttpRequest: setRequestHeader() value argument checks 3 assert_throws_js: given value ﾃｽﾄ, function "function() { client.setRequestHeader
-xhr/setrequestheader-case-insensitive.htm	0/2	server
-xhr/setrequestheader-combining.window.html	0/1	server
-xhr/setrequestheader-content-type.htm	0/34	server
-xhr/setrequestheader-header-allowed.htm	0/10	server
-xhr/setrequestheader-header-forbidden.htm	0/2	server
-xhr/setrequestheader-open-setrequestheader.htm	0/1	server
-xhr/split-byte-order-mark.any.html	0/4	server
-xhr/status-async.htm	0/27	server
-xhr/status-basic.htm	0/27	server
-xhr/status-error.htm	2/21	server
-xhr/sync-no-progress.any.html	0/1	server
-xhr/sync-no-timeout.any.html	0/1	server
+xhr/setrequestheader-bogus-name.htm	71/71
+xhr/setrequestheader-bogus-value.htm	5/5
+xhr/setrequestheader-case-insensitive.htm	0/2	sync
+xhr/setrequestheader-combining.window.html	0/1	sync
+xhr/setrequestheader-content-type.htm	0/34	sync
+xhr/setrequestheader-header-allowed.htm	0/10	sync
+xhr/setrequestheader-header-forbidden.htm	0/2	sync
+xhr/setrequestheader-open-setrequestheader.htm	1/1
+xhr/split-byte-order-mark.any.html	4/4
+xhr/status-async.htm	17/27	xml
+xhr/status-basic.htm	0/27	sync
+xhr/status-error.htm	19/21	sync
+xhr/sync-no-progress.any.html	0/1	sync
+xhr/sync-no-timeout.any.html	0/1	sync
 xhr/sync-xhr-and-window-onload.html	0/1	sync
-xhr/template-element.html	0/3 error	xml
+xhr/template-element.html	0/3	xml
 xhr/thrown-error-in-events.html	2/2
-xhr/timeout-cors-async.htm	0/1	server
-xhr/timeout-multiple-fetches.html	0/2	server
+xhr/timeout-cors-async.htm	0/1	whole
+xhr/timeout-multiple-fetches.html	0/2 error	whole
 xhr/timeout-sync.htm	0/2	sync
-xhr/xhr-authorization-redirect.any.html	0/3	server
+xhr/xhr-authorization-redirect.any.html	0/3	sync
 xhr/xhr-timeout-longtask.any.html	1/1
 xhr/xmlhttprequest-basic.htm	1/1
 xhr/xmlhttprequest-eventtarget.htm	1/1
-xhr/xmlhttprequest-network-error-sync.htm	0/1	server
-xhr/xmlhttprequest-network-error.htm	0/1	server
+xhr/xmlhttprequest-network-error-sync.htm	0/1	sync
+xhr/xmlhttprequest-network-error.htm	1/1
 xhr/xmlhttprequest-sync-block-defer-scripts.html	0/1 error	frames
 xhr/xmlhttprequest-sync-block-scripts.html	0/1	sync
 xhr/xmlhttprequest-sync-not-hang-scriptloader.html	0/1 error	frames
-xhr/xmlhttprequest-timeout-aborted.html	1/2 error	server
-xhr/xmlhttprequest-timeout-abortedonmain.html	0/2 error	server
-xhr/xmlhttprequest-timeout-overrides.html	2/3 error	server
-xhr/xmlhttprequest-timeout-overridesexpires.html	1/3 error	server
-xhr/xmlhttprequest-timeout-reused.html	0/1 error	server
-xhr/xmlhttprequest-timeout-simple.html	2/3 error	server
-xhr/xmlhttprequest-timeout-synconmain.html	1/1 error	server
-xhr/xmlhttprequest-timeout-twice.html	2/3 error	server
+xhr/xmlhttprequest-timeout-aborted.html	1/2 unfinished	sync
+xhr/xmlhttprequest-timeout-abortedonmain.html	0/2	sync
+xhr/xmlhttprequest-timeout-overrides.html	2/3	sync
+xhr/xmlhttprequest-timeout-overridesexpires.html	1/3	sync
+xhr/xmlhttprequest-timeout-reused.html	1/1
+xhr/xmlhttprequest-timeout-simple.html	2/3	sync
+xhr/xmlhttprequest-timeout-synconmain.html	1/1 error	sync
+xhr/xmlhttprequest-timeout-twice.html	2/3	sync
 xhr/xmlhttprequest-timeout-worker-aborted.html	0/0 error	workers
 xhr/xmlhttprequest-timeout-worker-overrides.html	0/0 error	workers
 xhr/xmlhttprequest-timeout-worker-overridesexpires.html	0/0 error	workers

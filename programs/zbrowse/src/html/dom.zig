@@ -204,7 +204,8 @@ pub const Node = struct {
     next: NodeId = none,
     first: NodeId = none,
     last: NodeId = none,
-    /// A template's contents, a `fragment` node outside the tree.
+    /// A template's contents, a `fragment` node outside the tree. Of a document: the one the contents
+    /// of its templates belong to, once a script has asked; that one is its own.
     content: NodeId = none,
     /// Allocated bytes behind `data` for a text node, which grows as the parser appends.
     cap: u32 = 0,
@@ -487,6 +488,18 @@ pub const Document = struct {
         n.owned.attrs = true;
     }
 
+    /// Give an attribute another prefix, which `AttrNs` holds.
+    pub fn renameAttr(d: *Document, id: NodeId, name: []const u8, old: AttrNs, new: AttrNs) Error!void {
+        const n = d.get(id);
+        const at = for (n.attrs, 0..) |a, i| {
+            if (a.ns == old and std.mem.eql(u8, a.name, name)) break i;
+        } else return;
+        // The list may be another node's too.
+        if (!n.owned.attrs) n.attrs = try d.heap.?.dupe(Attr, n.attrs);
+        n.owned.attrs = true;
+        @constCast(n.attrs)[at].ns = new;
+    }
+
     /// Whether there was such an attribute.
     pub fn removeAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8) Error!bool {
         const h = d.heap.?;
@@ -737,6 +750,13 @@ pub const Document = struct {
         var at = id;
         while (d.get(at).parent != none) at = d.get(at).parent;
         return at == root;
+    }
+
+    /// The same for any document, such as one a script made.
+    pub fn isInDocument(d: *const Document, id: NodeId) bool {
+        var at = id;
+        while (d.get(at).parent != none) at = d.get(at).parent;
+        return d.get(at).kind == .document;
     }
 
     /// False for `none`, as callers ask about parents and siblings that may not be there.

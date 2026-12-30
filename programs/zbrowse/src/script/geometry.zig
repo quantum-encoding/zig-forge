@@ -535,6 +535,12 @@ fn getComputedStyle(rt: *Runtime, c: *const Call) Error!Value {
     return css_decl.readOnly(w, n.?.id, pseudo);
 }
 
+/// "Replaceable": what a script assigns is a property of the window from then on.
+fn replacePane(rt: *Runtime, c: *const Call) Error!Value {
+    try rt.realm.global.put(rt, try bind.keyOf(rt, @tagName(@as(Pane, @enumFromInt(c.native().magic)))), c.arg(0), .all);
+    return .undefined;
+}
+
 // ---- tables -------------------------------------------------------------------------------------------------------
 
 fn metrics(comptime names: []const Metric) [names.len]bind.Attribute {
@@ -556,7 +562,7 @@ pub const methods = [_]bind.Method{
 pub const window_attributes = blk: {
     const all = std.enums.values(Pane);
     var out: [all.len]bind.Attribute = undefined;
-    for (all, 0..) |p, i| out[i] = .{ .name = @tagName(p), .get = pane, .magic = i };
+    for (all, 0..) |p, i| out[i] = .{ .name = @tagName(p), .get = pane, .set = replacePane, .magic = i };
     const done = out;
     break :blk done;
 };

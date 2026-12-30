@@ -293,7 +293,7 @@ pub const Hop = struct {
 };
 
 pub const HopResult = union(enum) {
-    ok: struct { status: u16, headers: []const std.http.Header, body: []const u8 },
+    ok: struct { status: u16, headers: []const std.http.Header, body: []const u8, reason: []const u8 },
     failed: Failure,
 };
 
@@ -312,8 +312,7 @@ fn hopOnce(f: *Fetcher, arena: Allocator, h: Hop) !HopResult {
     }
     const method = std.meta.stringToEnum(std.http.Method, h.method) orelse return .{ .failed = .bad_response };
     var headers: std.ArrayList(std.http.Header) = .empty;
-    try headers.append(arena, .{ .name = "User-Agent", .value = user_agent });
-    for ([_]std.http.Header{ .{ .name = "Accept", .value = "*/*" }, .{ .name = "Accept-Language", .value = "en" } }) |d| {
+    for ([_]std.http.Header{ .{ .name = "User-Agent", .value = user_agent }, .{ .name = "Accept", .value = "*/*" }, .{ .name = "Accept-Language", .value = "en" } }) |d| {
         const given = for (h.headers) |x| {
             if (std.ascii.eqlIgnoreCase(x.name, d.name)) break true;
         } else false;
@@ -334,7 +333,7 @@ fn hopOnce(f: *Fetcher, arena: Allocator, h: Hop) !HopResult {
     };
     if (got.failed) return error.OutOfMemory;
     if (std.mem.eql(u8, u.scheme, "https")) for (got.headers) |x| if (std.ascii.eqlIgnoreCase(x.name, "strict-transport-security")) f.strict.remember(f.gpa, f.io, host, x.value);
-    return .{ .ok = .{ .status = @intFromEnum(done.status), .headers = got.headers, .body = got.out.written() } };
+    return .{ .ok = .{ .status = @intFromEnum(done.status), .headers = got.headers, .body = got.out.written(), .reason = got.reason } };
 }
 
 const Received = struct {
@@ -342,6 +341,7 @@ const Received = struct {
     out: std.Io.Writer.Allocating,
     headers: []const std.http.Header = &.{},
     failed: bool = false,
+    reason: []const u8 = "",
 
     fn head(r: *const hs.HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
         const x: *Received = @ptrCast(@alignCast(ctx.?));
@@ -349,6 +349,10 @@ const Received = struct {
             x.failed = true;
             return null;
         };
+        // "HTTP/1.1 200 OK"
+        var words = std.mem.splitScalar(u8, r.bytes[0 .. std.mem.indexOfAny(u8, r.bytes, "\r\n") orelse 0], ' ');
+        for (0..2) |_| _ = words.next();
+        x.reason = x.arena.dupe(u8, words.rest()) catch "";
         return &x.out.writer;
     }
 

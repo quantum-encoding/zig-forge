@@ -3,6 +3,7 @@
 const std = @import("std");
 const dom = @import("../html/dom.zig");
 const url_mod = @import("../url.zig");
+const autofill = @import("autofill.zig");
 const bind = @import("bind.zig");
 const element = @import("element.zig");
 const exception = @import("exception.zig");
@@ -36,6 +37,8 @@ const Kind = union(enum) {
     clamped: struct { usual: i32, min: i32, max: i32 },
     double: f64,
     url,
+    /// What a browser may fill in, as `autocomplete` says it.
+    autofill,
     /// Where a form goes: this page, unless it says otherwise.
     action,
     /// Only these; the first is for a missing attribute, `bad` for another value.
@@ -192,7 +195,7 @@ const rows = aria ++ [_]Row{
     .{ .on = .HTMLInputElement, .name = "max" },
     .{ .on = .HTMLInputElement, .name = "step" },
     .{ .on = .HTMLInputElement, .name = "accept" },
-    .{ .on = .HTMLInputElement, .name = "autocomplete" },
+    .{ .on = .HTMLInputElement, .name = "autocomplete", .kind = .autofill },
     .{ .on = .HTMLInputElement, .name = "alt" },
     .{ .on = .HTMLInputElement, .name = "src", .kind = .url },
     .{ .on = .HTMLInputElement, .name = "formMethod", .kind = own_method },
@@ -212,7 +215,7 @@ const rows = aria ++ [_]Row{
     .{ .on = .HTMLButtonElement, .name = "formMethod", .kind = own_method },
     .{ .on = .HTMLButtonElement, .name = "formNoValidate", .kind = .flag },
     .{ .on = .HTMLSelectElement, .name = "name" },
-    .{ .on = .HTMLSelectElement, .name = "autocomplete" },
+    .{ .on = .HTMLSelectElement, .name = "autocomplete", .kind = .autofill },
     .{ .on = .HTMLSelectElement, .name = "multiple", .kind = .flag },
     .{ .on = .HTMLSelectElement, .name = "disabled", .kind = .flag },
     .{ .on = .HTMLSelectElement, .name = "required", .kind = .flag },
@@ -223,7 +226,7 @@ const rows = aria ++ [_]Row{
     .{ .on = .HTMLOptGroupElement, .name = "label" },
     .{ .on = .HTMLTextAreaElement, .name = "name" },
     .{ .on = .HTMLTextAreaElement, .name = "placeholder" },
-    .{ .on = .HTMLTextAreaElement, .name = "autocomplete" },
+    .{ .on = .HTMLTextAreaElement, .name = "autocomplete", .kind = .autofill },
     .{ .on = .HTMLTextAreaElement, .name = "wrap" },
     .{ .on = .HTMLTextAreaElement, .name = "disabled", .kind = .flag },
     .{ .on = .HTMLTextAreaElement, .name = "required", .kind = .flag },
@@ -426,6 +429,11 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .nullable => return if (v) |s| bind.string(rt, if (std.ascii.eqlIgnoreCase(s, "use-credentials")) "use-credentials" else "anonymous") else .null,
         .maybe => return if (v) |s| bind.string(rt, s) else .null,
         .flag => return bind.boolean(v != null),
+        .autofill => {
+            var arena: std.heap.ArenaAllocator = .init(w.a);
+            defer arena.deinit();
+            return bind.string(rt, try autofill.read(arena.allocator(), v orelse "", w.doc.isHtml(id, .input) and std.ascii.eqlIgnoreCase(w.doc.attr(id, "type") orelse "", "hidden")));
+        },
         .url => return if (v) |s| urlValue(w, s) else bind.string(rt, ""),
         .long => |d| return bind.number(if (v) |s| integer(s) orelse d else d),
         .action => return if (v != null and v.?.len > 0) urlValue(w, v.?) else {

@@ -443,6 +443,7 @@ pub const Parser = struct {
         const content: NodeId = if (ns == .html and t.tag == .template) try p.doc.create(.{ .kind = .fragment }) else none;
         const id = try p.doc.create(.{ .kind = .element, .ns = ns, .tag = t.tag, .data = t.name, .attrs = t.attrs, .content = content, .pos = t.pos });
         if (content != none) p.doc.get(content).host = id;
+        p.doc.get(id).script.in_order = ns == .html and t.tag == .script;
         return id;
     }
 

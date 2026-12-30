@@ -39,16 +39,23 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8, value: [
         if (a.ns == ns and std.mem.eql(u8, a.name, name)) break std.mem.eql(u8, a.value, value);
     } else false;
     const told = ns == .none and custom.observes(w, id, name);
-    if (same) return if (told) custom.tellAttribute(w, id, name, value, value);
+    if (same) {
+        // A handler that a script has taken away since comes back.
+        if (ns == .none and std.mem.startsWith(u8, name, "on")) try handlers.changed(w, id, name, value);
+        return if (told) custom.tellAttribute(w, id, name, value, value);
+    }
     const old: ?[]u8 = if (told) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
     defer if (old) |v| w.a.free(v);
     const kind = inputType(w, id, ns, name);
+    const had = ns == .none and w.doc.attr(id, name) != null;
     try node.grow(w, w.doc.setAttr(id, ns, name, value));
     w.version += 1;
     if (ns != .none) return;
     if (kind) |k| try forms.retyped(w, id, k);
     try forms.attributeChanged(w, id, name);
     try handlers.changed(w, id, name, value);
+    if (std.mem.eql(u8, name, "open") and !had and w.doc.isHtml(id, .details)) try @import("html.zig").openChanged(w, id, true);
+    if (std.mem.eql(u8, name, "async") and w.doc.isHtml(id, .script)) w.doc.get(id).script.in_order = true;
     if (std.mem.eql(u8, name, "src") or std.mem.eql(u8, name, "href")) try named(w, id);
     if (told) try custom.tellAttribute(w, id, name, old, value);
 }
@@ -94,6 +101,7 @@ pub fn removeAttr(w: *World, id: NodeId, ns: dom.AttrNs, name: []const u8) Error
     if (kind) |k| try forms.retyped(w, id, k);
     if (ns == .none) try forms.attributeChanged(w, id, name);
     if (ns == .none) try handlers.changed(w, id, name, null);
+    if (ns == .none and std.mem.eql(u8, name, "open") and w.doc.isHtml(id, .details)) try @import("html.zig").openChanged(w, id, false);
     if (old) |v| try custom.tellAttribute(w, id, name, v, null);
 }
 

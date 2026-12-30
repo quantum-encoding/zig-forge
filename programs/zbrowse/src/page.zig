@@ -538,33 +538,17 @@ pub const Page = struct {
     // ---- style and layout ------------------------------------------------------------------------
 
     fn addRules(p: *Page, rules: *sheet.Rules, slot: usize, layer: u16) !void {
-        const a = p.arena.allocator();
         const s = p.sheets.items[slot];
         const body = s.text orelse return;
         if (s.media.len > 0 and !try sheet.mediaText(p.view.allocator(), s.media, rules.env)) return;
-        // Imports go before the sheet's own rules, so find them first, in a pass of their own.
-        if (std.ascii.findIgnoreCase(body, "@import") != null and s.depth < 5) {
-            var probe = sheet.Rules.init(p.view.allocator(), p.gpa, rules.env);
-            defer probe.deinit();
-            try probe.add(body, sheet.unlayered, false);
-            if (!s.imports_known) {
-                var found: std.ArrayList(Sheet.Import) = .empty;
-                for (probe.imports.items) |i| {
-                    const u = try p.resolve(i.url, s.base) orelse continue;
-                    const n = try p.addSheet(&u, "", s.depth + 1) orelse break;
-                    try found.append(a, .{ .slot = n, .layer_anon = i.layer != sheet.unlayered });
-                }
-                p.sheets.items[slot].imports = found.items;
-                p.sheets.items[slot].imports_known = true;
+        // Imports go before the sheet's own rules.
+        for (try p.importsOf(slot, rules.env)) |i| {
+            var under = layer;
+            if (i.layer_anon) {
+                under = @intCast(@min(rules.layers.items.len, 999));
+                try rules.layers.append(rules.arena, try std.fmt.allocPrint(rules.arena, "(import {d})", .{i.slot}));
             }
-            for (p.sheets.items[slot].imports) |i| {
-                var under = layer;
-                if (i.layer_anon) {
-                    under = @intCast(@min(rules.layers.items.len, 999));
-                    try rules.layers.append(rules.arena, try std.fmt.allocPrint(rules.arena, "(import {d})", .{i.slot}));
-                }
-                try p.addRules(rules, i.slot, under);
-            }
+            try p.addRules(rules, i.slot, under);
         }
         const first = rules.list.items.len;
         const first_face = rules.font_faces.items.len;
@@ -583,6 +567,46 @@ pub const Page = struct {
                 else => {},
             }
         };
+    }
+
+    /// The sheets that the one at `slot`, which is here, imports. They are asked for the first time.
+    fn importsOf(p: *Page, slot: usize, env: sheet.Env) ![]const Sheet.Import {
+        const s = p.sheets.items[slot];
+        if (s.imports_known) return s.imports;
+        var found: std.ArrayList(Sheet.Import) = .empty;
+        if (s.depth < 5 and std.ascii.findIgnoreCase(s.text.?, "@import") != null) {
+            var arena: std.heap.ArenaAllocator = .init(p.gpa);
+            defer arena.deinit();
+            var probe = sheet.Rules.init(arena.allocator(), p.gpa, env);
+            defer probe.deinit();
+            try probe.add(s.text.?, sheet.unlayered, false);
+            for (probe.imports.items) |i| {
+                const u = try p.resolve(i.url, s.base) orelse continue;
+                const n = try p.addSheet(&u, "", s.depth + 1) orelse break;
+                try found.append(p.arena.allocator(), .{ .slot = n, .layer_anon = i.layer != sheet.unlayered });
+            }
+        }
+        p.sheets.items[slot].imports = found.items;
+        p.sheets.items[slot].imports_known = true;
+        return found.items;
+    }
+
+    /// Whether the sheet at `slot`, or one it imports, is still to come.
+    pub fn awaitsSheet(p: *Page, slot: usize, o: Options) !bool {
+        const s = p.sheets.items[slot];
+        if (s.text == null) return true;
+        const env = envOf(o);
+        if (s.media.len > 0) {
+            var arena: std.heap.ArenaAllocator = .init(p.gpa);
+            defer arena.deinit();
+            if (!try sheet.mediaText(arena.allocator(), s.media, env)) return false;
+        }
+        for (try p.importsOf(slot, env)) |i| if (try p.awaitsSheet(i.slot, o)) return true;
+        return false;
+    }
+
+    fn envOf(o: Options) sheet.Env {
+        return .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density };
     }
 
     fn absoluteImage(p: *Page, x: props.Image, base: *const Url) !props.Image {
@@ -611,7 +635,7 @@ pub const Page = struct {
         const v = p.view.allocator();
         const o = p.options;
         var dark = ua_dark;
-        var rules = sheet.Rules.init(v, p.gpa, .{ .width = o.width, .height = o.height, .dark = o.dark, .density = o.density });
+        var rules = sheet.Rules.init(v, p.gpa, envOf(o));
         defer rules.deinit();
         for (p.order.items) |slot| try p.addRules(&rules, slot, sheet.unlayered);
         p.font_faces = rules.font_faces.items;

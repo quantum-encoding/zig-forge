@@ -329,6 +329,27 @@ pub fn focus(w: *World, to: NodeId) Error!void {
     try focusEvent(w, "focusin", to, from, true);
 }
 
+/// HTML, "focus fixup": what cannot have the focus any more gives it up when the page is drawn.
+pub fn loseFocus(w: *World) Error!void {
+    const id = w.doc.deref(w.doc.focus);
+    if (id == none) return;
+    const v = w.view orelse return;
+    _ = try v.fresh();
+    if (!isFocusable(w.doc, id) or !try v.isRendered(id)) try focus(w, none);
+}
+
+/// What `focus()` on `id` gives the focus to: of a label that cannot have it, its control.
+pub fn focusTarget(w: *World, id: NodeId) Error!NodeId {
+    const d = w.doc;
+    if (!d.isConnected(id)) return none;
+    const v = w.view orelse return if (isFocusable(d, id)) id else none;
+    _ = try v.fresh();
+    if (isFocusable(d, id) and try v.isRendered(id)) return id;
+    if (!d.isHtml(id, .label)) return none;
+    const to = forms.controlOf(d, id);
+    return if (to != none and isFocusable(d, to) and try v.isRendered(to)) to else none;
+}
+
 fn remember(w: *World, id: NodeId) Error!void {
     if (w.input.before) |b| w.a.free(b);
     w.input.before = null;
@@ -364,7 +385,7 @@ fn nextStop(w: *World, back: bool) Error!NodeId {
     var c = d.nextInTree(Document.root, Document.root);
     while (c != none) : (c = d.nextInTree(c, Document.root)) {
         try w.rt.tick(1);
-        if (!isFocusable(d, c) or !v.isShown(c)) continue;
+        if (!isFocusable(d, c) or !try v.isRendered(c)) continue;
         const n = reflect.integer(d.attr(c, "tabindex") orelse "0") orelse 0;
         if (n >= 0) try stops.append(w.a, .{ .id = c, .n = if (n == 0) std.math.maxInt(i32) else n });
     }
@@ -705,6 +726,12 @@ fn afterClick(w: *World, e: *events.Event, state: u64) Error!void {
         return simple(w, "change", id);
     }
     if (forms.isDisabled(d, id)) return;
+    if (forms.isInput(d, id, .image)) {
+        const r = if (w.view) |v| try v.rect(id) else null;
+        const x = e.fields[comptime events.slot(.MouseEvent, "clientX")].number + w.scroll[0] - if (r) |b| b.x else 0;
+        const y = e.fields[comptime events.slot(.MouseEvent, "clientY")].number + w.scroll[1] - if (r) |b| b.y else 0;
+        w.spot = .{ .button = d.ref(id), .x = std.math.lossyCast(i32, @round(@max(x, 0))), .y = std.math.lossyCast(i32, @round(@max(y, 0))) };
+    }
     switch (d.get(id).tag) {
         .a, .area => try follow(w, id),
         .button, .input => {

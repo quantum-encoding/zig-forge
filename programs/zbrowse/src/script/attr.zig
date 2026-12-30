@@ -213,13 +213,14 @@ fn act(rt: *Runtime, c: *const Call, m: *Map) Error!Value {
             if (a.owner == m.owner) return c.args[0];
             if (a.owner != null) return exception.throw(w, .InUseAttributeError, "The attribute is in use by another element", .{});
             var old: Value = .null;
-            for (m.attrs(), 0..) |x, i| if (a.is(&x)) {
+            for (m.attrs(), 0..) |x, i| if (std.mem.eql(u8, x.name, a.name) and std.mem.eql(u8, w.doc.attrUri(x.ns), w.doc.attrUri(a.ns))) {
                 old = try m.objectOf(i);
                 try rt.rootValue(old);
                 for (m.made.items, 0..) |y, k| if (y.object == old.object) {
                     try m.part(k);
                     break;
                 };
+                if (x.ns != a.ns) try node.grow(w, w.doc.renameAttr(m.id(), a.name, x.ns, a.ns));
                 break;
             };
             const text = try w.a.dupe(u8, a.value);

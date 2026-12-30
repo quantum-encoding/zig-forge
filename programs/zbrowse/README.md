@@ -150,7 +150,7 @@ limit on nested calls, and limits on requests, timers, nodes and what is written
 page that breaks one loses its scripts and stays readable. Scripts reach no files and no programs.
 
 Not there: cookies, `localStorage`, `sessionStorage`, IndexedDB; workers, frames, WebSocket,
-EventSource, `BroadcastChannel`, message ports sent on through another port; canvas, audio and video;
+EventSource; canvas, audio and video;
 shadow DOM, `ElementInternals` and customized built-in elements; XML documents; JSON, CSS and text
 modules; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
 POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
@@ -158,7 +158,8 @@ scroll from scripts, at once and without a smooth way there. `Element.animate` k
 the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
-`action` is `form.elements.action`. Files cannot be put into a file field.
+`action` is `form.elements.action`. Files get into a file field only from
+scripts, through `DataTransfer`.
 `pattern` is read with the `u` flag, as the engine has no `v`. `MutationObserver` is not told of what the parser adds. `getComputedStyle` knows no
 pseudo-elements. Text is UTF-8, so half a surrogate pair cannot be stored in the document.
 
@@ -175,7 +176,7 @@ huge, odd and hostile arguments, while the tree is changed and memory collected 
 call). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,175 files of web-platform-tests on the DOM, events, timers, modules, forms, history,
-`fetch` and more: 1,301 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+`fetch` and more: 1,533 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

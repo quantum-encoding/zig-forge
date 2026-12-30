@@ -1,11 +1,18 @@
-//! Runs the web-platform-tests of testdata/wpt, each in a zbrowse of its own, and compares how many
+//! Runs the web-platform-tests of testdata/wpt, each in a process of its own and with
+//! wpt_server.zig behind them, and compares how many
 //! subtests pass with testdata/wpt/results.txt. Any difference, for better or worse, is an error, and
 //! so is a file that does not pass whole and names no reason.
 //!
-//!     wpt <zbrowse> <testdata/wpt> [--update] [--only=<text>]
+//!     wpt <wpt-page> <testdata/wpt> [--update] [--only=<text>]
+//!     wpt --serve <testdata/wpt>        only the server, until it is stopped
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Server = @import("wpt_server.zig").Server;
+
+test {
+    _ = @import("wpt_server.zig");
+}
 
 const State = enum { ok, @"error", unfinished, crash, hang };
 
@@ -41,7 +48,8 @@ const Result = struct {
 
 const Job = struct {
     io: std.Io,
-    zbrowse: []const u8,
+    page: []const u8,
+    port: u16,
     root: []const u8,
     paths: []const []const u8,
     results: []Result,
@@ -82,9 +90,9 @@ const Job = struct {
     }
 
     fn one(j: *Job, a: Allocator, path: []const u8, variant: []const u8) !Result {
-        const at = try std.mem.concat(a, u8, &.{ "/", path, variant });
+        const at = try std.fmt.allocPrint(a, "http://localhost:{d}/{s}{s}", .{ j.port, path, variant });
         const r = std.process.run(a, j.io, .{
-            .argv = &.{ j.zbrowse, "tree", j.root, "--path", at, "--scripts", "--json", "--max", "1" },
+            .argv = &.{ j.page, at },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(60), .clock = .awake } },
         }) catch |e| return if (e == error.Timeout) .{ .state = .hang } else e;
         if (r.term != .exited) return .{ .state = .crash };
@@ -134,6 +142,11 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(a);
     if (args.len < 3) return error.Usage;
+    if (std.mem.eql(u8, args[1], "--serve")) {
+        const server = try Server.start(std.heap.smp_allocator, io, args[2]);
+        std.debug.print("http://localhost:{d}/\n", .{server.ports[0]});
+        while (true) try io.sleep(.fromSeconds(3600), .awake);
+    }
     var update = false;
     var only: []const u8 = "";
     for (args[3..]) |x| {
@@ -169,7 +182,8 @@ pub fn main(init: std.process.Init) !void {
         try known.put(a, path, r);
     }
 
-    var job: Job = .{ .io = io, .zbrowse = args[1], .root = args[2], .paths = paths.items, .results = try a.alloc(Result, paths.items.len) };
+    const server = try Server.start(std.heap.smp_allocator, io, args[2]);
+    var job: Job = .{ .io = io, .page = args[1], .port = server.ports[0], .root = args[2], .paths = paths.items, .results = try a.alloc(Result, paths.items.len) };
     const other = try std.Thread.spawn(.{}, Job.work, .{&job});
     job.work();
     other.join();

@@ -193,6 +193,7 @@ pub const Loop = struct {
             try rt.rootValue(f.callback);
             _ = try w.callback(f.callback, .undefined, &.{bind.number(now)});
         }
+        try @import("input.zig").loseFocus(w);
     }
 };
 

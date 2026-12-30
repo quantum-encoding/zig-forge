@@ -33,6 +33,11 @@ pub const Request = struct {
     /// `no_cors`: an answer of another origin may be there, but not read.
     mode: enum { cors, no_cors, same_origin } = .cors,
     redirect: enum { follow, @"error", manual } = .follow,
+    /// No cookies or passwords are ever sent. With `include` an answer must still name the page's
+    /// origin, since a `*` in it means nothing then.
+    credentials: enum { omit, same_origin, include } = .same_origin,
+    /// Ask another origin before sending even what a form could send.
+    ask_first: bool = false,
 
     pub fn copy(r: *const Request, a: std.mem.Allocator) error{OutOfMemory}!Request {
         var x = r.*;

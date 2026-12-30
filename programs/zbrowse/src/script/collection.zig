@@ -137,6 +137,14 @@ pub const List = struct {
                     try w.rt.tick(2);
                     if (forms.isListed(d, c) and forms.formOf(d, c) == l.top and (l.what == .controls or isNamed(d, c, l.what.form_named))) try l.items.append(w.a, c);
                 }
+                // Pictures answer to a name no control has.
+                if (l.what == .form_named and l.items.items.len == 0) {
+                    c = d.nextInTree(top, top);
+                    while (c != dom.none) : (c = d.nextInTree(c, top)) {
+                        try w.rt.tick(1);
+                        if (d.isHtml(c, .img) and isNamed(d, c, l.what.form_named) and forms.formOf(d, c) == l.top) try l.items.append(w.a, c);
+                    }
+                }
             },
             .tag, .tag_ns, .class, .where, .options, .label_of, .window_named => {
                 var c = d.nextInTree(l.top, l.top);

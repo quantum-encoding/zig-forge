@@ -71,6 +71,8 @@ pub const World = struct {
     wraps: std.ArrayList(?*Wrap) = .empty,
     /// Nodes native code is at work on. Used like `Heap.temps`.
     pins: std.ArrayList(NodeId) = .empty,
+    toggles: std.ArrayList(@import("html.zig").Toggle) = .empty,
+    toggle_serial: u32 = 0,
     /// A script chose nothing in some list: `selectedIndex = -1`.
     cleared_select: bool = false,
     /// The parser of the page, while it has not reached the end.
@@ -120,6 +122,12 @@ pub const World = struct {
     page_url: *const Url = &.{ .scheme = "about", .path = "blank", .is_opaque = true },
     /// Rejected promises nobody has handled so far.
     rejections: std.ArrayList(Rejection) = .empty,
+    /// Promises the page was told of, the latest last, in case they are handled after all.
+    told: std.ArrayList(Rejection) = .empty,
+    /// Forms whose `formdata` event is under way.
+    collecting: std.ArrayList(NodeId) = .empty,
+    /// Where the button that was pressed last sends its form from, for one that is a picture.
+    spot: struct { button: dom.Ref = .{}, x: i32 = 0, y: i32 = 0 } = .{},
     /// Microtasks are being run.
     in_checkpoint: bool = false,
     /// An exception is being told to the page.
@@ -226,6 +234,7 @@ pub const World = struct {
         var left = wraps;
         left.deinit(w.a);
         w.pins.deinit(w.a);
+        w.toggles.deinit(w.a);
         w.window.listeners.deinit(w.a);
         w.selectors.deinit();
         w.loop.deinit(w);
@@ -256,6 +265,8 @@ pub const World = struct {
         var q = queries;
         q.deinit(w.a);
         w.rejections.deinit(w.a);
+        w.told.deinit(w.a);
+        w.collecting.deinit(w.a);
         for (w.scripts.items) |s| w.a.free(s.name);
         w.scripts.deinit(w.a);
         console.deinit(w);
@@ -411,6 +422,10 @@ pub const World = struct {
         if (w.depth > 0 or w.rt.nframes > 0 or w.in_checkpoint) return;
         w.in_checkpoint = true;
         defer w.in_checkpoint = false;
+        // A timer set in a microtask is not set by the timer that ran before.
+        const level = w.loop.level;
+        w.loop.level = 0;
+        defer w.loop.level = level;
         try w.rt.runJobs();
         // Whoever handles a rejection before the next task has handled it.
         if (w.rejections.items.len > 0) try w.loop.post(w, .{ .run = notify });
@@ -455,6 +470,18 @@ pub const World = struct {
             _ = w.rejections.orderedRemove(i);
             return;
         };
+        for (w.told.items, 0..) |r, i| if (r.promise.object == p.object) {
+            w.loop.post(w, .{ .run = handledLate, .a = r.promise, .b = r.reason }) catch return;
+            _ = w.told.orderedRemove(i);
+            return;
+        };
+    }
+
+    fn handledLate(w: *World, p: js.Value, reason: js.Value) bind.Error!void {
+        const e = try events.create(w, .PromiseRejectionEvent, "rejectionhandled", .{});
+        e.set(.PromiseRejectionEvent, "promise", p);
+        e.set(.PromiseRejectionEvent, "reason", reason);
+        _ = try events.dispatch(w, e, w.window.object);
     }
 
     fn notify(w: *World, _: js.Value, _: js.Value) bind.Error!void {
@@ -469,6 +496,9 @@ pub const World = struct {
             e.set(.PromiseRejectionEvent, "promise", r.promise);
             e.set(.PromiseRejectionEvent, "reason", r.reason);
             if (try events.dispatch(w, e, w.window.object)) if (w.on_error) |f| try f(w, r.reason);
+            if (r.promise.object.data.promise.handled) continue;
+            if (w.told.items.len >= policy.limits.told_rejections) _ = w.told.orderedRemove(0);
+            try w.told.append(w.a, r);
         }
     }
 
@@ -495,10 +525,10 @@ pub const World = struct {
         for ([_]?*js.Object{ w.is_trusted, w.selection, w.location_access[0], w.location_access[1] }) |o| if (o) |x| h.visit(&x.cell);
         // One that listens may be all that is left of what a script asked for.
         for (w.queries.items) |q| if (q.base.listeners.items.len > 0) h.visit(&q.base.object.cell);
-        for (w.rejections.items) |r| {
+        for ([_][]Rejection{ w.rejections.items, w.told.items }) |list| for (list) |r| {
             h.visitValue(r.promise);
             h.visitValue(r.reason);
-        }
+        };
         if (w.event) |o| h.visit(&o.cell);
         w.keepTree(h, 0);
         w.keepTree(h, w.custom.parsed);

@@ -18,6 +18,8 @@ const node = @import("node.zig");
 const policy = @import("policy.zig");
 const reflect = @import("reflect.zig");
 const world = @import("world.zig");
+const request = @import("request.zig");
+const xhr = @import("xhr.zig");
 const js = bind.js;
 const World = world.World;
 const Value = js.Value;
@@ -231,6 +233,7 @@ fn setScrollRestoration(rt: *Runtime, c: *const Call) Error!Value {
 
 fn locationPart(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
+    if (c.this != .object or c.this.object != try only(w, .location)) return rt.throwType("Illegal invocation", .{});
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
     return bind.string(rt, try address.partOf(arena.allocator(), w.page_url, @enumFromInt(c.native().magic)));
@@ -522,6 +525,11 @@ fn windowSet(rt: *Runtime, c: *const Call) Error!Value {
     return .undefined;
 }
 
+fn replaceSingle(rt: *Runtime, c: *const Call) Error!Value {
+    try rt.realm.global.put(rt, try bind.keyOf(rt, @tagName(@as(Single, @enumFromInt(c.native().magic)))), c.arg(0), .all);
+    return .undefined;
+}
+
 /// `alert`, `confirm`, `prompt`, `print`, `open` and the like need a user to answer. The page is
 /// told that nobody did, and the console says so.
 fn unanswered(rt: *Runtime, c: *const Call) Error!Value {
@@ -538,6 +546,13 @@ fn unanswered(rt: *Runtime, c: *const Call) Error!Value {
         2, 4 => .null,
         else => .undefined,
     };
+}
+
+fn stop(rt: *Runtime, _: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    try request.stopAll(w);
+    try xhr.stopAll(w);
+    return .undefined;
 }
 
 fn nothing(_: *Runtime, _: *const Call) Error!Value {
@@ -582,7 +597,7 @@ fn documentGet(rt: *Runtime, c: *const Call) Error!Value {
         // A page is not told how it was reached, and there are no cookies.
         .referrer, .cookie => return bind.string(rt, ""),
         .lastModified => return bind.string(rt, "01/01/1970 00:00:00"),
-        .currentScript => return w.value(d.deref(w.current_script)),
+        .currentScript => return if (own) w.value(d.deref(w.current_script)) else .null,
         .defaultView => return if (own) .{ .object = rt.realm.global_this } else .null,
         .activeElement => {
             const f = d.deref(d.focus);
@@ -763,8 +778,9 @@ fn setDir(rt: *Runtime, c: *const Call) Error!Value {
 fn write(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     if (w.custom.parsing) return exception.throw(w, .InvalidStateError, "The parser waits for a custom element", .{});
-    if (!w.may_write) {
-        try console.line(w, .warn, "document.write() ignored: the page has been read already", 0);
+    const here = try node.this(rt, c) == dom.Document.root;
+    if (!w.may_write or !here) {
+        try console.line(w, .warn, if (here) "document.write() ignored: the page has been read already" else "document.write() ignored: only the page itself can be written to", 0);
         return .undefined;
     }
     for (c.args) |v| {
@@ -803,8 +819,11 @@ pub const window_attributes = blk: {
     var out = table(Single, single);
     out[@intFromEnum(Single.location)].set = setLocation;
     out[@intFromEnum(Single.location)].set_magic = @intFromEnum(address.Part.href);
+    out[@intFromEnum(Single.location)].unforgeable = true;
+    for ([_]Single{ .screen, .performance, .visualViewport }) |x| out[@intFromEnum(x)].set = replaceSingle;
     const all = out;
     var win = table(Win, windowGet);
+    win[@intFromEnum(Win.top)].unforgeable = true;
     for ([_]Win{ .event, .origin, .length, .name, .status, .frames, .parent, .opener }) |x| win[@intFromEnum(x)].set = windowSet;
     const more = win;
     break :blk all ++ more;
@@ -819,7 +838,7 @@ pub const window_methods = [_]bind.Method{
     .{ .name = "open", .f = unanswered, .magic = 4 },
     .{ .name = "focus", .f = nothing },
     .{ .name = "blur", .f = nothing },
-    .{ .name = "stop", .f = nothing },
+    .{ .name = "stop", .f = stop },
     .{ .name = "close", .f = nothing },
 };
 

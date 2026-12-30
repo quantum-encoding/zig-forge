@@ -13,6 +13,7 @@ const policy = @import("policy.zig");
 const reflect = @import("reflect.zig");
 const request = @import("request.zig");
 const js = bind.js;
+const mime = @import("mime.zig");
 const World = @import("world.zig").World;
 const NodeId = dom.NodeId;
 const Value = js.Value;
@@ -78,24 +79,40 @@ const Script = struct {
 const Entry = struct {
     /// Owned. Of an inline module: the address its imports are relative to.
     url: []const u8,
+    /// Where it came from after redirects, which its imports are relative to. Empty: `url`. Owned.
+    final: []const u8 = "",
+    /// Owned.
+    integrity: []const u8 = "",
     state: enum { loading, ready, failed } = .loading,
     module: ?*js.Module = null,
-    /// What importing it throws, once `failed`.
+    /// What importing it throws, if `is_syntax`.
     failure: Value = .undefined,
-    /// It came, and could not be compiled.
+    /// Set once `failed`: it came, and could not be compiled.
     is_syntax: bool = false,
     seen: u32 = 0,
+
+    fn base(e: *const Entry) []const u8 {
+        return if (e.final.len > 0) e.final else e.url;
+    }
 };
+
+/// Owned strings. The scope of a name that counts everywhere is "".
+const Mapped = struct { scope: []const u8, name: []const u8, to: []const u8 };
 
 const Import = struct { entry: *Entry, promise: *Object };
 
 pub const Loader = struct {
     scripts: std.ArrayList(*Script) = .empty,
     modules: std.StringHashMapUnmanaged(*Entry) = .empty,
+    /// Modules no address leads to: inline ones, and files that did not come and were asked for again.
     inline_modules: std.ArrayList(*Entry) = .empty,
+    /// Files asked for again.
+    retries: u32 = 0,
     imports: std.ArrayList(Import) = .empty,
-    /// The import map: pairs of owned strings, a specifier and an address.
-    map: std.ArrayList([2][]const u8) = .empty,
+    /// The import map.
+    map: std.ArrayList(Mapped) = .empty,
+    /// Pairs of owned strings: the address of a module and what it must be.
+    integrity: std.ArrayList([2][]const u8) = .empty,
     last: u32 = 0,
     walk: u32 = 0,
 
@@ -121,8 +138,10 @@ pub const Loader = struct {
         for (l.inline_modules.items) |e| freeEntry(w, e);
         l.inline_modules.deinit(w.a);
         l.imports.deinit(w.a);
-        for (l.map.items) |x| for (x) |s| w.a.free(s);
+        for (l.map.items) |x| for ([_][]const u8{ x.scope, x.name, x.to }) |s| w.a.free(s);
         l.map.deinit(w.a);
+        for (l.integrity.items) |x| for (x) |s| w.a.free(s);
+        l.integrity.deinit(w.a);
     }
 
     fn free(w: *World, s: *Script) void {
@@ -133,6 +152,8 @@ pub const Loader = struct {
 
     fn freeEntry(w: *World, e: *Entry) void {
         w.a.free(e.url);
+        w.a.free(e.integrity);
+        w.a.free(e.final);
         w.a.destroy(e);
     }
 
@@ -205,7 +226,7 @@ pub const Loader = struct {
     fn find(l: *Loader, w: *World, from: *const Entry, spec: *js.string.String) Error!?*Entry {
         var arena: std.heap.ArenaAllocator = .init(w.a);
         defer arena.deinit();
-        const u = try resolve(w, arena.allocator(), from.url, .{ .string = spec }) orelse return null;
+        const u = try resolve(w, arena.allocator(), from.base(), .{ .string = spec }) orelse return null;
         return l.modules.get(u);
     }
 };
@@ -213,7 +234,7 @@ pub const Loader = struct {
 // ---- scripts -------------------------------------------------------------------------------------------------
 
 /// The "child text content": what stands directly in the element.
-fn ownText(w: *World, id: NodeId) Error![]u8 {
+pub fn ownText(w: *World, id: NodeId) Error![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(w.a);
     var c = w.doc.get(id).first;
@@ -228,21 +249,20 @@ fn ownText(w: *World, id: NodeId) Error![]u8 {
 pub fn prepare(w: *World, id: NodeId, line: ?u32) Error!void {
     const d = w.doc;
     const l = &w.loader;
-    if (d.get(id).script.started or !d.isConnected(id) or w.view == null) return;
-    const kind = kindOf(d, id);
-    if (kind == .data) return;
+    if (d.get(id).script.started or w.view == null) return;
+    const by_parser = line != null;
+    // Without text or a type it waits for one, like a script made by a script.
+    if (by_parser and d.attr(id, "async") == null) d.get(id).script.in_order = false;
     const src = d.attr(id, "src");
     const source = try ownText(w, id);
     defer w.a.free(source);
-    if (src == null and source.len == 0) {
-        // It runs when text is put into it.
-        w.loose_scripts = true;
-        return;
-    }
-    const by_parser = line != null;
+    if (src == null and source.len == 0 or !d.isConnected(id)) return;
+    const kind = kindOf(d, id);
+    if (kind == .data) return;
+    if (by_parser) d.get(id).script.in_order = true;
     d.get(id).script.started = true;
     if (kind == .map) return readMap(w, source);
-    if (kind == .classic and d.attr(id, "nomodule") != null) return;
+    if (kind == .classic and (d.attr(id, "nomodule") != null or !isForLoad(d, id))) return;
     const wraps = try w.wrap(id);
     const is_async = d.attr(id, "async") != null or !by_parser and !d.get(id).script.in_order;
 
@@ -278,12 +298,14 @@ pub fn prepare(w: *World, id: NodeId, line: ?u32) Error!void {
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
     const u = (if (src.?.len > 0) try reflect.resolve(w, arena.allocator(), src.?) else null) orelse {
-        s.state = .failed;
-        return request.told(w, "Script not loaded", src.?, "The address is malformed");
+        _ = l.scripts.pop();
+        Loader.free(w, s);
+        try request.told(w, "Script not loaded", src.?, "The address is malformed");
+        return w.loop.post(w, .{ .run = tellFailed, .a = .{ .object = wraps.base.object } });
     };
     s.url = try w.a.dupe(u8, try u.toString(arena.allocator()));
     if (kind == .module) {
-        s.entry = try module(w, s.url);
+        s.entry = try wanted(w, s.url, d.attr(id, "integrity") orelse "");
         return;
     }
     if (!policy.mayLoadCode(policy.rules, w.page_url, &u)) {
@@ -293,6 +315,18 @@ pub fn prepare(w: *World, id: NodeId, line: ?u32) Error!void {
     _ = try request.ask(w, .{ .id = 0, .kind = .script, .url = s.url }, bind.number(s.id), null, came);
 }
 
+fn tellFailed(w: *World, script: Value, _: Value) Error!void {
+    _ = try events.dispatch(w, try events.create(w, .Event, "error", .{}), script.object);
+}
+
+/// `for` and `event`, from the time before `onload`: only those two values let a script run.
+fn isForLoad(d: *const dom.Document, id: NodeId) bool {
+    const what = d.attr(id, "for") orelse return true;
+    const event = std.mem.trim(u8, d.attr(id, "event") orelse return true, " \t\n\x0c\r");
+    return std.ascii.eqlIgnoreCase(std.mem.trim(u8, what, " \t\n\x0c\r"), "window") and
+        (std.ascii.eqlIgnoreCase(event, "onload") or std.ascii.eqlIgnoreCase(event, "onload()"));
+}
+
 const elsewhere = "Scripts are loaded only from the page's own origin";
 
 fn came(w: *World, a: Value, answer: *const host.Answer) Error!void {
@@ -300,31 +334,41 @@ fn came(w: *World, a: Value, answer: *const host.Answer) Error!void {
         if (@as(f64, @floatFromInt(x.id)) == a.number) break x;
     } else return;
     const id = bind.cast(@import("world.zig").Wrap, .{ .object = s.object }).?.id;
-    const kind = typeOf(answer);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const media = try typeOf(arena.allocator(), answer);
+    const kind = if (media) |m| m.essence else "";
     // What is plainly something else does not run (Fetch §3.5).
-    const why = failureOf(answer, w.doc.attr(id, "integrity")) orelse @as(?[]const u8, if (std.ascii.startsWithIgnoreCase(kind, "image/") or std.ascii.startsWithIgnoreCase(kind, "audio/") or std.ascii.startsWithIgnoreCase(kind, "video/") or
-        std.ascii.eqlIgnoreCase(essence(kind), "text/csv") or noSniff(answer) and !isJavaScript("", essence(kind))) "The answer is not a script" else null);
+    const why = failureOf(answer, w.doc.attr(id, "integrity")) orelse @as(?[]const u8, if (std.mem.startsWith(u8, kind, "image/") or std.mem.startsWith(u8, kind, "audio/") or std.mem.startsWith(u8, kind, "video/") or
+        std.mem.eql(u8, kind, "text/csv") or noSniff(answer) and !isJavaScript("", kind)) "The answer is not a script" else null);
     if (why) |x| {
         s.state = .failed;
         return request.told(w, "Script not loaded", s.url, x);
     }
-    const t = try charset.decodeText(w.a, answer.body, kind, w.doc.attr(id, "charset") orelse "utf-8");
+    if (answer.redirected) {
+        const to = try w.a.dupe(u8, bare(answer.url));
+        w.a.free(s.url);
+        s.url = to;
+    }
+    const t = try charset.decodeText(w.a, answer.body, if (media) |m| try m.write(arena.allocator()) else "", w.doc.attr(id, "charset") orelse "utf-8");
     s.source = t.text;
     s.state = .ready;
 }
 
-fn typeOf(answer: *const host.Answer) []const u8 {
-    for (answer.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "content-type")) return h.value;
-    return "";
+/// An address without its fragment.
+fn bare(u: []const u8) []const u8 {
+    return u[0 .. std.mem.indexOfScalar(u8, u, '#') orelse u.len];
+}
+
+fn typeOf(a: std.mem.Allocator, answer: *const host.Answer) error{OutOfMemory}!?mime.Type {
+    var all: std.ArrayList(u8) = .empty;
+    for (answer.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "content-type")) try all.print(a, ",{s}", .{h.value});
+    return mime.extract(a, all.items);
 }
 
 fn noSniff(answer: *const host.Answer) bool {
     for (answer.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, "x-content-type-options")) return std.ascii.eqlIgnoreCase(std.mem.trim(u8, h.value, " \t"), "nosniff");
     return false;
-}
-
-fn essence(kind: []const u8) []const u8 {
-    return std.mem.trim(u8, kind[0 .. std.mem.indexOfScalar(u8, kind, ';') orelse kind.len], " \t");
 }
 
 fn failureOf(answer: *const host.Answer, integrity: ?[]const u8) ?[]const u8 {
@@ -345,14 +389,13 @@ pub fn execute(w: *World, s: *Script) Error!void {
     _ = l.scripts.orderedRemove(std.mem.indexOfScalar(*Script, l.scripts.items, s).?);
     defer Loader.free(w, s);
     const wrap = bind.cast(@import("world.zig").Wrap, .{ .object = s.object }).?;
-    var failed = s.state == .failed;
+    var missing = s.state == .failed;
     if (s.entry) |e| {
-        failed = try l.status(w, e) == .failed;
-        if (failed) {
-            // A file that did not come has been reported; a module with an error in it has not.
-            if (try failureIn(w, e)) |v| try w.report(v);
+        // A file that did not come has been reported. One with an error in it did come.
+        if (try failureIn(w, e)) |f| {
+            if (f == .source) try w.report(f.source) else missing = true;
         } else try run(w, e.module.?);
-    } else if (!failed) {
+    } else if (!missing) {
         const outer = w.current_script;
         w.current_script = w.doc.ref(wrap.id);
         defer w.current_script = outer;
@@ -369,32 +412,44 @@ pub fn execute(w: *World, s: *Script) Error!void {
         try p.tok.splice(w.written.items);
         w.written.clearRetainingCapacity();
     };
-    if (s.url.len == 0 and !failed) return;
-    const ev = try events.create(w, .Event, if (failed) "error" else "load", .{});
+    if (s.url.len == 0 and !missing) return;
+    const ev = try events.create(w, .Event, if (missing) "error" else "load", .{});
     _ = try events.dispatch(w, ev, s.object);
 }
 
-/// An error in the source of `top` or of what it imports.
-fn failureIn(w: *World, top: *Entry) Error!?Value {
+const Failure = union(enum) {
+    /// The file that did not come.
+    missing: *Entry,
+    source: Value,
+};
+
+/// Why `top` cannot run: a file of its graph that did not come, else the first error in the source
+/// of one, in the order they are imported.
+fn failureIn(w: *World, top: *Entry) Error!?Failure {
     const l = &w.loader;
     l.walk +%= 1;
     var todo: std.ArrayList(*Entry) = .empty;
     defer todo.deinit(w.a);
     try todo.append(w.a, top);
-    top.seen = l.walk;
+    var first: ?Failure = null;
     while (todo.pop()) |e| {
+        if (e.seen == l.walk) continue;
+        e.seen = l.walk;
+        if (e.state == .loading) continue;
         if (e.state == .failed) {
-            if (e.is_syntax) return e.failure;
+            if (!e.is_syntax) return .{ .missing = e };
+            if (first == null) first = .{ .source = e.failure };
             continue;
         }
-        for (e.module.?.requests) |r| {
-            const x = try l.find(w, e, r) orelse return try unresolved(w, .{ .string = r });
-            if (x.seen == l.walk) continue;
-            x.seen = l.walk;
-            try todo.append(w.a, x);
+        const list = e.module.?.requests;
+        for (0..list.len) |i| {
+            const r = list[list.len - 1 - i];
+            if (try l.find(w, e, r)) |x| {
+                try todo.append(w.a, x);
+            } else if (first == null) first = .{ .source = try unresolved(w, .{ .string = r }) };
         }
     }
-    return null;
+    return first;
 }
 
 fn unresolved(w: *World, spec: Value) Error!Value {
@@ -429,17 +484,21 @@ fn rejected(rt: *Runtime, c: *const Call) Error!Value {
 
 // ---- modules ----------------------------------------------------------------------------------------------------
 
-/// The module at `u`, asked for if it is new.
-fn module(w: *World, u: []const u8) Error!*Entry {
+/// The module at `u`, asked for if it is new. Then `integrity` says what it must be; if that is
+/// empty, the import map does.
+fn module(w: *World, u: []const u8, integrity: []const u8) Error!*Entry {
     const l = &w.loader;
-    const key = u[0 .. std.mem.indexOfScalar(u8, u, '#') orelse u.len];
+    const key = bare(u);
     if (l.modules.get(key)) |e| return e;
     if (l.modules.count() >= policy.limits.modules) return w.rt.throwRange("The page has too many modules", .{});
     const e = try added(w, key);
+    e.integrity = try w.a.dupe(u8, if (integrity.len > 0) integrity else for (l.integrity.items) |x| {
+        if (std.mem.eql(u8, x[0], key)) break x[1];
+    } else "");
     ask(w, e) catch |x| {
         if (x != error.Throw) return x;
-        e.state = .failed;
-        e.failure = try w.rt.catchValue();
+        _ = try w.rt.catchValue();
+        try notLoaded(w, e, "The page has too many requests waiting");
     };
     return e;
 }
@@ -463,8 +522,6 @@ fn ask(w: *World, e: *Entry) Error!void {
 
 fn notLoaded(w: *World, e: *Entry, why: []const u8) Error!void {
     try request.told(w, "Module not loaded", e.url, why);
-    if (w.rt.throwType("Failed to fetch dynamically imported module: {s}", .{e.url}) != error.Throw) return error.OutOfMemory;
-    e.failure = try w.rt.catchValue();
     e.state = .failed;
 }
 
@@ -472,14 +529,19 @@ fn moduleCame(w: *World, a: Value, answer: *const host.Answer) Error!void {
     const key = try bind.text(w.rt, a);
     defer key.deinit();
     const e = w.loader.modules.get(key.s).?;
-    const why = failureOf(answer, null) orelse @as(?[]const u8, if (!isJavaScript("", essence(typeOf(answer)))) "The answer is not JavaScript by its Content-Type" else null);
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const kind = try typeOf(arena.allocator(), answer);
+    const why = failureOf(answer, e.integrity) orelse @as(?[]const u8, if (!isJavaScript("", if (kind) |k| k.essence else "")) "The answer is not JavaScript by its Content-Type" else null);
     if (why) |x| {
         try notLoaded(w, e, x);
     } else {
+        if (answer.redirected) e.final = try w.a.dupe(u8, bare(answer.url));
         // A module is UTF-8 whatever its server says.
-        const t = try charset.decodeText(w.a, answer.body, null, "utf-8");
-        defer w.a.free(t.text);
-        try compile(w, e, t.text, 1);
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(w.a);
+        _ = try charset.decodeRaw(w.a, &text, if (std.mem.startsWith(u8, answer.body, "\xEF\xBB\xBF")) answer.body[3..] else answer.body, "utf-8");
+        try compile(w, e, text.items, 1);
     }
     try settle(w);
 }
@@ -488,7 +550,7 @@ fn compile(w: *World, e: *Entry, source: []const u8, line: u32) Error!void {
     const rt = w.rt;
     const s = try js.string.fromUtf8(rt, source);
     try rt.heap.root(&s.cell);
-    try w.addScript(s, if (w.loader.modules.get(e.url) == e) e.url else "", line);
+    try w.addScript(s, if (w.loader.modules.get(e.url) == e) e.base() else "", line);
     const m = js.module.compile(rt, s) catch |x| {
         if (x != error.Throw) return x;
         e.failure = try rt.catchValue();
@@ -496,16 +558,22 @@ fn compile(w: *World, e: *Entry, source: []const u8, line: u32) Error!void {
         e.state = .failed;
         return;
     };
-    const name = try bind.string(rt, e.url);
+    const name = try bind.string(rt, e.base());
     m.host_data = name;
     e.module = m;
-    e.state = .ready;
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
-    // Ask for all it imports at once.
-    for (m.requests) |r| if (try resolve(w, arena.allocator(), e.url, .{ .string = r })) |u| {
-        _ = try module(w, u);
+    const list = try arena.allocator().alloc([]const u8, m.requests.len);
+    for (m.requests, list) |r, *u| u.* = try resolve(w, arena.allocator(), e.base(), .{ .string = r }) orelse {
+        // A name that leads nowhere is an error in the file that has it.
+        e.failure = try unresolved(w, .{ .string = r });
+        e.is_syntax = true;
+        e.state = .failed;
+        return;
     };
+    e.state = .ready;
+    // Ask for all it imports at once.
+    for (list) |u| _ = try module(w, u, "");
 }
 
 /// Finish the `import()`s whose modules are all there.
@@ -531,27 +599,35 @@ fn finish(rt: *Runtime, x: Import, failed: bool) Error!void {
     const w = bind.ofRuntime(rt);
     try rt.heap.root(&x.promise.cell);
     if (!failed) return js.module.finishImport(rt, x.entry.module.?, x.promise);
-    return js.promise.rejectPromise(rt, x.promise, try reason(w, x.entry));
+    return js.promise.rejectPromise(rt, x.promise, switch ((try failureIn(w, x.entry)).?) {
+        .source => |v| v,
+        .missing => |e| try lost(w, e),
+    });
 }
 
-/// What importing `top` throws, when something of it is missing.
-fn reason(w: *World, top: *Entry) Error!Value {
+/// What importing a file that did not come throws: an error of its own each time.
+fn lost(w: *World, e: *const Entry) Error!Value {
+    if (w.rt.throwType("Failed to fetch dynamically imported module: {s}", .{e.url}) != error.Throw) return error.OutOfMemory;
+    return w.rt.catchValue();
+}
+
+/// The module a script element or an `import()` names. What did not come before is asked for again.
+fn wanted(w: *World, u: []const u8, integrity: []const u8) Error!*Entry {
     const l = &w.loader;
-    l.walk +%= 1;
-    var todo: std.ArrayList(*Entry) = .empty;
-    defer todo.deinit(w.a);
-    try todo.append(w.a, top);
-    top.seen = l.walk;
-    while (todo.pop()) |e| {
-        if (e.state == .failed) return e.failure;
-        for (e.module.?.requests) |r| {
-            const x = try l.find(w, e, r) orelse return unresolved(w, .{ .string = r });
-            if (x.seen == l.walk) continue;
-            x.seen = l.walk;
-            try todo.append(w.a, x);
-        }
+    const top = l.modules.get(bare(u)) orelse return module(w, u, integrity);
+    while (l.retries < policy.limits.modules) {
+        const e = switch (try failureIn(w, l.modules.get(top.url).?) orelse break) {
+            .source => break,
+            .missing => |x| x,
+        };
+        l.retries += 1;
+        try l.inline_modules.append(w.a, e);
+        _ = l.modules.remove(e.url);
+        const next = try module(w, e.url, if (e == top) integrity else "");
+        // Refused at once: asking for the rest is no use.
+        if (next.state == .failed) break;
     }
-    unreachable;
+    return l.modules.get(top.url).?;
 }
 
 /// The address `spec` names in a file at `from`. Null when it names none. From `a`.
@@ -566,16 +642,18 @@ fn resolve(w: *World, a: std.mem.Allocator, from: []const u8, spec: Value) Error
         error.OutOfMemory => return error.OutOfMemory,
     };
     const whole = if (u) |x| try x.toString(a) else s;
-    var best: ?[2][]const u8 = null;
+    var best: ?Mapped = null;
     for (w.loader.map.items) |m| {
-        const hit = std.mem.eql(u8, m[0], whole) or std.mem.endsWith(u8, m[0], "/") and std.mem.startsWith(u8, whole, m[0]);
-        if (hit and (best == null or m[0].len > best.?[0].len)) best = m;
+        if (m.scope.len > 0 and !std.mem.eql(u8, m.scope, from) and !(std.mem.endsWith(u8, m.scope, "/") and std.mem.startsWith(u8, from, m.scope))) continue;
+        const hit = std.mem.eql(u8, m.name, whole) or std.mem.endsWith(u8, m.name, "/") and std.mem.startsWith(u8, whole, m.name);
+        // The narrowest scope that knows the name counts, and in it the longest name.
+        if (hit and (best == null or m.scope.len > best.?.scope.len or m.scope.len == best.?.scope.len and m.name.len > best.?.name.len)) best = m;
     }
-    const found = if (best) |m| try std.mem.concat(a, u8, &.{ m[1], whole[m[0].len..] }) else if (u == null) return null else whole;
-    return found[0 .. std.mem.indexOfScalar(u8, found, '#') orelse found.len];
+    const found = if (best) |m| try std.mem.concat(a, u8, &.{ m.to, whole[m.name.len..] }) else if (u == null) return null else whole;
+    return bare(found);
 }
 
-/// An import map's `imports`. `scopes` and `integrity` are not looked at.
+/// An import map.
 fn readMap(w: *World, source: []const u8) Error!void {
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
@@ -585,7 +663,30 @@ fn readMap(w: *World, source: []const u8) Error!void {
         if (e == error.OutOfMemory) return error.OutOfMemory;
         return request.told(w, "Import map not used", "", "It is not valid JSON");
     };
-    const list = if (v == .object) v.object.get("imports") orelse return else return;
+    if (v != .object) return;
+    if (v.object.get("imports")) |x| try readNames(w, a, "", x);
+    if (v.object.get("scopes")) |x| if (x == .object) {
+        var it = x.object.iterator();
+        while (it.next()) |s| {
+            const u = try reflect.resolve(w, a, s.key_ptr.*) orelse continue;
+            try readNames(w, a, try u.toString(a), s.value_ptr.*);
+        }
+    };
+    if (v.object.get("integrity")) |x| if (x == .object) {
+        var it = x.object.iterator();
+        while (it.next()) |s| {
+            if (s.value_ptr.* != .string or w.loader.integrity.items.len >= policy.limits.modules) continue;
+            const u = try reflect.resolve(w, a, s.key_ptr.*) orelse continue;
+            const key = try u.toString(w.a);
+            errdefer w.a.free(key);
+            const value = try w.a.dupe(u8, s.value_ptr.string);
+            errdefer w.a.free(value);
+            try w.loader.integrity.append(w.a, .{ key, value });
+        }
+    };
+}
+
+fn readNames(w: *World, a: std.mem.Allocator, scope: []const u8, list: std.json.Value) Error!void {
     if (list != .object) return;
     var it = list.object.iterator();
     while (it.next()) |x| {
@@ -598,7 +699,9 @@ fn readMap(w: *World, source: []const u8) Error!void {
         errdefer w.a.free(k);
         const u = try to.toString(w.a);
         errdefer w.a.free(u);
-        try w.loader.map.append(w.a, .{ k, u });
+        const s = try w.a.dupe(u8, scope);
+        errdefer w.a.free(s);
+        try w.loader.map.append(w.a, .{ .scope = s, .name = k, .to = u });
     }
 }
 
@@ -614,6 +717,8 @@ fn addressOf(w: *World, m: ?*js.Module) Error![]const u8 {
         defer t.deinit();
         return w.a.dupe(u8, t.s);
     }
+    // What a classic script's file imports is relative to the file.
+    if (w.rt.position().source) |s| if (w.scriptOf(s)) |x| if (x.name.len > 0) return w.a.dupe(u8, bare(x.name));
     return (try w.base()).toString(w.a);
 }
 
@@ -626,7 +731,7 @@ pub fn get(ctx: ?*anyopaque, rt: *Runtime, referrer: ?*js.Module, spec: *js.stri
     defer arena.deinit();
     const u = try resolve(w, arena.allocator(), from, .{ .string = spec }) orelse return rt.throwValue(try unresolved(w, .{ .string = spec }));
     const e = w.loader.modules.get(u) orelse return rt.throwType("Module not loaded: {s}", .{u});
-    return e.module orelse rt.throwValue(e.failure);
+    return e.module orelse rt.throwValue(if (e.state == .failed and !e.is_syntax) try lost(w, e) else e.failure);
 }
 
 /// `import_module`.
@@ -637,7 +742,7 @@ pub fn import(ctx: ?*anyopaque, rt: *Runtime, referrer: ?*js.Module, spec: *js.s
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
     const u = try resolve(w, arena.allocator(), from, .{ .string = spec }) orelse return js.promise.rejectPromise(rt, p, try unresolved(w, .{ .string = spec }));
-    const e = try module(w, u);
+    const e = try wanted(w, u, "");
     const st = try w.loader.status(w, e);
     if (st != .loading) return finish(rt, .{ .entry = e, .promise = p }, st == .failed);
     try w.loader.imports.append(w.a, .{ .entry = e, .promise = p });
@@ -670,7 +775,7 @@ fn metaResolve(rt: *Runtime, c: *const Call) Error!Value {
 fn isAsync(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
-    if (c.native().magic == 0) return bind.boolean(w.doc.attr(id, "async") != null or !w.doc.get(id).script.started and !w.doc.get(id).script.in_order and w.parser == null);
+    if (c.native().magic == 0) return bind.boolean(w.doc.attr(id, "async") != null or !w.doc.get(id).script.in_order);
     w.doc.get(id).script.in_order = true;
     try element.setFlag(w, id, "async", rt.toBoolean(c.arg(0)));
     return .undefined;

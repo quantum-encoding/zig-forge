@@ -79,6 +79,18 @@ const Copier = struct {
                 try c.keep(o, n);
                 return n;
             },
+            .data_view => |t| {
+                const buffer = try c.object(t.buffer);
+                const own = try rt.gpa.create(obj.DataView);
+                own.* = t.*;
+                own.buffer = buffer;
+                const n = Object.create(rt, realm.get(.data_view_prototype), .{ .data_view = own }) catch |e| {
+                    rt.gpa.destroy(own);
+                    return e;
+                };
+                try c.keep(o, n);
+                return n;
+            },
             .map, .set => |m| {
                 const d = try rt.gpa.create(obj.MapData);
                 d.* = .{};

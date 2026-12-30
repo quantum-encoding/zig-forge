@@ -56,13 +56,24 @@ pub fn build(b: *std.Build) void {
         .use_lld = lld,
     });
     const run_wpt = b.addRunArtifact(wpt);
-    run_wpt.addArtifactArg(if (optimize == safe) exe else parts(b, target, safe, null).exe);
+    // No part of the browser: it lets a page ask other ports of this computer.
+    const quick = if (optimize == safe) p else parts(b, target, safe, null);
+    const wpt_page = b.createModule(.{ .root_source_file = b.path("src/wpt_page.zig"), .target = target, .optimize = safe });
+    wpt_page.addImport("zbrowse_core", quick.core);
+    wpt_page.addImport("zraster", quick.zr.module("zraster"));
+    wpt_page.addImport("http-sentinel", quick.http.module("http-sentinel"));
+    const wpt_page_exe = b.addExecutable(.{ .name = "wpt-page", .root_module = wpt_page, .use_llvm = llvm, .use_lld = lld });
+    run_wpt.addArtifactArg(wpt_page_exe);
+    const wpt_tools = b.step("wpt-tools", "Install what runs the web-platform-tests into zig-out/wpt, to look at one by hand");
+    for ([_]*std.Build.Step.Compile{ wpt, wpt_page_exe }) |x| wpt_tools.dependOn(&b.addInstallArtifact(x, .{ .dest_dir = .{ .override = .{ .custom = "wpt" } } }).step);
     run_wpt.addDirectoryArg(b.path("testdata/wpt"));
     run_wpt.has_side_effects = true;
     if (b.option(bool, "update-wpt", "Rewrite testdata/wpt/results.txt; new failures need a reason") orelse false) run_wpt.addArg("--update");
     if (b.option([]const u8, "wpt", "Only the web-platform-tests whose path contains this")) |x| run_wpt.addArg(b.fmt("--only={s}", .{x}));
     wpt_step.dependOn(&run_wpt.step);
     if (filter == null) test_step.dependOn(wpt_step);
+    const wpt_test = b.addTest(.{ .root_module = wpt.root_module, .use_llvm = llvm, .use_lld = lld, .filters = if (filter) |f| b.dupeStrings(&.{f}) else &.{} });
+    test_step.dependOn(&b.addRunArtifact(wpt_test).step);
 
     const bare_step = b.step("freestanding", "Compile the page engine for targets without an operating system");
     for ([_]std.Target.Cpu.Arch{ .x86_64, .aarch64 }) |arch| {

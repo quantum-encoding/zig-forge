@@ -1,7 +1,7 @@
 // Tells the console how each test went, for tools/wpt.zig.
 // Time is counted, not waited for, and a page's ends after a few seconds of it.
 setup({ output: false, explicit_timeout: true });
-setTimeout(timeout, 4000);
+setTimeout(timeout, document.querySelector('meta[name=timeout][content=long]') ? 40000 : 4000);
 add_completion_callback(function (tests, status) {
   var pass = 0;
   tests.forEach(function (t) {

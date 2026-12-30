@@ -9,8 +9,10 @@ const address = @import("address.zig");
 const bind = @import("bind.zig");
 const blob = @import("blob.zig");
 const console = @import("console.zig");
+const exception = @import("exception.zig");
 const forms = @import("forms.zig");
 const host = @import("host.zig");
+const mime = @import("mime.zig");
 const network = @import("network.zig");
 const pairs = @import("pairs.zig");
 const policy = @import("policy.zig");
@@ -117,6 +119,25 @@ pub fn drop(w: *World, id: u32) Error!void {
         _ = n.line.orderedRemove(k);
         return;
     };
+}
+
+/// The owner of a request under way that `done` will hear about.
+pub fn waitingFor(w: *const World, done: Done) ?Value {
+    for (w.net.list.items) |x| if (x.done == done) return x.a;
+    return null;
+}
+
+/// `window.stop`: the page's own fetches end as if aborted.
+pub fn stopAll(w: *World) Error!void {
+    while (waitingFor(w, fetched)) |a| {
+        try w.rt.rootValue(a);
+        const r = bind.cast(Request, a).?;
+        for (w.net.list.items) |x| if (x.done == fetched and x.a.object == a.object) {
+            try drop(w, x.id);
+            break;
+        };
+        try js.promise.rejectPromise(w.rt, r.promise.?, try exception.create(w, .AbortError, "The page stopped loading"));
+    }
 }
 
 fn onAbort(w: *World, s: *abort.Signal) Error!void {
@@ -248,7 +269,7 @@ pub const Headers = struct {
 };
 
 /// A header's value: one byte for each character, without white space around.
-fn narrow(w: *World, a: Allocator, s: []const u8) Error![]const u8 {
+pub fn narrow(w: *World, a: Allocator, s: []const u8) Error![]const u8 {
     if (bind.isAscii(s)) return std.mem.trim(u8, s, " \t\r\n");
     var out: std.ArrayList(u8) = .empty;
     var it = std.unicode.Utf8View.initUnchecked(s).iterator();
@@ -324,6 +345,13 @@ const Body = struct {
     /// The stream was made from `bytes`, for a script that asked for one.
     ours: bool = false,
     used: bool = false,
+    /// Of the fetch it came from.
+    signal: ?*Object = null,
+
+    fn aborted(b: *const Body) ?*abort.Signal {
+        const s = bind.cast(abort.Signal, .{ .object = b.signal orelse return null }).?;
+        return if (s.aborted) s else null;
+    }
 
     fn of(b: *const Body) ?*stream.Stream {
         return if (b.stream) |s| bind.cast(stream.Stream, .{ .object = s }).? else null;
@@ -369,8 +397,10 @@ fn extract(w: *World, a: Allocator, v: Value, b: *Body) Error!?[]const u8 {
     return if (bind.cast(address.Params, v) != null) "application/x-www-form-urlencoded;charset=UTF-8" else "text/plain;charset=UTF-8";
 }
 
+pub const Sent = struct { bytes: []const u8, kind: ?[]const u8 };
+
 /// For senders without a `Body`. A stream is refused.
-pub fn bytesFor(w: *World, a: Allocator, v: Value) Error!struct { bytes: []const u8, kind: ?[]const u8 } {
+pub fn bytesFor(w: *World, a: Allocator, v: Value) Error!Sent {
     if (bind.cast(stream.Stream, v) != null) return w.rt.throwType("Sending a stream is not supported", .{});
     var b: Body = .{};
     const kind = try extract(w, a, v, &b);
@@ -395,9 +425,14 @@ fn take(rt: *Runtime, c: *const Call) Error!*Object {
     defer w.a.free(kind);
     const p = try js.promise.newPromise(rt);
     try rt.heap.root(&p.cell);
+    if (b.there) if (b.aborted()) |s| {
+        try js.promise.rejectPromise(rt, p, s.reason);
+        return p;
+    };
     b.used = b.there;
     if (b.stream != null and !b.ours) {
         const r = try stream.hold(b.of().?);
+        r.ours = true;
         const k = try bind.make(Collector, w, rt.realm.get(.object_prototype), .{ .world = w, .reader = r.object, .promise = p, .what = what, .arena = .init(w.a) });
         try rt.heap.root(&k.object.cell);
         k.kind = try k.arena.allocator().dupe(u8, kind);
@@ -416,18 +451,26 @@ fn take(rt: *Runtime, c: *const Call) Error!*Object {
 
 fn converted(w: *World, what: Take, bytes: []const u8, kind: []const u8) Error!Value {
     const rt = w.rt;
+    var arena: std.heap.ArenaAllocator = .init(w.a);
+    defer arena.deinit();
+    const a = arena.allocator();
     const v: Value = switch (what) {
         .text => try blob.textOf(w, bytes),
         .json => try rt.call(.{ .object = w.json_parse.? }, .undefined, &.{try blob.textOf(w, bytes)}),
         .arrayBuffer => try blob.newBuffer(w, bytes),
         .bytes => try blob.newBytes(w, bytes),
-        .blob => .{ .object = (try blob.create(w, null, bytes, kind, null)).object },
+        .blob => blk: {
+            const b = try blob.create(w, null, bytes, "", null);
+            if (try mime.extract(a, kind)) |t| b.kind = try t.write(b.arena.allocator());
+            break :blk .{ .object = b.object };
+        },
         .formData => blk: {
-            if (std.ascii.startsWithIgnoreCase(kind, "multipart/form-data")) {
-                const f = try blob.readMultipart(w, bytes, kind) orelse return rt.throwType("The body is not valid multipart/form-data", .{});
+            const t = try mime.extract(a, kind);
+            if (mime.isEssence(t, "multipart/form-data")) {
+                const f = try blob.readMultipart(w, bytes, t.?.get("boundary") orelse "") orelse return rt.throwType("The body is not valid multipart/form-data", .{});
                 break :blk .{ .object = f.object };
             }
-            if (!std.ascii.startsWithIgnoreCase(kind, "application/x-www-form-urlencoded")) return rt.throwType("The body is not form data", .{});
+            if (!mime.isEssence(t, "application/x-www-form-urlencoded")) return rt.throwType("The body is not form data", .{});
             const f = try blob.createForm(w);
             const p = try bind.makeAs(address.Params, w, .URLSearchParams, .{ .world = w, .arena = .init(w.a) });
             try rt.heap.root(&p.object.cell);
@@ -504,6 +547,7 @@ fn bodyStream(rt: *Runtime, c: *const Call) Error!Value {
         const s = try stream.create(w);
         b.stream = s.object;
         b.ours = true;
+        s.signal = b.signal;
         if (b.used) s.disturbed = true;
         if (b.bytes.len > 0 and !b.used) try s.put(try blob.newBytes(w, b.bytes));
         try s.end();
@@ -526,7 +570,7 @@ fn doubled(w: *World, a: Allocator, b: *Body) Error!Body {
         return .{ .there = true, .stream = two[1].object };
     }
     try w.rt.tick(b.bytes.len / 64);
-    return .{ .there = b.there, .bytes = try a.dupe(u8, b.bytes) };
+    return .{ .there = b.there, .bytes = try a.dupe(u8, b.bytes), .signal = b.signal };
 }
 
 fn taker(comptime what: Take) bind.Method {
@@ -546,7 +590,10 @@ const Request = struct {
     url: []const u8 = "",
     headers: *Object,
     body: Body = .{},
+    /// The one it was given.
     signal: ?*Object = null,
+    /// What scripts see as its own, made when one looks.
+    shown: ?*Object = null,
     /// Of `fetch`.
     promise: ?*Object = null,
     options: std.EnumArray(Option, []const u8) = .init(.{ .mode = "cors", .credentials = "same-origin", .cache = "default", .redirect = "follow", .referrer = "about:client", .referrerPolicy = "", .integrity = "", .priority = "auto" }),
@@ -556,7 +603,7 @@ const Request = struct {
 
     pub fn trace(r: *Request, h: *js.Heap) void {
         h.visit(&r.headers.cell);
-        for ([_]?*Object{ r.signal, r.promise, r.body.stream, r.blob }) |o| if (o) |x| h.visit(&x.cell);
+        for ([_]?*Object{ r.signal, r.shown, r.promise, r.body.stream, r.body.signal, r.blob }) |o| if (o) |x| h.visit(&x.cell);
     }
 
     pub fn deinit(r: *Request) void {
@@ -684,8 +731,8 @@ fn requestGet(rt: *Runtime, c: *const Call) Error!Value {
         .url => bind.string(rt, r.url),
         .headers => .{ .object = r.headers },
         .signal => blk: {
-            if (r.signal == null) r.signal = (try abort.create(r.world)).base.object;
-            break :blk .{ .object = r.signal.? };
+            if (r.shown == null) r.shown = (if (r.signal) |s| try abort.following(r.world, &.{.{ .object = s }}) else try abort.create(r.world)).base.object;
+            break :blk .{ .object = r.shown.? };
         },
         .keepalive => bind.boolean(r.keepalive),
         .destination => bind.name_(rt, ""),
@@ -730,8 +777,10 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
     if (data_url.is(r.url)) {
         const bytes = try data_url.read(w.a, r.url) orelse return rt.throwType("Failed to fetch", .{});
         defer w.a.free(bytes);
-        const answer: host.Answer = .{ .status = 200, .status_text = "OK", .url = r.url, .headers = &.{.{ .name = "content-type", .value = kindOfData(r.url) }}, .body = bytes };
-        try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer)).object });
+        const kind = try kindOfData(w.a, r.url);
+        defer w.a.free(kind);
+        const answer: host.Answer = .{ .status = 200, .status_text = "OK", .url = r.url, .headers = &.{.{ .name = "content-type", .value = kind }}, .body = bytes };
+        try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer, r.method)).object });
         return p;
     }
     if (blob.isObjectUrl(r.url)) {
@@ -743,7 +792,7 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
         }
         var made: FromBlob = .{};
         const answer = made.answer(b.?, r.url);
-        try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer)).object });
+        try js.promise.resolvePromise(rt, p, .{ .object = (try fromAnswer(w, &answer, r.method)).object });
         return p;
     }
     const mode = r.options.get(.mode);
@@ -756,6 +805,7 @@ fn fetch(rt: *Runtime, c: *const Call) Error!*Object {
         .body = if (r.body.there) r.body.bytes else null,
         .mode = if (std.mem.eql(u8, mode, "no-cors")) .no_cors else if (std.mem.eql(u8, mode, "same-origin")) .same_origin else .cors,
         .redirect = std.meta.stringToEnum(@FieldType(host.Request, "redirect"), r.options.get(.redirect)).?,
+        .credentials = if (std.mem.eql(u8, r.options.get(.credentials), "include")) .include else if (std.mem.eql(u8, r.options.get(.credentials), "omit")) .omit else .same_origin,
     }, .{ .object = r.object }, r.signal, fetched);
     return p;
 }
@@ -775,12 +825,20 @@ pub const FromBlob = struct {
     }
 };
 
-/// The media type a `data:` address names.
-fn kindOfData(u: []const u8) []const u8 {
-    const comma = std.mem.indexOfScalar(u8, u, ',') orelse return "";
-    var s = std.mem.trim(u8, u["data:".len..comma], " ");
-    if (std.ascii.endsWithIgnoreCase(s, ";base64")) s = s[0 .. s.len - ";base64".len];
-    return if (s.len == 0 or s[0] == ';') "text/plain;charset=US-ASCII" else s;
+/// The media type a `data:` address names. The caller's.
+pub fn kindOfData(gpa: Allocator, u: []const u8) error{OutOfMemory}![]const u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const comma = std.mem.indexOfScalar(u8, u, ',') orelse u.len;
+    var s = std.mem.trim(u8, u["data:".len..@max(comma, "data:".len)], " ");
+    if (std.ascii.endsWithIgnoreCase(s, "base64")) {
+        const before = std.mem.trimEnd(u8, s[0 .. s.len - "base64".len], " ");
+        if (std.mem.endsWith(u8, before, ";")) s = before[0 .. before.len - 1];
+    }
+    if (std.mem.startsWith(u8, s, ";")) s = try std.mem.concat(a, u8, &.{ "text/plain", s });
+    const t = try mime.parse(a, s) orelse return gpa.dupe(u8, "text/plain;charset=US-ASCII");
+    return gpa.dupe(u8, try t.write(a));
 }
 
 fn fetched(w: *World, a: Value, answer: *const host.Answer) Error!void {
@@ -794,7 +852,9 @@ fn fetched(w: *World, a: Value, answer: *const host.Answer) Error!void {
         try rt.rootValue(v);
         return js.promise.rejectPromise(rt, r.promise.?, v);
     }
-    try js.promise.resolvePromise(rt, r.promise.?, .{ .object = (try fromAnswer(w, answer)).object });
+    const x = try fromAnswer(w, answer, r.method);
+    x.body.signal = r.signal;
+    try js.promise.resolvePromise(rt, r.promise.?, .{ .object = x.object });
 }
 
 /// The reason is for people: a script is told only that it failed.
@@ -821,8 +881,12 @@ pub fn matches(want: []const u8, bytes: []const u8) bool {
                     var digest: [n]u8 = undefined;
                     h[1].hash(bytes, &digest, .{});
                     var text: [std.base64.standard.Encoder.calcSize(n)]u8 = undefined;
-                    const given = x[h[0].len..std.mem.indexOfScalar(u8, x, '?') orelse x.len];
-                    if (std.mem.eql(u8, std.base64.standard.Encoder.encode(&text, &digest), given)) ok = true;
+                    const given = std.mem.trimEnd(u8, x[h[0].len .. std.mem.indexOfScalar(u8, x, '?') orelse x.len], "=");
+                    // Both alphabets of base64, with padding or without.
+                    const own = std.mem.trimEnd(u8, std.base64.standard.Encoder.encode(&text, &digest), "=");
+                    ok = given.len == own.len and for (given, own) |g, o| {
+                        if ((if (g == '-') '+' else if (g == '_') '/' else g) != o) break false;
+                    } else true;
                 }
             }
         }
@@ -846,7 +910,7 @@ const Response = struct {
 
     pub fn trace(r: *Response, h: *js.Heap) void {
         h.visit(&r.headers.cell);
-        if (r.body.stream) |s| h.visit(&s.cell);
+        for ([_]?*Object{ r.body.stream, r.body.signal }) |o| if (o) |x| h.visit(&x.cell);
     }
 
     pub fn deinit(r: *Response) void {
@@ -862,7 +926,7 @@ fn newResponse(w: *World, proto: *Object) Error!*Response {
     return r;
 }
 
-fn fromAnswer(w: *World, x: *const host.Answer) Error!*Response {
+fn fromAnswer(w: *World, x: *const host.Answer, method: []const u8) Error!*Response {
     const r = try newResponse(w, w.protos.get(.Response).?);
     const a = r.arena.allocator();
     r.status = x.status;
@@ -876,7 +940,8 @@ fn fromAnswer(w: *World, x: *const host.Answer) Error!*Response {
     const h = bind.cast(Headers, .{ .object = r.headers }).?;
     for (x.headers) |y| try h.put(y.name, y.value);
     h.guard = .immutable;
-    r.body = .{ .there = x.kind != .@"opaque" and x.kind != .opaque_redirect and !isNull(x.status), .bytes = try a.dupe(u8, x.body) };
+    const none = std.mem.eql(u8, method, "HEAD") or isNull(x.status);
+    r.body = .{ .there = x.kind != .@"opaque" and x.kind != .opaque_redirect and !none, .bytes = if (none) "" else try a.dupe(u8, x.body) };
     return r;
 }
 

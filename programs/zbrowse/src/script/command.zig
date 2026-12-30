@@ -207,7 +207,7 @@ const Sender = struct {
     fn send(ctx: *anyopaque, a: Allocator, h: core.script_network.Hop) error{OutOfMemory}!core.script_network.Raw {
         const x: *Sender = @ptrCast(@alignCast(ctx));
         const s = x.s;
-        if (s.root) |root| if (h.own) {
+        if (s.root) |root| if (h.near) {
             if (!std.mem.eql(u8, h.method, "GET") and !std.mem.eql(u8, h.method, "HEAD")) {
                 x.last = .{ .ok = .{ .status = 405, .url = "", .body = "" } };
                 return .{ .status = 405 };
@@ -231,7 +231,7 @@ const Sender = struct {
             .method = h.method,
             .headers = list,
             .body = h.body,
-            .trusted = h.own and s.root == null,
+            .trusted = h.near and s.root == null,
             .secure_parent = s.root == null and std.mem.eql(u8, s.origin.scheme, "https"),
         })) {
             .failed => |f| {
@@ -242,7 +242,7 @@ const Sender = struct {
                 x.last = .{ .ok = .{ .status = d.status, .url = "", .body = "" } };
                 const seen = try a.alloc(host.Header, d.headers.len);
                 for (seen, d.headers) |*to, y| to.* = .{ .name = y.name, .value = y.value };
-                return .{ .status = d.status, .headers = seen, .body = d.body };
+                return .{ .status = d.status, .reason = d.reason, .headers = seen, .body = d.body };
             },
         }
     }
@@ -253,7 +253,7 @@ const Sender = struct {
 pub fn answer(s: *Session, worker: usize, a: Allocator, page: *const core.url.Url, r: *const host.Request, last: *fetch.Result) host.Answer {
     var sender: Sender = .{ .s = s, .worker = worker };
     defer last.* = sender.last;
-    return core.script_network.answer(a, .{ .ctx = &sender, .send = Sender.send }, page, policy.rules, r.*) catch .{ .failure = "There was not enough memory" };
+    return core.script_network.answer(a, .{ .ctx = &sender, .send = Sender.send }, page, s.rules, r.*) catch .{ .failure = "There was not enough memory" };
 }
 
 /// What the scripts wrote, for a reader.

@@ -181,6 +181,8 @@ pub const Id = enum {
     PageTransitionEvent,
     ProgressEvent,
     SubmitEvent,
+    ToggleEvent,
+    FormDataEvent,
     MediaQueryListEvent,
     TransitionEvent,
     AnimationEvent,
@@ -215,6 +217,11 @@ pub const Id = enum {
     XMLHttpRequest,
     FileReader,
     FileList,
+    DataTransfer,
+    DataTransferItemList,
+    DataTransferItem,
+    DragEvent,
+    BeforeUnloadEvent,
     CustomElementRegistry,
     ReadableStream,
     ReadableStreamDefaultReader,
@@ -230,6 +237,8 @@ pub const Attribute = struct {
     magic: u32 = 0,
     /// Null: the same as `magic`.
     set_magic: ?u32 = null,
+    /// Of the window only: scripts cannot put another in its place.
+    unforgeable: bool = false,
 };
 
 pub const Method = struct {
@@ -329,8 +338,10 @@ pub fn install(w: *World, comptime table: []const Interface) Error!void {
         try p.put(rt, rt.key(.constructor), .{ .object = c }, .hidden);
         try p.put(rt, rt.sym(.toStringTag), .{ .string = try rt.intern(.{ .latin1 = name }) }, .config);
         for (i.constants) |k| for ([_]*Object{ c, p }) |o| try o.put(rt, try keyOf(rt, k[0]), .{ .number = k[1] }, .{ .enumerable = true });
-        for (i.attributes) |a| try putAttribute(rt, p, a);
-        for (i.methods) |m| try putMethod(rt, p, m);
+        // What a page's scripts find global are properties of the window itself.
+        const at = if (i.id == .Window) global else p;
+        for (i.attributes) |a| try putAttributeAs(rt, at, a, if (a.unforgeable) .{ .enumerable = true } else accessor);
+        for (i.methods) |m| try putMethod(rt, at, m);
         for (i.statics) |m| try putMethod(rt, c, m);
         if (i.list != .no) {
             const ap = rt.realm.get(.array_prototype);

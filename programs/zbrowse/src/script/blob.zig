@@ -7,6 +7,7 @@ const charset = @import("../charset.zig");
 const dom = @import("../html/dom.zig");
 const bind = @import("bind.zig");
 const policy = @import("policy.zig");
+const events = @import("events.zig");
 const exception = @import("exception.zig");
 const forms = @import("forms.zig");
 const pairs = @import("pairs.zig");
@@ -306,11 +307,40 @@ fn constructForm(rt: *Runtime, c: *const Call) Error!Value {
         const s = bind.cast(world.Wrap, c.args[1]) orelse return rt.throwType("parameter 2 is not of type 'HTMLElement'", .{});
         if (!forms.isSubmit(w.doc, s.id)) return rt.throwType("The specified element is not a submit button", .{});
         by = s.id;
+        if (forms.formOf(w.doc, by) != form.id) return exception.throw(w, .NotFoundError, "The specified element is not owned by this form element", .{});
     }
+    const sent = try ofForm(w, form.id, by) orelse return exception.throw(w, .InvalidStateError, "The form is constructing entry list", .{});
+    try f.list.appendSlice(w.a, sent.list.items);
+    return .{ .object = f.object };
+}
+
+/// "Construct the entry list": what a form sends, after its `formdata` listeners have had it.
+/// Rooted. Null while one of those is running.
+pub fn ofForm(w: *World, form: dom.NodeId, by: dom.NodeId) Error!?*FormData {
+    for (w.collecting.items) |x| if (x == form) return null;
+    // The event keeps the form, and so its number, for as long as it is on the list.
+    try w.collecting.append(w.a, form);
+    defer _ = w.collecting.pop();
+    const f = try createForm(w);
     var arena: std.heap.ArenaAllocator = .init(w.a);
     defer arena.deinit();
-    for (try forms.entries(w, arena.allocator(), form.id, by)) |e| try f.add(e.name, e.value);
-    return .{ .object = f.object };
+    for (try forms.entries(w, arena.allocator(), form, by)) |e| if (e.file) |o| {
+        const name = try bind.string(w.rt, e.name);
+        try w.rt.rootValue(name);
+        try f.list.append(w.a, .{ name, .{ .object = o } });
+    } else try f.add(e.name, e.value);
+    const e = try events.create(w, .FormDataEvent, "formdata", .{ .bubbles = true });
+    e.set(.FormDataEvent, "formData", .{ .object = f.object });
+    _ = try events.dispatch(w, e, (try w.wrap(form)).base.object);
+    return f;
+}
+
+pub fn isFile(v: Value) bool {
+    return if (bind.cast(Blob, v)) |b| b.name != null else false;
+}
+
+pub fn isForm(v: Value) bool {
+    return bind.cast(FormData, v) != null;
 }
 
 const FormAct = enum { append, set, delete, get, getAll, has };
@@ -327,8 +357,12 @@ fn formAct(rt: *Runtime, c: *const Call) Error!Value {
         if (bind.cast(Blob, c.args[1])) |b| {
             const as = if (c.arg(2) == .undefined) null else try bind.text(rt, c.args[2]);
             defer if (as) |t| t.deinit();
-            value = if (b.name != null and as == null) c.args[1] else .{ .object = (try create(w, null, b.bytes, b.kind, if (as) |t| t.s else "blob")).object };
-        } else value = .{ .string = try rt.toStr(c.args[1]) };
+            if (b.name != null and as == null) value = c.args[1] else {
+                const named = try create(w, null, b.bytes, b.kind, if (as) |t| t.s else "blob");
+                if (b.name != null) named.modified = b.modified;
+                value = .{ .object = named.object };
+            }
+        } else if (c.args.len > 2) return rt.throwType("parameter 2 is not of type 'Blob'", .{}) else value = .{ .string = try rt.toStr(c.args[1]) };
         try rt.rootValue(value);
     }
     var found: std.ArrayList(Value) = .empty;
@@ -366,13 +400,7 @@ fn formAct(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// What `multipart` writes, read again. Null: `bytes` is something else.
-pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*FormData {
-    const at = std.ascii.findIgnoreCase(kind, "boundary=") orelse return null;
-    var name = kind[at + 9 ..];
-    if (name.len > 0 and name[0] == '"') {
-        name = name[1..];
-        name = name[0 .. std.mem.indexOfScalar(u8, name, '"') orelse return null];
-    } else name = std.mem.trim(u8, name[0 .. std.mem.indexOfScalar(u8, name, ';') orelse name.len], " \t");
+pub fn readMultipart(w: *World, bytes: []const u8, name: []const u8) Error!?*FormData {
     if (name.len == 0 or name.len > 200) return null;
     try w.rt.tick(bytes.len / 16);
     var buf: [204]u8 = undefined;
@@ -395,8 +423,8 @@ pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*For
             if (std.ascii.eqlIgnoreCase(h[0..colon], "content-type")) type_ = v;
             if (!std.ascii.eqlIgnoreCase(h[0..colon], "content-disposition")) continue;
             if (!std.ascii.startsWithIgnoreCase(v, "form-data")) return null;
-            field = parameter(v, "; name=\"");
-            file = parameter(v, "; filename=\"");
+            field = parameter(v, "name");
+            file = parameter(v, "filename");
         }
         rest = rest[end + 4 ..];
         const stop = std.mem.indexOf(u8, rest, mark) orelse return null;
@@ -418,9 +446,17 @@ pub fn readMultipart(w: *World, bytes: []const u8, kind: []const u8) Error!?*For
     return if (tail.len == 0 or std.mem.startsWith(u8, tail, "\r\n")) f else null;
 }
 
-fn parameter(s: []const u8, start: []const u8) ?[]const u8 {
-    const at = (std.ascii.findIgnoreCase(s, start) orelse return null) + start.len;
-    return s[at .. std.mem.indexOfScalarPos(u8, s, at, '"') orelse return null];
+/// The value of `; name="value"`. Quotes in it are written as `%22`.
+fn parameter(s: []const u8, name: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, s, i, ';')) |at| {
+        const from = at + 1 + (std.mem.indexOfNone(u8, s[at + 1 ..], " \t") orelse return null);
+        const open = std.mem.indexOfScalarPos(u8, s, from, '"') orelse return null;
+        const shut = std.mem.indexOfScalarPos(u8, s, open + 1, '"') orelse return null;
+        if (s[open - 1] == '=' and open > from and std.ascii.eqlIgnoreCase(s[from .. open - 1], name)) return s[open + 1 .. shut];
+        i = shut + 1;
+    }
+    return null;
 }
 
 fn unquoted(w: *World, s: []const u8) Error![]u8 {

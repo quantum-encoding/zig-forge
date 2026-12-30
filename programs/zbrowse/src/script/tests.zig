@@ -248,13 +248,13 @@ test "a tree 100,000 deep is copied, compared, collected and heard through witho
     const p = try Page.open(small, false);
     defer p.close();
     try p.run(
-        \\var top = node('i').cloneNode(), at = top;
-        \\for (let n = 0; n < 1e5; n++) { const x = top.cloneNode(); at.appendChild(x); at = x }
-        \\gc(); var copy = top.cloneNode(true); [copy.isEqualNode(top), copy.contains(at), top.contains(at), at.getRootNode() === top].join()
+        \\var root = node('i').cloneNode(), at = root;
+        \\for (let n = 0; n < 1e5; n++) { const x = root.cloneNode(); at.appendChild(x); at = x }
+        \\gc(); var copy = root.cloneNode(true); [copy.isEqualNode(root), copy.contains(at), root.contains(at), at.getRootNode() === root].join()
     , "true,false,true,true");
     const before = p.doc.alive;
-    try p.run("var heard = 0; top.addEventListener('x', () => heard++); at.dispatchEvent(new Event('x', { bubbles: true })); heard", "1");
-    try p.run("at = top = copy = null; gc(); 1", "1");
+    try p.run("var heard = 0; root.addEventListener('x', () => heard++); at.dispatchEvent(new Event('x', { bubbles: true })); heard", "1");
+    try p.run("at = root = copy = null; gc(); 1", "1");
     try testing.expect(p.doc.alive + 200_000 <= before);
 }
 
@@ -588,6 +588,16 @@ pub const Live = struct {
     }
 
     /// Everything that is due, without moving the clock.
+    /// Let `ms` milliseconds go by, with a frame every 16.
+    fn pass(l: *Live, ms: usize) void {
+        for (0..ms) |i| {
+            l.run();
+            l.clock += 1;
+            if (i % 16 == 15) l.engine.frame();
+        }
+        l.run();
+    }
+
     pub fn run(l: *Live) void {
         while (l.engine.turn()) {}
     }
@@ -676,7 +686,8 @@ test "handlers as properties and in the markup" {
         // Nobody has asked for the paragraph yet, and it still hears the click.
         try p.run("var log = []; document.getElementById('b').dispatchEvent(new Event('click', { bubbles: true, cancelable: true })) + log.join()", "falsep,click");
         try p.run("var e = document.getElementById('p'), k = () => e.dispatchEvent(new Event('click')); log = []; e.addEventListener('click', () => log.push('l')); e.onclick = () => log.push('new'); k(); [log.join(), typeof e.onclick].join()", "new,l,function");
-        try p.run("log = []; e.onclick = null; k(); e.setAttribute('onclick', 'log.push(1)'); k(); e.removeAttribute('onclick'); k(); [log.join(), e.onclick].join('|')", "l,1,l,l|");
+        // A handler set to null loses its place in the order.
+        try p.run("log = []; e.onclick = null; k(); e.setAttribute('onclick', 'log.push(1)'); k(); e.removeAttribute('onclick'); k(); [log.join(), e.onclick].join('|')", "l,l,1,l|");
         try p.run("[typeof document.body.onload, document.body.onload === window.onload, e.onload].join()", "function,true,");
         try p.run("log = []; window.onerror = (m, f, l, c, x) => { log.push(m, x); return true }; dispatchEvent(new ErrorEvent('error', { message: 'm', error: 5, cancelable: true })) + log.join()", "falsem,5");
         try testing.expectEqual(@as(usize, 0), p.errors);
@@ -1447,7 +1458,7 @@ test "custom elements: copies are upgraded at once, and a change of document is 
     defer p.close();
     try p.run("var log = [], other = document.implementation.createHTMLDocument(); class A extends HTMLElement { constructor() { super(); log.push('new') } connectedCallback() { log.push('in') } disconnectedCallback() { log.push('out') } adoptedCallback(a, b) { log.push('to ' + (b === other)) } }; customElements.define('x-a', A); log.join()", "new,in");
     try p.run("log = []; const c = d.cloneNode(true), u = t.content.cloneNode(true), i = document.importNode(t.content, true); [log, c.firstChild instanceof A, u.firstChild instanceof A, i.firstChild instanceof A].join()", "new,new,true,false,true");
-    try p.run("log = []; const x = d.firstChild; other.body.append(x); document.adoptNode(x); [log, x.ownerDocument === document].join()", "out,to true,to false,true");
+    try p.run("log = []; const x = d.firstChild; other.body.append(x); document.adoptNode(x); [log, x.ownerDocument === document].join()", "out,to true,in,out,to false,true");
     try p.run("customElements.define('x-b', HTMLElement); try { new HTMLElement } catch (e) { e.name }", "TypeError");
 }
 
@@ -1713,4 +1724,279 @@ test "a request without CORS takes safe headers only, and a stream is sent by no
     try testing.expect(std.mem.startsWith(u8, out, "accept,a|TypeError TypeError TypeError|x-method-override,\",TRACE,\"|TypeError TypeError TypeError|"));
     try testing.expect(std.mem.indexOf(u8, out, "hi,hi|") != null);
     try testing.expectEqual(@as(usize, 0), l.asked.items.len);
+}
+
+test "attribute handlers are compiled when first needed, and see their form and document" {
+    const l = try Live.open(
+        \\<!doctype html><form id=f name=ff><input id=i name=one value=v onclick="console.log(value, one === this, ff === form, typeof event)"></form><p id=bad onclick="{">
+        \\<script>
+        \\const $ = i => document.getElementById(i); addEventListener('error', e => { console.log('error', e.error.name); e.preventDefault(); });
+        \\console.log('before'); $('i').click();
+        \\console.log($('bad').onclick, $('bad').onclick);
+        \\const other = document.implementation.createHTMLDocument(); other.body.innerHTML = '<p onclick="console.log(9)">'; other.querySelector('p').click();
+        \\const t = document.createElement('template'); t.innerHTML = '<b>'; console.log(t.content.ownerDocument === document, t.content.ownerDocument.defaultView);
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    try testing.expectEqualStrings("before|v true true object|error SyntaxError|null null|false null|", try l.plain());
+}
+
+test "a rejection dealt with late is told once" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\onunhandledrejection = e => { console.log('un', e.reason); e.preventDefault(); setTimeout(() => e.promise.catch(() => {}), 5); };
+        \\onrejectionhandled = e => console.log('late', e.reason);
+        \\Promise.reject(7); Promise.reject(8).catch(() => {});
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings("un 7|late 7|", try l.plain());
+}
+
+test "the entry list of a form: its event, files, pictures and hard lines" {
+    const l = try Live.open(
+        \\<!doctype html><form id=f><input name=a value=1><input type=file name=up><textarea name=t wrap=hard cols=5>one two three</textarea></form>
+        \\<script>
+        \\const f = document.getElementById('f'), why = g => { try { g(); return 'ok'; } catch (e) { return e.name; } };
+        \\f.addEventListener('formdata', e => { console.log(e.bubbles, e.formData.has('a')); e.formData.append('more', 'x'); });
+        \\const d = new FormData(f), up = d.get('up');
+        \\console.log(d.get('a'), d.get('more'), up instanceof File, up.name === '', up.size, up.type, JSON.stringify(d.get('t')));
+        \\console.log(why(() => new FormData(f, document.createElement('input'))), why(() => new FormData(f, document.createElement('button'))));
+        \\const x = new DataTransfer(); x.items.add(new File(['hi'], 'n.txt', { type: 'text/plain' })); x.setData('text', 'T');
+        \\const u = f.querySelector('[type=file]'); u.files = x.files;
+        \\console.log(u.files.length, u.files[0].name, u.value, new FormData(f).get('up').name, x.getData('text/plain'), x.types.join());
+        \\console.log(why(() => { u.files = [1]; }), u.files.length, why(() => { u.value = 'C:/x'; })); f.reset(); console.log(u.files.length, u.value === '');
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings(
+        "true true|1 x true true 0 application/octet-stream \"one \\ntwo \\nthree\"|TypeError NotFoundError|true true|1 n.txt C:\\fakepath\\n.txt n.txt T text/plain,Files|TypeError 1 InvalidStateError|0 true|",
+        try l.plain(),
+    );
+}
+
+test "a label hands the focus on, and a disabled control loses it" {
+    const l = try Live.open(
+        \\<!doctype html><label id=l for=i>x</label><fieldset id=s><input id=i></fieldset><script>
+        \\const $ = i => document.getElementById(i); $('l').focus(); console.log(document.activeElement.id);
+        \\$('s').disabled = true; requestAnimationFrame(() => setTimeout(() => console.log(document.activeElement.tagName)));
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings("i|BODY|", try l.plain());
+}
+
+test "what observers hand out is frozen and stays the same" {
+    const l = try Live.open(
+        \\<!doctype html><p id=p style="width:9px;height:9px"><script>
+        \\const o = new IntersectionObserver(() => {}, { threshold: [1, 0] }); console.log(o.thresholds === o.thresholds, Object.isFrozen(o.thresholds), o.thresholds.join());
+        \\new ResizeObserver(([e], r) => { console.log(e.contentBoxSize === e.contentBoxSize, Object.isFrozen(e.contentBoxSize), e.contentBoxSize[0].inlineSize); r.disconnect(); }).observe(document.getElementById('p'));
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings("true true 0,1|true true 9|", try l.plain());
+}
+
+test "data: addresses answer a request without the network" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const x = new XMLHttpRequest; x.open('GET', 'data:text/html,<p id=q>hi'); x.responseType = 'document';
+        \\x.onload = () => { console.log(x.status, x.response.getElementById('q').textContent, x.response !== document); try { x.responseText; } catch (e) { console.log(e.name); } };
+        \\x.send();
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings("200 hi true|InvalidStateError|", try l.plain());
+    try testing.expectEqual(@as(usize, 0), l.asked.items.len);
+}
+
+test "bodies: types as the standard writes them, HEAD without one, and reads no page can bend" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\(async () => {
+        \\  const say = (...a) => console.log(...a);
+        \\  const b = await new Response('x', { headers: [['Content-Type', 'Text/Plain; A=B, x']] }).blob(); say(b.type);
+        \\  const f = '--q\r\nContent-Disposition: form-data;name="n";filename="name=.txt"\r\n\r\nv\r\n--q--\r\n';
+        \\  const d = await new Response(f, { headers: { 'Content-Type': 'multipart/form-data; boundary="q"' } }).formData(); say(d.get('n').name, await d.get('n').text());
+        \\  const h = await fetch('data:text/html;charset=x,abc', { method: 'HEAD' }); say(h.status, h.body, h.headers.get('content-type'), (await h.text()).length);
+        \\  say((await fetch('data:;base64,YQ==')).headers.get('content-type'), (await fetch('data:x,a')).headers.get('content-type'));
+        \\  const v = structuredClone(new DataView(new ArrayBuffer(16), 2, 8)); say(v instanceof DataView, v.byteOffset, v.byteLength);
+        \\  Object.prototype.then = function (r) { delete Object.prototype.then; r({ done: false, value: new Uint8Array([98]) }); };
+        \\  const s = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([97])); c.close(); } });
+        \\  say(await new Response(s).text());
+        \\  delete Object.prototype.then;
+        \\})().catch((e) => console.log(e.name, e.message));
+        \\</script>
+    );
+    defer l.close();
+    l.pass(40);
+    try testing.expectEqualStrings("text/plain;a=B|name=.txt v|200 null text/html;charset=x 0|text/plain;charset=US-ASCII text/plain;charset=US-ASCII|true 2 8|a|", try l.plain());
+}
+
+test "what a script says about credentials reaches the host" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\fetch('/a'); fetch('/b', { credentials: 'include' }); fetch('/c', { credentials: 'omit' });
+        \\const x = new XMLHttpRequest; x.open('GET', '/d'); x.withCredentials = true; x.send();
+        \\</script>
+    );
+    defer l.close();
+    const T = @FieldType(host.Request, "credentials");
+    for ([_]T{ .same_origin, .include, .omit, .include }, l.asked.items) |want, got| try testing.expectEqual(want, got.request.credentials);
+}
+
+test "window.stop ends what the page asked for, and listeners for an upload ask first" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\fetch('/a').catch((e) => console.log(e.name));
+        \\const x = new XMLHttpRequest; x.open('POST', '/b'); x.onabort = () => console.log('abort', x.readyState); x.upload.onloadend = () => {};
+        \\x.setRequestHeader('Content-Type', 'text/plain; Charset=latin1'); x.send('hi');
+        \\try { x.withCredentials = true; } catch (e) { console.log(e.name); }
+        \\const y = new XMLHttpRequest; y.open('POST', '/c'); y.send('hi');
+        \\setTimeout(() => stop(), 50);
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqual(@as(usize, 3), l.asked.items.len);
+    for ([_]bool{ false, true, false }, l.asked.items) |want, got| try testing.expectEqual(want, got.request.ask_first);
+    try testing.expectEqualStrings("text/plain;charset=UTF-8", l.asked.items[1].request.headers[0].value);
+    l.pass(100);
+    try testing.expectEqualStrings("InvalidStateError|cancelled|cancelled|cancelled|AbortError|abort 4|", try l.plain());
+    try testing.expectEqual(@as(usize, 0), l.asked.items.len);
+}
+
+test "custom elements hear of a document a script made, but are upgraded only in the page's own" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const seen = [];
+        \\customElements.define('x-a', class extends HTMLElement { constructor() { super(); seen.push('new'); } connectedCallback() { seen.push('in'); } disconnectedCallback() { seen.push('out'); } });
+        \\const d = document.implementation.createHTMLDocument(''), e = document.createElement('x-a');
+        \\d.body.append(e); seen.push(e.isConnected); e.remove(); seen.push(e.isConnected);
+        \\d.body.innerHTML = '<x-a></x-a>'; seen.push(d.body.firstChild instanceof HTMLUnknownElement || d.body.firstChild.constructor === HTMLElement);
+        \\document.documentElement.append(d.body.firstChild); console.log(seen.join());
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("new,in,true,out,false,true,new,in|", try l.plain());
+}
+
+test "an empty link and a picture button without a file can have the focus, hidden ones cannot" {
+    const l = try Live.open(
+        \\<!doctype html><a id=a href="/x"></a><input id=b type=image><div style="display:none"><a id=c href="/x">c</a></div><a id=d href="/x" style="visibility:hidden">d</a><script>
+        \\for (const id of ['a', 'b', 'c', 'd']) { document.activeElement.blur(); document.getElementById(id).focus(); console.log(document.activeElement.id || document.activeElement.localName); }
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("a|b|body|body|", try l.plain());
+}
+
+test "a document is sent as its text" {
+    const l = try Live.open(
+        \\<!doctype html><script>const d = document.implementation.createHTMLDocument('t'); d.body.textContent = 'é'; const x = new XMLHttpRequest; x.open('POST', '/'); x.send(d);</script>
+    );
+    defer l.close();
+    const r = l.asked.items[0].request;
+    try testing.expectEqualStrings("<!DOCTYPE html><html><head><title>t</title></head><body>é</body></html>", r.body.?);
+    try testing.expectEqualStrings("text/html;charset=UTF-8", r.headers[0].value);
+}
+
+test "attribute nodes with another prefix, handlers written again, and other corners of the web-platform-tests" {
+    const l = try Live.open(
+        \\<!doctype html><p id=p>abc <br>def</p><pre id=q>x </pre><script>
+        \\const e = document.createElement('div'); e.setAttributeNS('urn:x', 'p:id', '1');
+        \\const a = document.createAttributeNS('urn:x', 'q:id'); a.value = '2'; e.setAttributeNodeNS(a);
+        \\console.log(e.getAttribute('p:id'), e.getAttribute('q:id'), e.attributes.length, a.ownerElement === e);
+        \\e.setAttribute('onclick', 'n++'); globalThis.n = 0; e.click(); e.onclick = null; e.click(); e.setAttribute('onclick', 'n++'); e.click(); console.log(n);
+        \\console.log(JSON.stringify([p.innerText, q.innerText]));
+        \\try { location.toString.call({}); } catch (x) { console.log(x.name); }
+        \\const t = document.createElement('textarea'); t.textContent = 'foobar'; t.selectionStart = 3; t.firstChild.remove(); t.append('foobar'); console.log(t.selectionStart, t.selectionEnd);
+        \\const u = new URL('foo:/a/b'); u.pathname = ''; const f = new URL('file://y/'); f.host = 'x:1'; console.log(u.href, f.href);
+        \\const c = new MessageChannel; c.port1.close(); try { new MessageChannel().port1.postMessage(null, [c.port1]); } catch (x) { console.log(x.name); }
+        \\</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("null 2 1 true|2|[\"abc\\ndef\",\"x \"]|TypeError|0 0|foo:/ file://y/|DataCloneError|", try l.plain());
+}
+
+test "a fetch aborted after its answer came gives no body any more, and a request has a signal of its own" {
+    const l = try Live.serve("<!doctype html>" ++
+        \\<script>(async () => {
+        \\  const c = new AbortController(), q = new Request('/a', { signal: c.signal });
+        \\  console.log(q.signal !== c.signal, q.signal === q.signal, q.clone().signal !== q.signal);
+        \\  const r = await fetch(q), s = await fetch('/a', { signal: c.signal }), t = await fetch('/a', { signal: c.signal });
+        \\  const b = s.body.getReader(); const whole = await t.text(); c.abort('why');
+        \\  console.log(q.signal.aborted, whole, await r.text().catch((e) => 'no: ' + e), await b.read().catch((e) => 'no: ' + e));
+        \\})()</script>
+    , &.{.{ "/a", "abc", "text/plain" }});
+    defer l.close();
+    try l.expect("true true true|true abc no: why no: why|");
+}
+
+test "a file that did not come is asked for again, and what a script file imports is relative to it" {
+    const l = try Live.open("<!doctype html><script>globalThis.r = []</script><script src=/js/a.js></script>");
+    defer l.close();
+    try testing.expectEqualStrings("http://localhost:3000/js/a.js", l.asked.items[0].request.url);
+    const kind: []const host.Header = &.{.{ .name = "Content-Type", .value = "text/javascript" }};
+    const go = "globalThis.go = () => import('./b.js').then((m) => console.log('came', m.default, m.at), (e) => console.log(e.name, r.push(e), r[0] === r[1])); go(); go(); setTimeout(go, 1000)";
+    try l.engine.answer(l.asked.items[0].request.id, &.{ .status = 200, .url = "http://localhost:3000/lib/a.js", .redirected = true, .headers = kind, .body = go });
+    l.run();
+    try testing.expectEqual(2, l.asked.items.len);
+    try testing.expectEqualStrings("http://localhost:3000/lib/b.js", l.asked.items[1].request.url);
+    try l.engine.answer(l.asked.items[1].request.id, &.{ .status = 503, .url = "http://localhost:3000/lib/b.js" });
+    l.run();
+    try testing.expectEqual(2, l.asked.items.len);
+    l.pass(1000);
+    try testing.expectEqual(3, l.asked.items.len);
+    try l.engine.answer(l.asked.items[2].request.id, &.{ .status = 200, .url = "http://localhost:3000/v2/b.js", .redirected = true, .headers = kind, .body = "export default 1; export const at = import.meta.url" });
+    l.run();
+    try testing.expect(std.mem.endsWith(u8, try l.plain(), "TypeError 1 false|TypeError 2 false|came 1 http://localhost:3000/v2/b.js|"));
+}
+
+test "scripts wait for what a sheet imports" {
+    const l = try Live.serve("<!doctype html><link rel=stylesheet href=/a.css onload=\"console.log('loaded', getComputedStyle(p).position)\"><p id=p>" ++
+        "<script src=/x.js></script><style media=print>@import '/never.css'</style><style>@import '/gone.css'</style><script>console.log('inline')</script>", &.{
+        .{ "/a.css", "@import '/b.css'", "text/css" },
+        .{ "/b.css", "@import '/c.css'", "text/css" },
+        .{ "/c.css", "p { position: fixed }", "text/css" },
+        .{ "/x.js", "console.log(getComputedStyle(p).position)", "text/javascript" },
+    });
+    defer l.close();
+    const s = try l.plain();
+    try testing.expect(std.mem.indexOf(u8, s, "loaded fixed|") != null and std.mem.indexOf(u8, s, "fixed|inline|") != null);
+}
+
+test "the window has its members itself, and only form controls see a form's names in handlers" {
+    const l = try Live.open(
+        \\<!doctype html><form id=f><input id=i onclick="console.log(typeof elements)"><div id=d onclick="console.log(typeof elements)"></div></form><script>
+        \\console.log(['fetch', 'onclick', 'innerWidth', 'onpageswap'].every((n) => Object.hasOwn(window, n)), Object.getOwnPropertyDescriptor(window, 'top').configurable);
+        \\i.click(); d.click();
+        \\const o = document.implementation.createHTMLDocument(''); o.write('<p id=never>');
+        \\</script><script>var innerWidth = 7, screen = 8, top = 9; var history = 1; console.log(innerWidth, screen, top === window, typeof history, document.getElementById('never'))</script>
+    );
+    defer l.close();
+    try testing.expectEqualStrings("true false|object|undefined|document.write() ignored: only the page itself can be written to|7 8 true object null|", try l.plain());
+}
+
+test "details tell once of all that happened, and a stopped request is told of by a task" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\const d = document.createElement('details');
+        \\d.ontoggle = (e) => console.log(e instanceof ToggleEvent, e.oldState, e.newState);
+        \\d.open = true; d.open = false; d.open = true; d.setAttribute('open', 'again');
+        \\const make = (name) => { const x = new XMLHttpRequest(); x.onabort = () => console.log('abort', name); x.open('GET', '/' + name); x.send(); return x; };
+        \\const a = make('a'), b = make('b'), c = make('c');
+        \\window.stop(); console.log(a.readyState);
+        \\b.open('GET', '/again'); c.abort();
+        \\console.log('end');
+        \\</script>
+    );
+    defer l.close();
+    l.run();
+    try testing.expectEqualStrings("cancelled|cancelled|cancelled|1|abort c|end|true closed open|abort a|", try l.plain());
 }

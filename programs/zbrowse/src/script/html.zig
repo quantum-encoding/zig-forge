@@ -106,11 +106,40 @@ pub fn isSummary(d: *const dom.Document, id: NodeId) bool {
 
 pub fn toggle(w: *World, details: NodeId) Error!void {
     if (w.doc.attr(details, "open") != null) try element.removeAttr(w, details, .none, "open") else try element.setAttr(w, details, .none, "open", "");
-    try w.loop.post(w, .{ .run = toggled, .a = try w.value(details) });
 }
 
-fn toggled(w: *World, target: Value, _: Value) Error!void {
-    _ = try events.dispatch(w, try events.create(w, .Event, "toggle", .{}), target.object);
+/// A `details` whose event is still to come.
+pub const Toggle = struct { id: dom.Ref, was_open: bool, serial: u32 };
+
+/// The `open` attribute came or went. One event tells of all that happens before it.
+pub fn openChanged(w: *World, details: NodeId, open: bool) Error!void {
+    const r = w.doc.ref(details);
+    w.toggle_serial +%= 1;
+    const x = for (w.toggles.items) |*t| {
+        if (std.meta.eql(t.id, r)) break t;
+    } else blk: {
+        const new = try w.toggles.addOne(w.a);
+        new.* = .{ .id = r, .was_open = !open, .serial = 0 };
+        break :blk new;
+    };
+    x.serial = w.toggle_serial;
+    try w.loop.post(w, .{ .run = toggled, .a = try w.value(details), .b = bind.number(x.serial) });
+}
+
+fn toggled(w: *World, target: Value, serial: Value) Error!void {
+    const i = for (w.toggles.items, 0..) |t, i| {
+        if (@as(f64, @floatFromInt(t.serial)) == serial.number) break i;
+    } else return;
+    const x = w.toggles.orderedRemove(i);
+    const states = [2][]const u8{ "closed", "open" };
+    const now = w.doc.attr(bind.cast(@import("world.zig").Wrap, target).?.id, "open") != null;
+    const e = try events.create(w, .ToggleEvent, "toggle", .{});
+    const m = w.rt.heap.mark();
+    defer w.rt.heap.release(m);
+    try w.rt.heap.root(&e.object.cell);
+    e.set(.ToggleEvent, "oldState", try bind.name_(w.rt, states[@intFromBool(x.was_open)]));
+    e.set(.ToggleEvent, "newState", try bind.name_(w.rt, states[@intFromBool(now)]));
+    _ = try events.dispatch(w, e, target.object);
 }
 
 // ---- every element ------------------------------------------------------------------------------------------
@@ -130,9 +159,11 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             defer x.clicking = false;
             try input.clickByScript(w, id);
         },
-        .focus => if (d.isConnected(id) and input.isFocusable(d, id)) {
-            try input.focus(w, id);
-            if (!try bind.flag(rt, c.arg(0), "preventScroll")) try geometry.reveal(w, id);
+        .focus => {
+            const to = try input.focusTarget(w, id);
+            if (to == none) return .undefined;
+            try input.focus(w, to);
+            if (!try bind.flag(rt, c.arg(0), "preventScroll")) try geometry.reveal(w, to);
         },
         .blur => if (d.deref(d.focus) == id) try input.focus(w, none),
     }
@@ -226,7 +257,7 @@ fn innerText(rt: *Runtime, c: *const Call) Error!Value {
         }
         at = if (at == id) none else d.get(at).next;
     }
-    return bind.string(rt, std.mem.trimEnd(u8, out.items, " "));
+    return bind.string(rt, out.items);
 }
 
 const Text = struct {
@@ -258,6 +289,7 @@ const Text = struct {
         if (s.display == .none) return false;
         const d = t.w.doc;
         if (d.isHtml(id, .br)) {
+            t.space = false;
             try t.flush();
             try t.out.append(t.w.a, '\n');
             return false;
@@ -374,6 +406,13 @@ fn textOf(rt: *Runtime, c: *const Call) Error!Value {
     return bind.string(rt, s);
 }
 
+fn ownTextOf(rt: *Runtime, c: *const Call) Error!Value {
+    const w = bind.ofRuntime(rt);
+    const s = try @import("loader.zig").ownText(w, try element.this(rt, c));
+    defer w.a.free(s);
+    return bind.string(rt, s);
+}
+
 fn setText(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
     const id = try element.this(rt, c);
@@ -388,7 +427,9 @@ fn setText(rt: *Runtime, c: *const Call) Error!Value {
 
 fn templateContent(rt: *Runtime, c: *const Call) Error!Value {
     const w = bind.ofRuntime(rt);
-    return w.value(w.doc.get(try element.this(rt, c)).content);
+    const id = try element.this(rt, c);
+    _ = try node.inertOf(w, try node.documentOf(w, id));
+    return w.value(w.doc.get(id).content);
 }
 
 // ---- pictures ----------------------------------------------------------------------------------------------------
@@ -688,13 +729,14 @@ fn names(comptime E: type, comptime get: js.NativeFn) []const bind.Attribute {
     return &all;
 }
 
-const text_attribute = [_]bind.Attribute{.{ .name = "text", .get = textOf, .set = setText }};
+const text_attribute = [_]bind.Attribute{.{ .name = "text", .get = ownTextOf, .set = setText }};
 
 pub fn attributesOf(comptime id: bind.Id) []const bind.Attribute {
     return switch (id) {
         .HTMLDialogElement => &.{.{ .name = "returnValue", .get = dialog, .set = setReturnValue, .magic = @intFromEnum(Dialog.returnValue) }},
         .HTMLTemplateElement => &.{.{ .name = "content", .get = templateContent }},
-        .HTMLScriptElement, .HTMLTitleElement, .HTMLAnchorElement => &text_attribute,
+        .HTMLScriptElement, .HTMLTitleElement => &text_attribute,
+        .HTMLAnchorElement => &.{.{ .name = "text", .get = textOf, .set = setText }},
         .HTMLImageElement => blk: {
             var out = names(Img, img)[0..].*;
             for (&out) |*a| if (std.mem.eql(u8, a.name, "width") or std.mem.eql(u8, a.name, "height")) {

@@ -31,7 +31,9 @@ pub fn partOf(a: Allocator, u: *const Url, p: Part) error{OutOfMemory}![]const u
                 error.InvalidUrl => null,
                 error.OutOfMemory => return error.OutOfMemory,
             }) |inner| return inner.originString(a);
-            return u.originString(a);
+            if (!special(u.scheme) or std.mem.eql(u8, u.scheme, "file")) return "null";
+            const o: Url = .{ .scheme = u.scheme, .host = u.host, .port = u.port };
+            return o.toString(a);
         },
         .protocol => std.mem.concat(a, u8, &.{ u.scheme, ":" }),
         .username => u.username,
@@ -60,21 +62,21 @@ pub fn with(a: Allocator, u: *const Url, p: Part, v_in: []const u8) error{OutOfM
         .origin => return null,
         .href => return parsed(a, v_in, null),
         .hash => {
-            const s = if (v.len > 0 and v[0] == '#') v[1..] else v;
-            if (s.len == 0) {
+            if (v_in.len == 0) {
                 n.fragment = null;
                 return n;
             }
+            const s = try escape(a, if (v.len > 0 and v[0] == '#') v[1..] else v, "");
             const x = try parsed(a, try std.mem.concat(a, u8, &.{ "http://x/#", s }), null) orelse return null;
             n.fragment = x.fragment;
             return n;
         },
         .search => {
-            const s = if (v.len > 0 and v[0] == '?') v[1..] else v;
-            if (s.len == 0) {
+            if (v_in.len == 0) {
                 n.query = null;
                 return n;
             }
+            const s = if (v.len > 0 and v[0] == '?') v[1..] else v;
             const full = try std.mem.concat(a, u8, &.{ if (special(u.scheme)) "http://x/?" else "x://x/?", try escape(a, s, "#") });
             n.query = (try parsed(a, full, null) orelse return null).query;
             return n;
@@ -83,20 +85,20 @@ pub fn with(a: Allocator, u: *const Url, p: Part, v_in: []const u8) error{OutOfM
             if (u.is_opaque) return null;
             const s = try escape(a, v, "?#");
             const slash = s.len > 0 and (s[0] == '/' or special(u.scheme) and s[0] == '\\');
-            const x = try parsed(a, try std.mem.concat(a, u8, &.{ if (special(u.scheme)) "http://x" else "x://x", if (slash or s.len == 0) "" else "/", s }), null) orelse return null;
+            const x = try parsed(a, try std.mem.concat(a, u8, &.{ if (special(u.scheme)) "http://x" else "x://x", if (slash or s.len == 0 and (u.host != null or special(u.scheme))) "" else "/", s }), null) orelse return null;
             n.path = x.path;
             return n;
         },
         .username, .password => {
             if (u.host == null or u.host.?.len == 0 or std.mem.eql(u8, u.scheme, "file")) return null;
-            const s = try escape(a, v, " \"#<>?^`{}/:;=@[\\]|");
-            const x = try parsed(a, try std.mem.concat(a, u8, &.{ "http://", s, "@x/" }), null) orelse return null;
-            if (p == .username) n.username = x.username else n.password = x.username;
+            var s: std.ArrayList(u8) = .empty;
+            for (v_in) |c| if (c <= 0x20 or c > 0x7e or std.mem.indexOfScalar(u8, "\"#<>?^`{}/:;=@[\\]|", c) != null) try s.print(a, "%{X:0>2}", .{c}) else try s.append(a, c);
+            if (p == .username) n.username = s.items else n.password = s.items;
             return n;
         },
         .port => {
             if (u.host == null or u.host.?.len == 0 or std.mem.eql(u8, u.scheme, "file")) return null;
-            if (v.len == 0) {
+            if (v_in.len == 0) {
                 n.port = null;
                 return n;
             }
@@ -131,6 +133,7 @@ pub fn with(a: Allocator, u: *const Url, p: Part, v_in: []const u8) error{OutOfM
                     break;
                 }
             }
+            if (port != null and std.mem.eql(u8, u.scheme, "file")) return null;
             if (s.len == 0 and (special(u.scheme) and !std.mem.eql(u8, u.scheme, "file") or port != null or u.username.len + u.password.len > 0 or u.port != null)) return null;
             const x = try parsed(a, try std.mem.concat(a, u8, &.{ u.scheme, "://", s, "/" }), null) orelse return null;
             n.host = x.host;
@@ -160,9 +163,10 @@ fn parsed(a: Allocator, s: []const u8, base: ?*const Url) error{OutOfMemory}!?Ur
     };
 }
 
+/// `these` and what the parser would take off the ends.
 fn escape(a: Allocator, s: []const u8, these: []const u8) error{OutOfMemory}![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    for (s) |c| if (std.mem.indexOfScalar(u8, these, c) != null) try out.print(a, "%{X:0>2}", .{c}) else try out.append(a, c);
+    for (s) |c| if (c <= 0x20 or std.mem.indexOfScalar(u8, these, c) != null) try out.print(a, "%{X:0>2}", .{c}) else try out.append(a, c);
     return out.items;
 }
 

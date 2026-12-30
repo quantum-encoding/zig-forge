@@ -203,12 +203,17 @@ pub const View = struct {
             const n = d.get(id);
             if (n.kind != .element or n.ns != .html) continue;
             switch (n.tag) {
-                .style => if (try v.inlineSheet(id)) |slot| try p.order.append(a, slot),
+                .style => if (try v.inlineSheet(id)) |slot| {
+                    try p.order.append(a, slot);
+                    if (try p.awaitsSheet(slot, v.options)) v.awaited += 1;
+                },
                 .link => if (try v.link(id)) |slot| {
                     try p.order.append(a, slot);
                     const at = try p.sheets.items[slot].base.requestString(v.gpa);
                     defer v.gpa.free(at);
-                    if (v.came.get(at)) |ok| try v.tell(id, ok) else v.awaited += 1;
+                    if (v.came.get(at)) |ok| {
+                        if (ok and try p.awaitsSheet(slot, v.options)) v.awaited += 1 else try v.tell(id, ok);
+                    } else v.awaited += 1;
                 },
                 .meta => if (std.ascii.eqlIgnoreCase(d.attr(id, "name") orelse "", "color-scheme")) {
                     if (std.ascii.findIgnoreCase(d.attr(id, "content") orelse "", "dark") != null) p.declares_dark = true;
@@ -603,6 +608,18 @@ pub const View = struct {
         if (id >= v.boxes.items.len) return false;
         const f = v.flat.items[id];
         return v.boxes.items[id] != box.none or f.w != 0 or f.h != 0;
+    }
+
+    /// HTML, "being rendered": also true of an empty line box or a picture without a file, which
+    /// have no size.
+    pub fn isRendered(v: *View, id: NodeId) !bool {
+        const d = v.world.doc;
+        var at = id;
+        while (at != dom.none and d.get(at).kind == .element) : (at = d.get(at).parent) {
+            const s = try v.styleOf(at) orelse return false;
+            if (s.display == .none or at == id and s.visibility != .visible) return false;
+        }
+        return at == dom.Document.root;
     }
 
     /// The topmost element at a place in the window, or `none`.

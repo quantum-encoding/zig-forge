@@ -131,11 +131,12 @@ pub fn remove(w: *World, id: NodeId) Error!void {
     const n = w.doc.get(id);
     if (n.parent == none) return;
     if (observer.isWatched(w)) try observer.children(w, n.parent, &.{}, &.{id}, n.prev, n.next);
-    const was = w.doc.isConnected(id);
+    const was = w.doc.isInDocument(id);
     try leave(w, id);
     if (w.more_documents) w.doc.get(id).owner = try documentOf(w, id);
     w.doc.detach(id);
     w.version += 1;
+    if (was and w.doc.controls.count() > 0) try forms.regroup(w, id);
     if (was) try custom.removed(w, id);
 }
 
@@ -143,8 +144,20 @@ pub fn remove(w: *World, id: NodeId) Error!void {
 pub fn documentOf(w: *World, id: NodeId) Error!NodeId {
     if (!w.more_documents) return dom.Document.root;
     var top = try root(w, id);
+    const in_template = w.doc.get(top).host != none;
     while (w.doc.get(top).host != none) top = try root(w, w.doc.get(top).host);
-    return if (w.doc.get(top).kind == .document) top else w.doc.get(top).owner;
+    const d = if (w.doc.get(top).kind == .document) top else w.doc.get(top).owner;
+    return if (in_template) inertOf(w, d) else d;
+}
+
+/// HTML, "appropriate template contents owner document": nothing in it runs or loads.
+pub fn inertOf(w: *World, d: NodeId) Error!NodeId {
+    if (w.doc.get(d).content != none) return w.doc.get(d).content;
+    const x = try grow(w, w.doc.create(.{ .kind = .document }));
+    w.doc.get(x).content = x;
+    w.doc.get(d).content = x;
+    w.more_documents = true;
+    return x;
 }
 
 fn childrenOf(w: *World, parent: NodeId, out: *std.ArrayList(NodeId)) Error!void {
@@ -163,7 +176,7 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     var added: std.ArrayList(NodeId) = .empty;
     defer added.deinit(w.a);
     const watched = observer.isWatched(w);
-    const moved = d.get(node).kind != .fragment and d.get(node).parent != none and d.isConnected(node);
+    const moved = d.get(node).kind != .fragment and d.get(node).parent != none and d.isInDocument(node);
     if (watched) if (d.get(node).kind == .fragment) {
         try childrenOf(w, node, &added);
         try observer.children(w, node, &.{}, added.items, none, none);
@@ -200,10 +213,9 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
     if (moved) try custom.removed(w, node);
     if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));
-    if (!d.isConnected(parent)) return;
+    if (w.custom.list.items.len > 0 and first != none and d.isInDocument(parent)) try custom.inserted(w, first, last);
     // A script may take out again what was put in, and `last` with it.
-    if (w.custom.list.items.len > 0 and first != none) try custom.inserted(w, first, last);
-    if (w.loose_scripts and d.isConnected(parent) and (first == none or d.get(first).parent == parent and d.get(last).parent == parent)) try runScripts(w, parent, first, last);
+    if ((w.loose_scripts or d.isHtml(parent, .script) and !d.get(parent).script.started) and d.isConnected(parent) and (first == none or d.get(first).parent == parent and d.get(last).parent == parent)) try runScripts(w, parent, first, last);
 }
 
 /// Prepare the scripts among what was just put in, once all of it is there. Each may move the rest.
@@ -237,7 +249,7 @@ pub fn replaceAll(w: *World, parent: NodeId, node: NodeId) Error!void {
     defer old.deinit(w.a);
     const m = w.pins.items.len;
     defer w.pins.shrinkRetainingCapacity(m);
-    const tell = w.custom.list.items.len > 0 and w.doc.isConnected(parent);
+    const tell = w.custom.list.items.len > 0 and w.doc.isInDocument(parent);
     if (tell) {
         try childrenOf(w, parent, &old);
         try w.pins.appendSlice(w.a, old.items);
@@ -339,7 +351,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
             .free => unreachable,
         })),
         .nodeName => return nameOf(w, id),
-        .isConnected => return bind.boolean(try root(w, id) == dom.Document.root),
+        .isConnected => return bind.boolean(w.doc.get(try root(w, id)).kind == .document),
         .ownerDocument => {
             if (n.kind == .document) return .null;
             return w.value(try documentOf(w, id));
@@ -501,7 +513,7 @@ pub fn replace(w: *World, parent: NodeId, old: NodeId, x: NodeId) Error!void {
     if (d.get(old).parent == parent) {
         gone = &.{old};
         if (observer.isWatched(w)) try observer.leaving(w, parent, gone);
-        const was = d.isConnected(old);
+        const was = d.isInDocument(old);
         try leave(w, old);
         d.get(old).owner = try documentOf(w, old);
         d.detach(old);

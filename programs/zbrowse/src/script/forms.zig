@@ -9,11 +9,13 @@ const collection = @import("collection.zig");
 const dates = @import("dates.zig");
 const values = @import("../css/values.zig");
 const element = @import("element.zig");
+const blob = @import("blob.zig");
 const events = @import("events.zig");
 const exception = @import("exception.zig");
 const node = @import("node.zig");
 const reflect = @import("reflect.zig");
 const world = @import("world.zig");
+const transfer = @import("transfer.zig");
 const js = bind.js;
 const World = world.World;
 const Value = js.Value;
@@ -116,6 +118,11 @@ pub fn leaving(w: *World, id: NodeId) Error!void {
         }
     }
     if (w.cleared_select) try offer(w, listAround(d, d.get(id).parent));
+    // The text a textarea starts with is what is in it.
+    const parent = d.get(id).parent;
+    if (parent != none and d.isHtml(parent, .textarea) and d.liveValue(parent) == null) if (d.controls.getPtr(parent)) |c| {
+        c.selection = .{ 0, 0 };
+    };
 }
 
 /// The nodes from `first` to its sibling `last` were put into the tree.
@@ -157,6 +164,7 @@ pub fn attributeChanged(w: *World, id: NodeId, name: []const u8) Error!void {
     const n = d.get(id);
     if (n.ns != .html) return;
     const is = std.mem.eql;
+    if (is(u8, name, "id") and d.controls.count() > 0) try regroup(w, none);
     if (d.owners.count() > 0 and is(u8, name, "form")) _ = d.owners.remove(id);
     switch (n.tag) {
         .input => {
@@ -165,6 +173,13 @@ pub fn attributeChanged(w: *World, id: NodeId, name: []const u8) Error!void {
                 c.checked = null;
             };
             if (checked or is(u8, name, "name") or is(u8, name, "form") or is(u8, name, "type")) if (isInput(d, id, .radio) and d.isChecked(id)) try onlyRadio(w, id);
+            if (is(u8, name, "multiple") or is(u8, name, "min") or is(u8, name, "max") or is(u8, name, "step")) if (d.liveValue(id)) |v| {
+                const t = InputType.of(d, id);
+                if (t != .email and t != .range) return;
+                const s = try clean(w, id, t, v);
+                defer w.a.free(s);
+                if (!is(u8, s, v)) try node.grow(w, d.setControlValue(id, s));
+            };
         },
         .option => {
             const list = selectOf(d, id);
@@ -182,6 +197,28 @@ pub fn attributeChanged(w: *World, id: NodeId, name: []const u8) Error!void {
         } else if (is(u8, name, "size")) try offer(w, id),
         else => {},
     }
+}
+
+/// Radio buttons that name their form may have come to another one: those in `top`, or with `none`
+/// anywhere.
+pub fn regroup(w: *World, top: NodeId) Error!void {
+    const d = w.doc;
+    var list: std.ArrayList(NodeId) = .empty;
+    defer list.deinit(w.a);
+    try w.rt.tick(d.controls.count() / 8);
+    var it = d.controls.keyIterator();
+    while (it.next()) |key| {
+        const id = key.*;
+        if (d.get(id).tag != .input or d.attr(id, "form") == null or !isInput(d, id, .radio) or !d.isChecked(id)) continue;
+        if (top == none or d.contains(top, id)) try list.append(w.a, id);
+    }
+    for (list.items) |id| if (d.isChecked(id)) try onlyRadio(w, id);
+}
+
+/// The files of a file field.
+fn filesOf(w: *World, id: NodeId) []const *js.Object {
+    const x = if (id < w.wraps.items.len) w.wraps.items[id] orelse return &.{} else return &.{};
+    return bind.cast(transfer.Files, .{ .object = x.extra.get(.files) orelse return &.{} }).?.list.items;
 }
 
 fn firstChosen(d: *const Document, select: NodeId) NodeId {
@@ -243,7 +280,10 @@ pub fn valueOf(w: *World, id: NodeId) Error![]u8 {
     switch (d.get(id).tag) {
         .input => {
             const t = InputType.of(d, id);
-            if (t == .file) return w.a.dupe(u8, "");
+            if (t == .file) {
+                const list = filesOf(w, id);
+                return if (list.len == 0) w.a.dupe(u8, "") else std.mem.concat(w.a, u8, &.{ "C:\\fakepath\\", bind.cast(blob.Blob, .{ .object = list[0] }).?.name.? });
+            }
             const own = d.attr(id, "value");
             if (!t.hasOwnValue()) return w.a.dupe(u8, own orelse if (t == .checkbox or t == .radio) "on" else "");
             if (d.liveValue(id)) |v| return w.a.dupe(u8, v);
@@ -251,7 +291,12 @@ pub fn valueOf(w: *World, id: NodeId) Error![]u8 {
         },
         .textarea => {
             if (d.liveValue(id)) |v| return w.a.dupe(u8, v);
-            return d.textContent(id, w.a);
+            const s = try @import("loader.zig").ownText(w, id);
+            defer w.a.free(s);
+            var out: std.ArrayList(u8) = .empty;
+            errdefer out.deinit(w.a);
+            try oneBreak(w, &out, s);
+            return out.toOwnedSlice(w.a);
         },
         .select => {
             const o = selectedOption(d, id);
@@ -440,6 +485,7 @@ pub fn setValue(w: *World, id: NodeId, s: []const u8) Error!void {
         const t = InputType.of(d, id);
         if (t == .file) {
             if (s.len > 0) return exception.throw(w, .InvalidStateError, "This input element accepts a filename, which may only be programmatically set to the empty string", .{});
+            if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.extra.set(.files, null);
             return;
         }
         if (!t.hasOwnValue()) return element.setAttr(w, id, .none, "value", s);
@@ -1019,6 +1065,11 @@ fn checkForm(w: *World, form: NodeId) Error!bool {
 
 /// The controls of a form in tree order. Owned by the caller, from `w.a`.
 pub fn elementsOf(w: *World, form: NodeId) Error![]NodeId {
+    return controlsOf(w, form, false);
+}
+
+/// The same, with pictures that are buttons if `all`: they are not among a form's `elements`.
+fn controlsOf(w: *World, form: NodeId, all: bool) Error![]NodeId {
     const d = w.doc;
     var out: std.ArrayList(NodeId) = .empty;
     errdefer out.deinit(w.a);
@@ -1027,7 +1078,7 @@ pub fn elementsOf(w: *World, form: NodeId) Error![]NodeId {
     var c = d.nextInTree(top, top);
     while (c != none) : (c = d.nextInTree(c, top)) {
         try w.rt.tick(1);
-        if (isListed(d, c) and formOf(d, c) == form) try out.append(w.a, c);
+        if ((isListed(d, c) or all and isInput(d, c, .image)) and formOf(d, c) == form) try out.append(w.a, c);
     }
     return out.toOwnedSlice(w.a);
 }
@@ -1054,19 +1105,33 @@ pub fn isSubmit(d: *const Document, id: NodeId) bool {
     };
 }
 
-pub const Entry = struct { name: []const u8, value: []const u8 };
+pub const Entry = struct {
+    name: []const u8,
+    value: []const u8 = "",
+    /// In place of a value.
+    file: ?*js.Object = null,
+};
 
 /// What a form sends, "constructing the entry list". From `a`.
 pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId) Error![]Entry {
     const d = w.doc;
     var out: std.ArrayList(Entry) = .empty;
-    const list = try elementsOf(w, form);
+    const list = try controlsOf(w, form, true);
     defer w.a.free(list);
     for (list) |id| {
         if (isDisabled(d, id) or d.get(id).tag == .fieldset or d.get(id).tag == .object or d.get(id).tag == .output) continue;
         const button = isSubmit(d, id) or d.isHtml(id, .button) or isInput(d, id, .reset) or isInput(d, id, .button);
         if (button and id != submitter) continue;
         if ((isInput(d, id, .checkbox) or isInput(d, id, .radio)) and !d.isChecked(id)) continue;
+        if (isInput(d, id, .image)) {
+            const before = d.attr(id, "name") orelse "";
+            const hit = d.deref(w.spot.button) == id;
+            for ([_][]const u8{ "x", "y" }, [_]i32{ w.spot.x, w.spot.y }) |axis, v| try out.append(a, .{
+                .name = try std.mem.concat(a, u8, &.{ before, if (before.len > 0) "." else "", axis }),
+                .value = try std.fmt.allocPrint(a, "{d}", .{if (hit) v else 0}),
+            });
+            continue;
+        }
         const name = d.attr(id, "name") orelse continue;
         if (name.len == 0) continue;
         const own = try a.dupe(u8, name);
@@ -1079,9 +1144,51 @@ pub fn entries(w: *World, a: std.mem.Allocator, form: NodeId, submitter: NodeId)
             };
             continue;
         }
+        if (isInput(d, id, .file)) {
+            const list_ = filesOf(w, id);
+            for (list_) |o| try out.append(a, .{ .name = own, .file = o });
+            if (list_.len == 0) try out.append(a, .{ .name = own, .file = (try blob.create(w, null, "", "application/octet-stream", "")).object });
+            continue;
+        }
         const v = try valueOf(w, id);
         defer w.a.free(v);
-        try out.append(a, .{ .name = own, .value = try a.dupe(u8, v) });
+        const hard = d.isHtml(id, .textarea) and std.ascii.eqlIgnoreCase(d.attr(id, "wrap") orelse "", "hard");
+        try out.append(a, .{ .name = own, .value = if (hard) try wrapped(a, v, if (reflect.integer(d.attr(id, "cols") orelse "")) |n| if (n > 0) @intCast(n) else 20 else 20) else try a.dupe(u8, v) });
+    }
+    return out.items;
+}
+
+/// Lines of at most `cols` characters, broken at a space where there is one.
+fn wrapped(a: std.mem.Allocator, s: []const u8, cols: usize) error{OutOfMemory}![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    // Where the line starts in `out`, how many characters it has, and where it could be broken.
+    var n: usize = 0;
+    var gap: ?usize = null;
+    var after_gap: usize = 0;
+    var i: usize = 0;
+    while (i < s.len) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        if (n == cols and s[i] != '\n') {
+            if (gap) |g| {
+                try out.insert(a, g, '\n');
+                n = after_gap;
+            } else {
+                try out.append(a, '\n');
+                n = 0;
+            }
+            gap = null;
+        }
+        try out.appendSlice(a, s[i..@min(i + len, s.len)]);
+        n += 1;
+        after_gap += 1;
+        if (s[i] == '\n') {
+            n = 0;
+            gap = null;
+        } else if (s[i] == ' ') {
+            gap = out.items.len;
+            after_gap = 0;
+        }
+        i += len;
     }
     return out.items;
 }
@@ -1130,11 +1237,17 @@ fn send(w: *World, form: NodeId, submitter: NodeId) Error!void {
     var u = (if (action.len == 0) w.page_url.* else try reflect.resolve(w, a, action)) orelse return;
     if (!u.isHttp()) return;
     var q: std.ArrayList(u8) = .empty;
-    for (try entries(w, a, form, submitter)) |x| {
+    const sent = try blob.ofForm(w, form, submitter) orelse return;
+    if (!d.isConnected(form)) return;
+    for (sent.list.items) |x| {
+        const name = try bind.text(w.rt, x[0]);
+        defer name.deinit();
+        const held = try bind.text(w.rt, if (bind.cast(blob.Blob, x[1])) |b| try bind.string(w.rt, b.name orelse "") else x[1]);
+        defer held.deinit();
         if (q.items.len > 0) try q.append(a, '&');
-        try encode(&q, a, x.name);
+        try encode(&q, a, name.s);
         try q.append(a, '=');
-        try encode(&q, a, x.value);
+        try encode(&q, a, held.s);
     }
     u.query = q.items;
     try w.host.post(w.host.ctx, .{ .navigate = .{ .url = try u.toString(a), .replace = false } });
@@ -1149,13 +1262,19 @@ pub fn reset(w: *World, form: NodeId) Error!void {
     for (list) |id| {
         var o = if (d.get(id).tag == .select) nextOption(d, id, id) else none;
         while (o != none) : (o = nextOption(d, id, o)) (try node.grow(w, d.control(o))).* = .{};
+        if (id < w.wraps.items.len) if (w.wraps.items[id]) |x| x.extra.set(.files, null);
         if (d.controls.get(id) == null) continue;
         if (d.get(id).tag == .output) if (d.liveValue(id)) |v| try fill(w, id, v);
         try node.grow(w, d.setControlValue(id, null));
         const c = try node.grow(w, d.control(id));
         c.checked = null;
         c.dirty = false;
-        c.selection = null;
+        if (c.selection) |*s| {
+            const text = try valueOf(w, id);
+            defer w.a.free(text);
+            const n = units(text);
+            s.* = .{ @min(s[0], n), @min(s[1], n) };
+        }
         c.typed = false;
     }
     w.version += 1;
@@ -1291,7 +1410,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         .files => {
             if (InputType.of(d, id) != .file) return .null;
             const x = try w.wrap(id);
-            if (x.extra.get(.files) == null) x.extra.set(.files, (try bind.makeAs(Files, w, .FileList, .{ .world = w })).object);
+            if (x.extra.get(.files) == null) x.extra.set(.files, (try transfer.newFiles(w)).object);
             return .{ .object = x.extra.get(.files).? };
         },
         .list => {
@@ -1331,7 +1450,7 @@ fn get(rt: *Runtime, c: *const Call) Error!Value {
         },
         .defaultValue => {
             if (d.get(id).tag == .output) if (d.liveValue(id)) |v| return bind.string(rt, v);
-            const s = try d.textContent(id, w.a);
+            const s = if (d.get(id).tag == .output) try d.textContent(id, w.a) else try @import("loader.zig").ownText(w, id);
             defer w.a.free(s);
             return bind.string(rt, s);
         },
@@ -1442,8 +1561,13 @@ fn put(rt: *Runtime, c: *const Call) Error!Value {
             defer w.a.free(s);
             try setValue(w, id, s);
         },
-        // There is no way to choose files here, so there is no list to take over.
-        .files => {},
+        .files => {
+            if (v.isNullish()) return .undefined;
+            if (bind.cast(transfer.Files, v) == null) return rt.throwType("The value is not of type 'FileList'", .{});
+            if (InputType.of(d, id) != .file) return .undefined;
+            (try w.wrap(id)).extra.set(.files, v.object);
+            w.version += 1;
+        },
         .selectionStart, .selectionEnd => |which| {
             try needRange(w, id);
             const n = try rt.toUint32(v);
@@ -1740,6 +1864,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
         .namedItem => {
             const t = try bind.text(rt, c.arg(0));
             defer t.deinit();
+            if (t.s.len == 0) return .null;
             var o = nextOption(d, id, id);
             while (o != none) : (o = nextOption(d, id, o)) for ([_][]const u8{ "id", "name" }) |k| if (d.attr(o, k)) |x| if (std.mem.eql(u8, x, t.s)) return w.value(o);
             return .null;
@@ -1755,20 +1880,6 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
         },
     }
     return .undefined;
-}
-
-/// What was chosen in a file field: nothing, as there is no way to choose here.
-const Files = struct { world: *World, object: *js.Object = undefined };
-
-fn filesGet(rt: *Runtime, c: *const Call) Error!Value {
-    _ = try bind.self(Files, rt, c);
-    return bind.number(0);
-}
-
-fn filesItem(rt: *Runtime, c: *const Call) Error!Value {
-    _ = try bind.self(Files, rt, c);
-    try bind.need(rt, c, 1);
-    return .null;
 }
 
 const Validity = struct {
@@ -1851,10 +1962,6 @@ pub fn methodsOf(comptime id: bind.Id) []const bind.Method {
 }
 
 pub const interfaces = [_]bind.Interface{ .{
-    .id = .FileList,
-    .attributes = &.{.{ .name = "length", .get = filesGet }},
-    .methods = &.{.{ .name = "item", .f = filesItem, .len = 1 }},
-}, .{
     .id = .ValidityState,
     .attributes = &blk: {
         const names = std.enums.values(Fault);

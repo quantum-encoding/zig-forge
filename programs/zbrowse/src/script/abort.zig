@@ -149,16 +149,22 @@ fn any(rt: *Runtime, c: *const Call) Error!Value {
     defer list.deinit(rt.gpa);
     try bind.sequence(rt, c.arg(0), &list);
     for (list.items) |v| if (bind.cast(Signal, v) == null) return rt.throwType("Failed to convert value to 'AbortSignal'", .{});
+    return .{ .object = (try following(w, list.items)).base.object };
+}
+
+/// A signal that is aborted when one of `list`, all signals, is.
+pub fn following(w: *World, list: []const Value) Error!*Signal {
+    const rt = w.rt;
     const s = try create(w);
-    for (list.items) |v| {
+    for (list) |v| {
         const from = bind.cast(Signal, v).?;
         if (from.aborted) {
             s.aborted = true;
             s.reason = from.reason;
-            return .{ .object = s.base.object };
+            return s;
         }
     }
-    for (list.items) |v| {
+    for (list) |v| {
         const from = bind.cast(Signal, v).?;
         const one = [_]*js.Object{from.base.object};
         for (if (from.sources.items.len > 0) from.sources.items else &one) |o| {
@@ -168,7 +174,7 @@ fn any(rt: *Runtime, c: *const Call) Error!Value {
             try bind.cast(Signal, .{ .object = o }).?.dependents.append(w.a, s.base.object);
         }
     }
-    return .{ .object = s.base.object };
+    return s;
 }
 
 pub const interfaces = [_]bind.Interface{
