@@ -135,6 +135,24 @@ test "device sounds: on unless the file says otherwise, and the clock's line sta
     try eq("clock = 12h\nplug-sounds = yes\n", d.file[0..d.len]);
 }
 
+test "display scale: one that is too large for the display is said to be" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.facts.screen = "gpu0 firmware\nconsole 1280x800 pitch 5120 xrgb8888\n";
+    d.win.open(.display);
+    try expect(d.win.sheet.lines.len == 2);
+    var r = d.win.scale.place(&d.win.ui, 3);
+    d.click(r.x + 4, r.y + 4);
+    d.win.tick();
+    try eq("Too large for this display, 200% is used", d.value("300%"));
+    // The control is further down by a line.
+    r = d.win.scale.place(&d.win.ui, 2);
+    d.click(r.x + 4, r.y + 4);
+    d.win.tick();
+    try expect(d.win.scale.at == 2 and d.win.sheet.lines.len == 2);
+}
+
 test "network: what is not known is said, or left out" {
     var d: System = .{};
     try d.init(testing.allocator);
@@ -294,7 +312,7 @@ test "hostile: keys, clicks and odd facts at random; every picture is whole" {
             3 => {
                 const n = r.uintLessThan(usize, junk.len);
                 for (junk[0..n]) |*c| c.* = "/dev/ \n\\0479\x1b\xff:=("[r.uintLessThan(usize, 18)];
-                inline for (.{ "version", "cpuinfo", "meminfo", "uptime", "mounts", "routes", "name_servers" }) |name| if (r.boolean()) {
+                inline for (.{ "version", "cpuinfo", "meminfo", "uptime", "mounts", "routes", "name_servers", "screen" }) |name| if (r.boolean()) {
                     @field(d.facts, name) = junk[0..n];
                 };
                 d.facts.unix = r.int(i40);

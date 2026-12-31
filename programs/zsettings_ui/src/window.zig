@@ -37,6 +37,7 @@ pub const Facts = struct {
     cards: []const Card = &.{},
     routes: []const u8 = "",
     name_servers: []const u8 = "",
+    screen: []const u8 = "",
     /// Whether there is a program that makes the device sounds.
     sounds: bool = true,
     /// Seconds since 1970, and how many local time is ahead of UTC.
@@ -197,6 +198,12 @@ pub const Window = struct {
     fn displayPage(self: *Window, lines: *std.ArrayList(Line)) !void {
         try self.put(lines, "Current scale", "{d}%", .{@as(u32, self.ui.scale) * 100});
         try self.put(lines, "Changes apply", "At next login", .{});
+        const wanted = prefs.scale(self.facts.prefs orelse "") orelse return;
+        const size = info.screen(self.facts.screen) orelse return;
+        const fits = prefs.fitting(wanted, size.width, size.height);
+        if (fits == wanted) return;
+        const name = try std.fmt.allocPrint(self.seen.allocator(), "{d}%", .{@as(u32, wanted) * 100});
+        try self.put(lines, name, "Too large for this display, {d}% is used", .{@as(u32, fits) * 100});
     }
 
     fn networkPage(self: *Window, lines: *std.ArrayList(Line)) !void {

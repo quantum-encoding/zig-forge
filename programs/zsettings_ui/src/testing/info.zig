@@ -119,3 +119,9 @@ test "network: the gateway, the name server and the mask, as Linux writes them" 
     try expect(s.info.prefix(.{ 255, 255, 255, 0 }) == 24 and s.info.prefix(.{ 0, 0, 0, 0 }) == 0 and s.info.prefix(.{ 255, 255, 255, 255 }) == 32);
     try expect(s.info.prefix(.{ 255, 0, 255, 0 }) == null and s.info.prefix(.{ 0, 255, 0, 0 }) == null);
 }
+
+test "the display's size, only where the desktop is on the console's display" {
+    const size = s.info.screen("gpu0 firmware\nconsole 1920x1080 pitch 7680 xrgb8888\n").?;
+    try expect(size.width == 1920 and size.height == 1080);
+    for ([_][]const u8{ "", "gpu0 firmware\nconsole none\n", "gpu0 virtio\nconsole 1024x768 pitch 4096 xrgb8888\n", "gpu0 firmware\nconsole 1920x\n", "gpu0 firmware\nconsole 0x1080\n", "gpu0 firmware\nconsole 1x2x3\n" }) |t| try expect(s.info.screen(t) == null);
+}

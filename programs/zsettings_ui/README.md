@@ -19,13 +19,14 @@ python3 -I tools/mutate.py <zig> <empty dir>   # MUTATIONS.md
 ## Pages
 
 - **Date and time**: the date, the time and the zone, and the clock in 24 or 12 hours.
-- **Display**: how large everything is drawn: as it suits the screen, or 100, 200 or 300 percent.
+- **Display**: how large everything is drawn: as it suits the screen, or 100, 200 or 300 percent, from the next login on.
+  It says when that is too large for the display, where the display's size is known.
 - **Sound**: whether a device that is plugged in or pulled out is heard.
 - **Network**: each card's address, or that it is not connected; the gateway and the DNS server.
 - **Disks**: each one that is mounted, how much is free, and a bar that is red from nine tenths on.
 - **About**: version, architecture, processor, memory, uptime.
 
-What cannot be read is left out.
+What cannot be read is left out; a network card or its address is said to be unavailable.
 
 ## The user's settings
 

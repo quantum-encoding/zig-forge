@@ -46,6 +46,8 @@ MUTATIONS = [
     m("mask-holes", "any mask is a length", I, "if (@popCount(m) == n) n else null", "@intCast(@popCount(m) + 0 * n)"),
     m("cable-out", "a card with no cable looks connected", W, "if (c.linked == false) {", "if (c.linked == false and c.address == null and c.mask != null) {"),
     m("sound-none", "a switch for sounds that nothing makes", W, "if (self.facts.sounds) self.with(self.sounds.widget()) else self.body_kids[0..2]", "self.with(self.sounds.widget())"),
+    m("scale-silent", "nothing says that a scale is too large", W, "if (fits == wanted) return;", "if (fits <= wanted) return;"),
+    m("other-screen", "the console's size is taken for another display's", I, '{ "gpu0", "firmware", "console" }) |want| if (!', '{ "gpu0", "firmware", "console" }) |want| if (!std.mem.eql(u8, want, "firmware") and !'),
     m("scale-any", "any number is a scale", P, "v[0] >= '1' and v[0] <= '3'", "v[0] >= '0' and v[0] <= '9'"),
     m("scale-narrow", "a scale leaves no room across", P, "width / s < 640 or ", "width > 1 << 30 or "),
     m("scale-low", "a scale leaves no room from top to bottom", P, " or height / s < 400", " or height > 1 << 30"),

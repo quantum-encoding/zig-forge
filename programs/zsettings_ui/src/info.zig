@@ -120,3 +120,16 @@ pub fn prefix(mask: Address) ?u6 {
     const n = @clz(~m);
     return if (@popCount(m) == n) n else null;
 }
+
+pub const Size = struct { width: u32, height: u32 };
+
+/// The display's, from /proc/screen. Null when the desktop is not on the console's display: that one's size
+/// says nothing of it.
+pub fn screen(text: []const u8) ?Size {
+    var it = std.mem.tokenizeAny(u8, text, " \n");
+    for ([_][]const u8{ "gpu0", "firmware", "console" }) |want| if (!std.mem.eql(u8, it.next() orelse return null, want)) return null;
+    var size = std.mem.splitScalar(u8, it.next() orelse return null, 'x');
+    const w = std.fmt.parseInt(u32, size.first(), 10) catch return null;
+    const h = std.fmt.parseInt(u32, size.rest(), 10) catch return null;
+    return if (w == 0 or h == 0) null else .{ .width = w, .height = h };
+}

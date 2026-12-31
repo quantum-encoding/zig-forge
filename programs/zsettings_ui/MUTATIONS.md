@@ -7,7 +7,7 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red.
+Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -31,6 +31,8 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red.
 | `mask-holes` | any mask is a length | network: the gateway, the name server and the mask, as Linux writes them; network: what is not known is said, or left out |
 | `cable-out` | a card with no cable looks connected | goldens: each page, and a setting that was not saved; network: what is not known is said, or left out; pages: by keys and by clicks, and what each says |
 | `sound-none` | a switch for sounds that nothing makes | device sounds: no control where nothing makes them |
+| `scale-silent` | nothing says that a scale is too large | display scale: one that is too large for the display is said to be |
+| `other-screen` | the console's size is taken for another display's | display scale: one that is too large for the display is said to be; the display's size, only where the desktop is on the console's display |
 | `scale-any` | any number is a scale | display scale: in the user's file, and by the file |
 | `scale-narrow` | a scale leaves no room across | a scale leaves room on the screen, whatever is asked for |
 | `scale-low` | a scale leaves no room from top to bottom | a scale leaves room on the screen, whatever is asked for |
