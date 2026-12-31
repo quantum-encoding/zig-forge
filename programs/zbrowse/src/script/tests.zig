@@ -1178,6 +1178,7 @@ test "a transition ends early when its element goes, hides, or changes once more
         .{ 10, "cancel a opacity 0.01|run a opacity 0|start a opacity 0|" },
         .{ 20, "cancel a opacity 0.01|" },
         .{ 30, "" },
+        .{ 40, "" },
         .{ 50, "start c k 0|" },
         .{ 55, "cancel c k 0.005|" },
         .{ 60, "run b color 0|run b margin-top 0|start b margin-top 0|" },
