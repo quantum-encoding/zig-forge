@@ -19,7 +19,7 @@ pub fn scene(comptime scale: u16, comptime wrong: bool) *const fn (std.mem.Alloc
             var x: Asked = .{};
             var f = zone;
             // With a file in two lines, the other setting and a user's own password.
-            if (wrong) f = .{ .kind = .keyboard, .from = "us", .to = "es", .program = "/home/anna/projects/desktop-tools/build/release/bin/change-keyboard", .process = 4_194_303, .user = "anna", .password_of = "anna" };
+            if (wrong) f = .{ .kind = .keyboard, .from = "English (US)", .to = "Spanish", .program = "/home/anna/projects/desktop-tools/build/release/bin/change-keyboard", .process = 4_194_303, .user = "anna", .password_of = "anna" };
             try q.init(a, f, &x, Asked.submit, Asked.cancel);
             defer q.deinit();
             q.ui.scale = scale;
@@ -75,6 +75,7 @@ test "question: it takes nothing before it begins, one password at a time, and a
     click(&q, &q.cancel);
     try expect(asked.submits == 0 and asked.cancels == 0 and q.password.text().len == 0);
     q.begin();
+    try testing.expectEqualStrings("Not your request? Press Escape.", q.message.text);
     // Nothing typed is no password.
     type_(&q, "\r");
     try expect(asked.submits == 0);

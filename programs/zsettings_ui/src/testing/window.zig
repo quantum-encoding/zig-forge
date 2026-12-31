@@ -21,7 +21,7 @@ pub const System = struct {
         .routes = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
         .name_servers = "nameserver 192.168.1.1\n",
         .zone = "Berlin, Madrid, Paris, Rome",
-        .keyboard = "us",
+        .keyboard = "English (US)",
         // 31 December 2026, 21:05:09 UTC.
         .unix = 1798751109,
         .ahead = 3600,
@@ -38,7 +38,7 @@ pub const System = struct {
     const zones = [_][]const u8{ "UTC", "London, Dublin, Lisbon", "Berlin, Madrid, Paris, Rome", "Athens, Helsinki, Kyiv", "New York, Toronto", "Chicago", "Denver", "Los Angeles", "India", "China, Singapore", "Japan, Korea", "Sydney, Melbourne" };
 
     pub fn init(d: *System, gpa: std.mem.Allocator) !void {
-        try d.win.init(gpa, .{ .ctx = d, .zones = &zones, .keyboards = &.{ "us", "gb", "es" }, .vt = &.{ .look = look, .room = room, .save = save, .ask = ask } });
+        try d.win.init(gpa, .{ .ctx = d, .zones = &zones, .keyboards = &.{ "English (US)", "English (UK)", "Spanish" }, .vt = &.{ .look = look, .room = room, .save = save, .ask = ask } });
         d.win.ui.resize(680, 440);
     }
     fn of(ctx: *anyopaque) *System {
@@ -100,7 +100,7 @@ test "pages: by keys and by clicks, and what each says" {
     try eq("Berlin, Madrid, Paris, Rome", d.value("Current"));
     d.key(sym.down);
     try expect(d.win.page == .keyboard and d.win.sheet.lines.len == 2);
-    try eq("us", d.value("Current"));
+    try eq("English (US)", d.value("Current"));
     d.key(sym.down);
     try expect(d.win.page == .display);
     try eq("100%", d.value("Current scale"));

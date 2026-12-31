@@ -36,7 +36,7 @@ pub const Question = struct {
     /// A window of a program can look like this one, but it cannot cover the panel.
     sign: w.Label = .{ .text = "System questions always hide the panel." },
     password: w.TextField = .{ .password = true },
-    message: w.Label = .{ .text = "" },
+    message: w.Label = .{ .text = "Not your request? Press Escape." },
     cancel: w.Button = .{ .label = "Cancel" },
     allow: w.Button = .{ .label = "", .primary = true },
     choice: [2]Widget = undefined,
