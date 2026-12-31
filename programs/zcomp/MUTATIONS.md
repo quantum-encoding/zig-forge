@@ -10,6 +10,8 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 Recorded 24 Dec 2026 with Zig 0.16.0: 127 mutations, 127 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
+The `ask-` rows are of 31 Dec 2026 with Zig 0.17.0, ReleaseSafe: 10 mutations, 10 red.
+
 The `pause-`, `back-`, `away-` and `large-` rows are of 31 Dec 2026 with Zig 0.17.0: 26 mutations, 26 red. Four of them
 survived their first run, and the tests were made to look: at a frame on its way, a cursor still to be moved, a window
 that loses the keyboard meanwhile, and the display code asked while it has no buffers.
@@ -239,3 +241,13 @@ looked. All are red.
 | `large-off` | its close button is beyond the edge | a new window that is larger than the display is made to fit, and its close button can be reached |
 | `large-low` | its lower end is beyond the edge | a new window that is larger than the display is made to fit, and its close button can be reached |
 | `large-min` | it is told a size it cannot have | a new window that is larger than the display is made to fit, and its close button can be reached |
+| `ask-early` | what was typed before a question opened answers it | question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-kept` | letters typed before it are in the password | question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-focus` | a click before it takes the keys from the password | question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-left` | the password stays in the field after a no | question: by the button for no; question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-sent` | the password stays in the field once it is sent | question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-again` | there can be two noes | question: it takes nothing before it begins, one password at a time, and a no at any other moment |
+| `ask-cut` | a program's file is cut where the line ends | question: all of what is asked is on it, or there is none |
+| `ask-text` | a program's file can look like another's | question: all of what is asked is on it, or there is none |
+| `ask-control` | it can have control characters | question: all of what is asked is on it, or there is none |
+| `ask-empty` | no password is one | question: it takes nothing before it begins, one password at a time, and a no at any other moment |

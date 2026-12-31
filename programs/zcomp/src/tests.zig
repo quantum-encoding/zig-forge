@@ -9,4 +9,5 @@ test {
     _ = @import("testing/session.zig");
     _ = @import("testing/panel.zig");
     _ = @import("testing/pause.zig");
+    _ = @import("testing/question.zig");
 }
