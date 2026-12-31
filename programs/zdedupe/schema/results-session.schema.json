@@ -1126,6 +1126,27 @@
       "properties": { "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } }
     },
 
+    "CleanTextReportQuery": {
+      "description": "Query for zdedupe_clean_text_report: the last scan's build folders as a plain-text report.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "units": { "type": "string", "enum": ["decimal", "binary"], "default": "binary", "description": "decimal: Apple's ByteCountFormatter (.file); binary: powers of 1024, two decimals." },
+        "utc_offset": { "type": "integer", "default": 0, "description": "Seconds east of UTC, for the scan time." }
+      }
+    },
+
+    "CleanTextReport": {
+      "description": "Response of zdedupe_clean_text_report.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "file_name"],
+      "properties": {
+        "text": { "type": "string", "description": "The report, UTF-8, lines ending in \\n, the last one too." },
+        "file_name": { "type": "string", "description": "build-output-<root's name>-<scan date>.txt, the name made safe on any file system; build-output-<scan date>.txt for a root with no name (/, C:\\) and for several roots." }
+      }
+    },
+
     "CleanReport": {
       "description": "Response of zdedupe_clean_scan: the CLI's JSON (schema zdedupe-clean/1, programs/zdedupe/README.md).",
       "type": "object",
