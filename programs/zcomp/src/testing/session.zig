@@ -318,6 +318,45 @@ fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) an
     }.render;
 }
 
+/// Three programs' windows: one maximised, one dragged to the left edge, and Alt+Tab.
+fn arrangeScene(comptime what: enum { full, snap, @"switch" }) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(_: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var w: World = undefined;
+            try w.init(.{ .w = s.width, .h = s.height });
+            defer w.deinit();
+            for ([_][]const u8{ "Terminal", "Files", "" }, 0..) |title, i| {
+                const c = try w.peer();
+                const win = try c.window(1, 220, 120, zr.color.rgb(0x26303c));
+                if (title.len > 0) try c.send(1, .{ .set_title = .{ .title = title } });
+                win.x = 30 + 90 * @as(i32, @intCast(i));
+                win.y = 60 + 60 * @as(i32, @intCast(i));
+                try w.click(win.x + 5, win.y + 5);
+            }
+            const key = zcomp.keymap.key;
+            const last = w.peers.items[2];
+            switch (what) {
+                .full => {
+                    try w.key(key.left_meta, true);
+                    try w.tap(key.up);
+                    const to = last.win(1).sent.?;
+                    try last.ackCommit(1, to.w, to.h);
+                },
+                .snap => {
+                    try w.point(last.win(1).x + 40, last.win(1).y - 10);
+                    try w.key(input.btn_left, true);
+                    try w.point(0, 200);
+                },
+                .@"switch" => {
+                    try w.key(key.left_alt, true);
+                    try w.tap(key.tab);
+                },
+            }
+            w.comp.paintReference(s);
+        }
+    }.render;
+}
+
 /// The form for repairing, as it opens and after a wrong password.
 fn rescueScene(comptime scale: u16, comptime wrong: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -454,7 +493,7 @@ test "the login screen says the keyboard's layout, also while a password is type
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 3]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 6]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -487,7 +526,10 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 3 ..].* = .{
+    scenes[scenes.len - 6 ..].* = .{
+        .{ .name = "arrange-full@1x", .width = 640, .height = 400, .render = arrangeScene(.full) },
+        .{ .name = "arrange-snap@1x", .width = 640, .height = 400, .render = arrangeScene(.snap) },
+        .{ .name = "arrange-switch@1x", .width = 640, .height = 400, .render = arrangeScene(.@"switch") },
         .{ .name = "rescue@1x", .width = 360, .height = 270, .render = rescueScene(1, false) },
         .{ .name = "rescue@2x", .width = 720, .height = 540, .render = rescueScene(2, false) },
         .{ .name = "rescue-wrong@1x", .width = 360, .height = 270, .render = rescueScene(1, true) },

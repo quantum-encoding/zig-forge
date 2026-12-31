@@ -1579,12 +1579,12 @@ test "panel: along the bottom, as wide as the output, over the others, with no f
     try t.w.expectWhole();
     // Nothing around the panel to resize it by, and no close button on it.
     t.panel.clear();
-    for ([_]i32{ 480 - bar - 2, 480 - bar }) |y| {
-        try t.w.point(600, y);
+    for ([_]i32{ 480 - bar - 2, 480 - bar }) |y| for ([_]i32{ 300, 600 }) |x| {
+        try t.w.point(x, y);
         try t.w.key(btn_left, true);
-        try t.w.point(600, 300);
+        try t.w.point(x, 300);
         try t.w.key(btn_left, false);
-    }
+    };
     try expect(win.y == 480 - bar and win.want == null);
     try expectEqual(@as(usize, 0), t.panel.count(.configure) + t.panel.count(.close));
     // A smaller output takes it along.
