@@ -402,3 +402,68 @@ export fn hft_cleanup() callconv(.c) void {
     hft_engine_destroy(g_legacy_engine);
     g_legacy_engine = null;
 }
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+fn testConfig() HFT_Config {
+    return .{
+        .max_order_rate = 10000,
+        .max_message_rate = 100000,
+        .latency_threshold_us = 1_000_000,
+        .tick_buffer_size = 16,
+        .enable_logging = false,
+        // 1000, 0.50 and 0.05 with the nine decimals of the C header
+        .max_position_value = 1_000_000_000_000,
+        .max_spread_value = 500_000_000,
+        .min_edge_value = 50_000_000,
+        .tick_window = 100,
+        .executor_type = .NONE,
+    };
+}
+
+test "a created engine holds the limits it was given, in both forms" {
+    var err: HFT_Error = undefined;
+    const engine = hft_engine_create(&testConfig(), &err) orelse return error.NotCreated;
+    defer hft_engine_destroy(engine);
+    try std.testing.expectEqual(HFT_Error.SUCCESS, err);
+
+    const ctx: *EngineContext = @ptrCast(@alignCast(engine));
+    const params = ctx.hft_system.strategies.items[0].params;
+    try std.testing.expectEqual(@as(f64, 1000), params.max_position.toFloat());
+    try std.testing.expectEqual(@as(f64, 0.5), params.max_spread.toFloat());
+    try std.testing.expectEqual(@as(f64, 0.05), params.min_edge.toFloat());
+
+    const held = ctx.hft_system.config.strategy_config;
+    try std.testing.expectEqual(@as(f64, 1000), held.max_position);
+    try std.testing.expectEqual(@as(f64, 0.5), held.max_spread);
+    try std.testing.expectEqual(@as(f64, 0.05), held.min_edge);
+}
+
+test "a spread under min_edge gives no signal, one over it does" {
+    const engine = hft_engine_create(&testConfig(), null) orelse return error.NotCreated;
+    defer hft_engine_destroy(engine);
+
+    const symbol = "AAPL";
+    var tick = HFT_MarketTick{
+        .symbol_ptr = symbol,
+        .symbol_len = symbol.len,
+        .bid_value = 100_000_000_000,
+        .ask_value = 100_040_000_000, // 0.04 above the bid
+        .bid_size_value = 1_000_000_000,
+        .ask_size_value = 1_000_000_000,
+        .timestamp = 0,
+        .sequence = 1,
+    };
+    var stats: HFT_Stats = undefined;
+    try std.testing.expectEqual(HFT_Error.SUCCESS, hft_process_tick(engine, &tick));
+    try std.testing.expectEqual(HFT_Error.SUCCESS, hft_get_stats(engine, &stats));
+    try std.testing.expectEqual(@as(u64, 0), stats.signals_generated);
+
+    tick.ask_value = 100_060_000_000;
+    tick.sequence = 2;
+    try std.testing.expectEqual(HFT_Error.SUCCESS, hft_process_tick(engine, &tick));
+    try std.testing.expectEqual(HFT_Error.SUCCESS, hft_get_stats(engine, &stats));
+    try std.testing.expectEqual(@as(u64, 1), stats.signals_generated);
+}
