@@ -43,7 +43,7 @@ pub const System = struct {
         // Its own copy each time, as from a file: one that is kept too long is found out.
         f.prefs = if (d.unread) null else a.dupe(u8, d.file[0..d.len]) catch null;
         f.mounts = a.dupe(u8, f.mounts) catch "";
-        f.cards = a.dupe(s.window.Card, f.cards) catch &.{};
+        if (f.cards) |all| f.cards = a.dupe(s.window.Card, all) catch null;
         return f;
     }
     fn room(_: *anyopaque, folder: []const u8) ?s.window.Room {
@@ -176,9 +176,12 @@ test "network: what is not known is said, or left out" {
         d.win.tick();
         try eq(c[1], d.value("a"));
     }
-    d.facts.cards = &.{};
+    d.facts.cards = null;
     d.win.tick();
     try eq("Unavailable", d.value("Network cards"));
+    d.facts.cards = &.{};
+    d.win.tick();
+    try eq("None", d.value("Network card"));
 }
 
 test "device sounds: no control where nothing makes them" {

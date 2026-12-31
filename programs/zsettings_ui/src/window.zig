@@ -33,8 +33,8 @@ pub const Facts = struct {
     /// The user's settings, as in their file. Empty: there is none. Null: it is there, and could not be
     /// read; nothing is written over it then.
     prefs: ?[]const u8 = "",
-    /// All but the machine's own loop.
-    cards: []const Card = &.{},
+    /// All but the machine's own loop. Null: the system does not say.
+    cards: ?[]const Card = null,
     routes: []const u8 = "",
     name_servers: []const u8 = "",
     screen: []const u8 = "",
@@ -208,7 +208,7 @@ pub const Window = struct {
 
     fn networkPage(self: *Window, lines: *std.ArrayList(Line)) !void {
         const f = self.facts;
-        for (f.cards) |c| {
+        for (f.cards orelse &.{}) |c| {
             var safe: [names.max_shown]u8 = undefined;
             const name = try self.seen.allocator().dupe(u8, names.safe(&safe, c.name));
             // An address stays when the cable goes, and is of no use then.
@@ -219,7 +219,9 @@ pub const Window = struct {
                 if (bits) |n| try self.put(lines, name, "{d}.{d}.{d}.{d}/{d}", .{ a[0], a[1], a[2], a[3], n }) else try self.put(lines, name, "{d}.{d}.{d}.{d}", .{ a[0], a[1], a[2], a[3] });
             } else try self.put(lines, name, "{s}", .{@as([]const u8, if (c.linked == null) "Unavailable" else "No address")});
         }
-        if (f.cards.len == 0) try self.put(lines, "Network cards", "Unavailable", .{});
+        if (f.cards) |all| {
+            if (all.len == 0) try self.put(lines, "Network card", "None", .{});
+        } else try self.put(lines, "Network cards", "Unavailable", .{});
         if (info.gateway(f.routes)) |a| try self.put(lines, "Gateway", "{d}.{d}.{d}.{d}", .{ a[0], a[1], a[2], a[3] });
         var safe: [names.max_shown]u8 = undefined;
         if (info.nameServer(f.name_servers)) |s| try self.put(lines, "DNS server", "{s}", .{names.safe(&safe, s)});
