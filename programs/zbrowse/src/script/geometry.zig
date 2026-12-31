@@ -441,22 +441,19 @@ const side_names = [_][]const u8{ "top", "right", "bottom", "left" };
 fn moving(o: *Out, m: *const style.Moves, name: []const u8) Error!bool {
     const P = enum { @"transition-property", @"transition-duration", @"transition-delay", @"animation-name", @"animation-duration", @"animation-delay", @"animation-iteration-count", @"animation-play-state" };
     const p = std.meta.stringToEnum(P, name) orelse return false;
-    var it = switch (p) {
-        .@"transition-property", .@"transition-duration", .@"transition-delay" => m.transitions(),
-        else => if (m.animates()) m.animations() else return false,
+    const l = switch (p) {
+        .@"transition-property", .@"transition-duration", .@"transition-delay" => &m.transitions,
+        else => if (m.names != 0) &m.animations else return false,
     };
     // A longhand has as many values as were given for it.
     const n = switch (p) {
-        .@"transition-duration" => it.count("duration"),
-        .@"transition-delay", .@"animation-delay" => it.count("delay"),
-        .@"animation-duration" => it.count("duration"),
-        .@"animation-iteration-count" => it.count("count"),
-        .@"animation-play-state" => it.count("state"),
-        else => std.math.maxInt(usize),
+        .@"transition-property", .@"animation-name" => l.of.len,
+        .@"transition-duration", .@"animation-duration" => l.lens[0],
+        .@"transition-delay", .@"animation-delay" => l.lens[1],
+        .@"animation-iteration-count" => l.lens[2],
+        .@"animation-play-state" => l.lens[3],
     };
-    var i: usize = 0;
-    while (i < n) : (i += 1) {
-        const x = it.next() orelse break;
+    for (l.of[0..@min(n, l.of.len)], 0..) |x, i| {
         if (i > 0) try o.put(", ");
         switch (p) {
             .@"transition-property" => try o.put(if (x.name.len > 0) x.name else "all"),

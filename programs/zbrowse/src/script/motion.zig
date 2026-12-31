@@ -125,50 +125,65 @@ fn mix(h: *std.hash.Wyhash, x: anytype) void {
 
 const Before = struct {
     print: Print,
-    /// Of the names of its animations, 0 for none.
-    animations: u64,
-    /// Of their times.
-    timing: u32,
-    /// Its own `display` is not `none`.
+    /// `Moves.names` and `Moves.times`.
+    names: u64,
+    times: u64,
+    /// No `display: none` hid it.
     shown: bool,
     round: u32,
 };
 
 /// A transition or an animation on its way. Times are the page's, in milliseconds.
 const Move = struct {
-    node: dom.Ref,
     /// Of `names`; null for an animation.
     prop: ?u8,
     /// What the events call it. Owned.
     name: []const u8,
-    /// The delay is over.
-    began: f64,
-    /// Before the delay.
     set: f64,
     /// How long it had gone on, delay included, when it was paused.
     held: ?f64 = null,
+    delay: f64,
     /// Of one round.
     length: f64,
     rounds: f64 = 1,
-    /// Rounds that are over, once it runs.
-    round: ?f64 = null,
+    /// `fresh`: the page has not heard of it yet.
+    phase: enum { fresh, waits, runs } = .fresh,
+    /// The round it is in, once it runs.
+    round: f64 = 0,
+    /// Before this no other round is told.
+    quiet: f64 = 0,
 
+    fn whole(m: *const Move) f64 {
+        return if (m.length > 0) m.length * m.rounds else 0;
+    }
+
+    /// When its next event is due.
     fn due(m: *const Move) f64 {
-        if (m.held != null) return std.math.inf(f64);
-        const n = m.round orelse return m.began;
-        return m.began + m.length * @min(n + 1, m.rounds);
+        if (m.phase == .fresh) return m.set;
+        if (m.held) |h| return if (m.phase == .waits and h >= m.delay) m.set else std.math.inf(f64);
+        const began = m.set + m.delay;
+        if (m.phase == .waits) return began;
+        return @min(began + m.whole(), @max(m.quiet, began + m.length * (m.round + 1)));
     }
 };
 
 const Kind = enum { transitionrun, transitionstart, transitionend, transitioncancel, animationstart, animationiteration, animationend, animationcancel };
 
 /// An event to send. The name is owned.
-const Tell = struct { node: dom.Ref, kind: Kind, name: []const u8, elapsed: f64 };
+const Tell = struct { node: dom.Ref, kind: Kind, name: []const u8, elapsed: f64, at: f64 };
+
+const List = std.ArrayList(Move);
 
 pub const Motion = struct {
     before: std.AutoHashMapUnmanaged(dom.Ref, Before) = .empty,
-    moves: std.ArrayList(Move) = .empty,
+    /// The moves of each element that has some.
+    moves: std.AutoArrayHashMapUnmanaged(dom.Ref, List) = .empty,
+    count: usize = 0,
+    /// Those from `head` on are still to be sent.
     untold: std.ArrayList(Tell) = .empty,
+    head: usize = 0,
+    /// No event is due before. Infinite when none is to come.
+    soonest: f64 = std.math.inf(f64),
     round: u32 = 0,
     /// Some element has a transition or an animation that takes time.
     some: bool = false,
@@ -177,9 +192,15 @@ pub const Motion = struct {
     still: ?*const Page = null,
     gens: std.ArrayList(u32) = .empty,
 
+    /// Events of one move that nobody could tell apart are not all told.
+    const frame_ms = 1000.0 / 60.0;
+
     pub fn deinit(m: *Motion, w: *World) void {
-        for (m.moves.items) |x| w.a.free(x.name);
-        for (m.untold.items) |x| w.a.free(x.name);
+        for (m.moves.values()) |*l| {
+            for (l.items) |x| w.a.free(x.name);
+            l.deinit(w.a);
+        }
+        for (m.untold.items[m.head..]) |x| w.a.free(x.name);
         m.moves.deinit(w.a);
         m.untold.deinit(w.a);
         m.before.deinit(w.a);
@@ -188,13 +209,8 @@ pub const Motion = struct {
 
     /// Page time of the next event; null when none is to come.
     pub fn next(m: *const Motion, now: f64) ?f64 {
-        if (m.untold.items.len > 0) return now;
-        var best: ?f64 = null;
-        for (m.moves.items) |*x| {
-            const t = x.due();
-            if (std.math.isFinite(t) and (best == null or t < best.?)) best = t;
-        }
-        return best;
+        if (m.head < m.untold.items.len) return now;
+        return if (std.math.isFinite(m.soonest)) m.soonest else null;
     }
 
     // ---- what a layout changed ------------------------------------------------------------------------
@@ -206,21 +222,23 @@ pub const Motion = struct {
         if (std.mem.indexOf(u8, text, "transition") == null) return;
         m.still = null;
         m.round +%= 1;
-        w.steps +%= p.styles.of.len;
+        w.steps +%= p.styles.of.len * print_steps;
         for (p.styles.of, m.gens.items, 0..) |maybe, gen, i| {
             const s = maybe orelse continue;
             const ref = w.doc.ref(@intCast(i));
-            if (ref.gen == gen) try m.before.put(w.a, ref, .{ .print = printOf(s), .animations = 0, .timing = 0, .shown = s.display != .none, .round = m.round });
+            if (ref.gen == gen) try m.before.put(w.a, ref, .{ .print = printOf(s), .names = 0, .times = 0, .shown = s.display != .none, .round = m.round });
         }
     }
 
     /// The page has been laid out anew. No script runs here: events wait for `turn`.
+    ///
+    /// An element that is hidden, or in something hidden, has no style or `display: none`.
     pub fn compare(m: *Motion, w: *World, p: *const Page) error{OutOfMemory}!void {
         const some = for (p.styles.of) |x| {
             if (x) |s| if (s.moves != null) break true;
         } else false;
         // Without a transition anywhere there is nothing to remember.
-        if (!some and m.moves.items.len == 0 and !p.styles.may_move) {
+        if (!some and m.count == 0 and !p.styles.may_move) {
             m.before.clearRetainingCapacity();
             try m.gens.resize(w.a, p.styles.of.len);
             for (m.gens.items, 0..) |*g, i| g.* = w.doc.get(@intCast(i)).gen;
@@ -231,58 +249,83 @@ pub const Motion = struct {
         const c: Compare = .{ .m = m, .w = w, .p = p, .now = w.host.now(w.host.ctx) };
         const last = m.round;
         m.round +%= 1;
-        w.steps +%= p.styles.of.len;
+        w.steps +%= p.styles.of.len * print_steps;
         for (p.styles.of, 0..) |maybe, i| {
             const s = maybe orelse continue;
-            const id: dom.NodeId = @intCast(i);
-            const ref = w.doc.ref(id);
-            const old = m.before.get(ref);
-            const print = printOf(s);
-            if (old) |o| if (o.round == last and !std.mem.eql(u32, &o.print, &print)) {
-                if (m.moves.items.len > 0 or s.moves != null) if (c.rendered(id, false) and c.rendered(id, true))
-                    for (o.print, print, 0..) |a, b, k| if (a != b) try c.changed(ref, s, @intCast(k), a != 0 and b != 0);
+            const ref = w.doc.ref(@intCast(i));
+            const got = try m.before.getOrPut(w.a, ref);
+            const old: ?Before = if (got.found_existing and got.value_ptr.round == last) got.value_ptr.* else null;
+            const shown = s.display != .none;
+            const animated = if (s.moves) |x| shown and x.names != 0 else false;
+            got.value_ptr.* = .{
+                .print = printOf(s),
+                .names = if (animated) s.moves.?.names else 0,
+                .times = if (animated) s.moves.?.times else 0,
+                .shown = shown,
+                .round = m.round,
             };
-            var running: u64 = 0;
-            var timing: u32 = 0;
-            if (s.moves) |x| if (x.animates() and c.rendered(id, false)) {
-                running = x.key();
-                timing = timingOf(x);
-                if (running != if (old) |o| o.animations else 0) {
-                    try c.cancel(ref);
-                    try c.animate(ref, x);
-                } else if (timing != old.?.timing) c.retime(ref, x);
-            };
-            if (running == 0) if (old) |o| if (o.animations != 0) try c.cancel(ref);
-            try m.before.put(w.a, ref, .{ .print = print, .animations = running, .timing = timing, .shown = s.display != .none, .round = m.round });
+            const new = got.value_ptr.*;
+            if (old) |o| if (shown and o.shown and !std.mem.eql(u32, &o.print, &new.print) and (s.moves != null or m.moves.contains(ref)))
+                for (o.print, new.print, 0..) |a, b, k| if (a != b) try c.changed(ref, s, @intCast(k), a != 0 and b != 0);
+            const was: [2]u64 = if (old) |o| .{ o.names, o.times } else .{ 0, 0 };
+            if (new.names != was[0]) {
+                if (was[0] != 0) try c.stop(ref, .animations);
+                if (animated) try c.animate(ref, s.moves.?);
+            } else if (new.times != was[1]) c.retime(ref, s.moves.?);
         }
         // What has left the page, or is shown no more, moves no more.
-        var i: usize = 0;
-        while (i < m.moves.items.len) {
-            const id = w.doc.deref(m.moves.items[i].node);
-            if (id != dom.none and w.doc.isConnected(id) and c.rendered(id, false)) i += 1 else try c.stop(i, id != dom.none and w.doc.isConnected(id));
+        for (m.moves.keys()) |ref| {
+            const b = m.before.get(ref);
+            if (b == null or b.?.round != m.round or !b.?.shown) try c.stop(ref, .all);
         }
+        try m.sweep(w);
         var gone: std.ArrayList(dom.Ref) = .empty;
         defer gone.deinit(w.a);
         var it = m.before.iterator();
         while (it.next()) |e| if (e.value_ptr.round != m.round) try gone.append(w.a, e.key_ptr.*);
         for (gone.items) |r| _ = m.before.remove(r);
+        m.look();
+    }
+
+    /// Take out the elements that have no moves left.
+    fn sweep(m: *Motion, w: *World) error{OutOfMemory}!void {
+        const some = for (m.moves.values()) |l| {
+            if (l.items.len == 0) break true;
+        } else false;
+        if (!some) return;
+        var left: @TypeOf(m.moves) = .empty;
+        errdefer left.deinit(w.a);
+        try left.ensureTotalCapacity(w.a, m.moves.count());
+        for (m.moves.keys(), m.moves.values()) |node, l| if (l.items.len > 0) try left.put(w.a, node, l);
+        for (m.moves.values()) |*l| if (l.items.len == 0) l.deinit(w.a);
+        m.moves.deinit(w.a);
+        m.moves = left;
+    }
+
+    /// Work out `soonest`.
+    fn look(m: *Motion) void {
+        m.soonest = std.math.inf(f64);
+        for (m.moves.values()) |l| for (l.items) |*x| {
+            m.soonest = @min(m.soonest, x.due());
+        };
     }
 
     // ---- events ---------------------------------------------------------------------------------------
 
-    /// Send what is due, in the order of time. False when nothing was.
+    /// Send the next event that is due. False when none was.
     pub fn turn(m: *Motion, w: *World) Error!bool {
         const now = w.host.now(w.host.ctx);
-        if (m.untold.items.len == 0) {
-            var best: ?usize = null;
-            for (m.moves.items, 0..) |*x, i| if (x.due() <= now and (best == null or x.due() < m.moves.items[best.?].due())) {
-                best = i;
-            };
-            try m.pass(w, best orelse return false, now);
+        if (m.head == m.untold.items.len) {
+            m.untold.clearRetainingCapacity();
+            m.head = 0;
+            if (m.soonest > now) return false;
+            try m.collect(w, now);
+            w.noteWork();
+            if (m.untold.items.len == 0) return false;
         }
-        const t = m.untold.orderedRemove(0);
+        const t = m.untold.items[m.head];
+        m.head += 1;
         defer w.a.free(t.name);
-        if (t.kind == .transitionrun) try m.startAtOnce(w, &t, now);
         const id = w.doc.deref(t.node);
         if (id == dom.none) return true;
         const target = (try w.wrap(id)).base.object;
@@ -306,51 +349,71 @@ pub const Motion = struct {
         return true;
     }
 
-    /// A transition without a delay starts before others are told that they run.
-    fn startAtOnce(m: *Motion, w: *World, t: *const Tell, now: f64) error{OutOfMemory}!void {
-        w.steps +%= m.moves.items.len;
-        for (m.moves.items) |*x| if (x.prop != null and x.round == null and std.meta.eql(x.node, t.node) and std.mem.eql(u8, x.name, t.name)) {
-            if (x.due() > now) return;
-            try m.tell(w, x, .transitionstart, 0);
-            x.round = 0;
-            // To the front.
-            return std.mem.rotate(Tell, m.untold.items, m.untold.items.len - 1);
-        };
-    }
-
-    /// The next thing that happens to move `i`.
-    fn pass(m: *Motion, w: *World, i: usize, now: f64) Error!void {
-        const x = &m.moves.items[i];
-        const n = x.round orelse {
-            x.round = 0;
-            // One with a delay below 0 begins in the middle.
-            return m.tell(w, x, if (x.prop == null) .animationstart else .transitionstart, 0);
-        };
-        if (n + 1 >= x.rounds) {
-            const whole = x.length * x.rounds;
-            try m.tell(w, x, if (x.prop == null) .animationend else .transitionend, whole);
-            w.a.free(x.name);
-            _ = m.moves.orderedRemove(i);
-            return;
+    /// css-transitions-2 §4.3, css-animations-2 §4.1: what has happened to each since the last time,
+    /// in the order of time.
+    fn collect(m: *Motion, w: *World, now: f64) error{OutOfMemory}!void {
+        w.steps +%= m.count;
+        for (m.moves.keys(), m.moves.values()) |node, *l| {
+            var k: usize = 0;
+            while (k < l.items.len) {
+                const x = &l.items[k];
+                if (x.due() <= now and try m.pass(w, node, x, now)) m.drop(w, l, k) else k += 1;
+            }
         }
-        // Rounds that nobody could watch count as one.
-        x.round = @max(n + 1, @min(@floor((now - x.began) / x.length), x.rounds - 1));
-        try m.tell(w, x, .animationiteration, x.round.? * x.length);
+        try m.sweep(w);
+        std.mem.sort(Tell, m.untold.items, {}, struct {
+            fn before(_: void, a: Tell, b: Tell) bool {
+                return a.at < b.at;
+            }
+        }.before);
+        m.look();
     }
 
-    fn tell(m: *Motion, w: *World, x: *const Move, kind: Kind, elapsed: f64) error{OutOfMemory}!void {
-        const name = try w.a.dupe(u8, x.name);
+    /// True when it is over.
+    fn pass(m: *Motion, w: *World, node: dom.Ref, x: *Move, now: f64) error{OutOfMemory}!bool {
+        const moves = x.prop != null;
+        // What is asked here and in `due` has to come out alike to the last digit: something that is
+        // due and does not happen would be due for ever.
+        const began = x.set + x.delay;
+        const active = if (x.held) |h| h - x.delay else now - began;
+        if (x.phase == .fresh) {
+            if (moves) try m.tell(w, node, .transitionrun, x.name, 0, x.set);
+            x.phase = .waits;
+        }
+        if (active < 0) return false;
+        // One with a delay below 0 begins in the middle.
+        if (x.phase == .waits) try m.tell(w, node, if (moves) .transitionstart else .animationstart, x.name, @min(@max(0, -x.delay), x.whole()), @max(x.set, began));
+        if (x.held == null and began + x.whole() <= now) {
+            try m.tell(w, node, if (moves) .transitionend else .animationend, x.name, x.whole(), began + x.whole());
+            return true;
+        }
+        // No number that is exact is as large as the number of rounds may be.
+        const n = if (x.length > 0) @min(@floor(active / x.length), 1e15) else 0;
+        if (x.phase == .runs) {
+            const at = @min(n * x.length, active);
+            if (n > x.round) try m.tell(w, node, .animationiteration, x.name, at, began + at);
+            x.quiet = now + frame_ms;
+        }
+        x.phase = .runs;
+        x.round = n;
+        return false;
+    }
+
+    fn drop(m: *Motion, w: *World, l: *List, k: usize) void {
+        w.a.free(l.items[k].name);
+        _ = l.orderedRemove(k);
+        m.count -= 1;
+    }
+
+    fn tell(m: *Motion, w: *World, node: dom.Ref, kind: Kind, called: []const u8, elapsed: f64, at: f64) error{OutOfMemory}!void {
+        const name = try w.a.dupe(u8, called);
         errdefer w.a.free(name);
-        try m.untold.append(w.a, .{ .node = x.node, .kind = kind, .name = name, .elapsed = elapsed });
+        try m.untold.append(w.a, .{ .node = node, .kind = kind, .name = name, .elapsed = elapsed, .at = at });
     }
 };
 
-fn timingOf(moves: *const style.Moves) u32 {
-    var h: std.hash.Wyhash = .init(0);
-    var it = moves.animations();
-    while (it.next()) |a| mix(&h, .{ a.length, a.delay, a.rounds, a.paused });
-    return @truncate(h.final());
-}
+/// What the print of an element costs, beside what a step elsewhere does.
+const print_steps = 32;
 
 const Compare = struct {
     m: *Motion,
@@ -358,81 +421,72 @@ const Compare = struct {
     p: *const Page,
     now: f64,
 
-    /// Whether no `display: none` hides the element, now or at the layout before.
-    fn rendered(c: *const Compare, id: dom.NodeId, before: bool) bool {
-        var at = id;
-        while (at != dom.none) : (at = c.p.styles.flat.parent(at)) {
-            c.w.steps +%= 1;
-            if (c.w.doc.get(at).kind != .element) continue;
-            if (before) {
-                const b = c.m.before.get(c.w.doc.ref(at)) orelse return false;
-                if (!b.shown) return false;
-            } else {
-                const s = if (at < c.p.styles.of.len) c.p.styles.of[at] orelse return false else return false;
-                if (s.display == .none) return false;
-            }
-        }
-        return true;
-    }
-
     fn changed(c: *const Compare, node: dom.Ref, s: *const Style, prop: u8, can: bool) error{OutOfMemory}!void {
-        for (c.m.moves.items, 0..) |*x, i| if (x.prop == prop and std.meta.eql(x.node, node)) {
-            try c.stop(i, true);
-            break;
-        };
+        try c.stop(node, .{ .transition = prop });
         if (!can) return;
-        const t = (s.moves orelse return).transitionOf(names[prop]) orelse return;
+        const moves = s.moves orelse return;
+        c.w.steps +%= moves.transitions.of.len;
+        const t = moves.transitionOf(names[prop]) orelse return;
         if (!(@max(t.length, 0) + t.delay > 0)) return;
-        try c.start(.{ .node = node, .prop = prop, .name = t.name, .set = c.now, .began = c.now + t.delay, .length = @max(0, t.length) });
+        try c.start(node, .{ .prop = prop, .name = t.name, .set = c.now, .delay = t.delay, .length = @max(0, t.length) });
     }
 
     fn animate(c: *const Compare, node: dom.Ref, moves: *const style.Moves) error{OutOfMemory}!void {
-        var it = moves.animations();
-        while (it.next()) |a| {
+        c.w.steps +%= moves.animations.of.len;
+        for (moves.animations.of) |a| {
             if (!c.p.styles.hasFrames(a.name)) continue;
             // Without a length its events come one after the other at once.
-            try c.start(.{ .node = node, .prop = null, .name = a.name, .set = c.now, .held = if (a.paused) 0 else null, .began = c.now + a.delay, .length = @max(0, a.length), .rounds = if (a.length > 0) a.rounds else 1 });
+            try c.start(node, .{ .prop = null, .name = a.name, .set = c.now, .held = if (a.paused) 0 else null, .delay = a.delay, .length = @max(0, a.length), .rounds = if (a.length > 0) a.rounds else 1 });
         }
     }
 
     /// The animations are the ones they were, with other times, or paused, or going again.
     fn retime(c: *const Compare, node: dom.Ref, moves: *const style.Moves) void {
-        c.w.steps +%= c.m.moves.items.len;
-        for (c.m.moves.items) |*x| if (x.prop == null and std.meta.eql(x.node, node)) {
-            var it = moves.animations();
-            while (it.next()) |a| if (std.mem.eql(u8, a.name, x.name)) {
-                if (x.held) |h| x.set = c.now - h;
-                x.held = if (a.paused) c.now - x.set else null;
-                x.began = x.set + a.delay;
-                x.length = @max(0, a.length);
-                x.rounds = if (a.length > 0) a.rounds else 1;
-            };
+        const l = c.m.moves.getPtr(node) orelse return;
+        c.w.steps +%= l.items.len * moves.animations.of.len;
+        for (l.items) |*x| if (x.prop == null) for (moves.animations.of) |a| if (std.mem.eql(u8, a.name, x.name)) {
+            if (x.held) |h| x.set = c.now - h;
+            x.held = if (a.paused) c.now - x.set else null;
+            x.delay = a.delay;
+            x.length = @max(0, a.length);
+            x.rounds = if (a.length > 0) a.rounds else 1;
         };
     }
 
-    fn start(c: *const Compare, x: Move) error{OutOfMemory}!void {
+    fn start(c: *const Compare, node: dom.Ref, x: Move) error{OutOfMemory}!void {
         const m = c.m;
         const a = c.w.a;
-        if (m.moves.items.len >= policy.limits.timers) return;
+        if (m.count >= policy.limits.timers) return;
         var own = x;
         own.name = try a.dupe(u8, x.name);
         errdefer a.free(own.name);
-        try m.moves.append(a, own);
-        if (x.prop != null) try m.tell(c.w, &own, .transitionrun, 0);
+        const got = try m.moves.getOrPut(a, node);
+        if (!got.found_existing) got.value_ptr.* = .empty;
+        try got.value_ptr.append(a, own);
+        m.count += 1;
     }
 
-    fn cancel(c: *const Compare, node: dom.Ref) error{OutOfMemory}!void {
+    /// The page hears of the end of what it has heard of.
+    fn stop(c: *const Compare, node: dom.Ref, which: union(enum) { all, animations, transition: u8 }) error{OutOfMemory}!void {
+        const m = c.m;
+        const l = m.moves.getPtr(node) orelse return;
+        c.w.steps +%= l.items.len;
         var i: usize = 0;
-        while (i < c.m.moves.items.len) {
-            const x = &c.m.moves.items[i];
-            if (x.prop == null and std.meta.eql(x.node, node)) try c.stop(i, true) else i += 1;
+        while (i < l.items.len) {
+            const x = &l.items[i];
+            if (!switch (which) {
+                .all => true,
+                .animations => x.prop == null,
+                .transition => |k| x.prop == k,
+            }) {
+                i += 1;
+                continue;
+            }
+            if (x.phase != .fresh and (x.prop != null or x.phase == .runs)) {
+                const active = (x.held orelse c.now - x.set) - x.delay;
+                try m.tell(c.w, node, if (x.prop == null) .animationcancel else .transitioncancel, x.name, @min(@max(0, active), x.whole()), c.now);
+            }
+            m.drop(c.w, l, i);
         }
-    }
-
-    fn stop(c: *const Compare, i: usize, told: bool) error{OutOfMemory}!void {
-        const x = c.m.moves.items[i];
-        defer c.w.a.free(x.name);
-        _ = c.m.moves.orderedRemove(i);
-        if (told) try c.m.tell(c.w, &x, if (x.prop == null) .animationcancel else .transitioncancel, @max(0, c.now - x.began));
     }
 };

@@ -742,3 +742,39 @@ test "random calls from inside of everything that calls a script" {
         try randomPage(options.seed +% i, i % 4 == 3);
     }
 }
+
+test "animations of no length that never end leave time for the page" {
+    const l = try Live.load(testing.allocator, .{ .url = "http://localhost/", .source = .this_computer, .bytes =
+        \\<!doctype html><style>@keyframes k{to{left:0}} p { animation: k infinite } #a { animation-duration: 1e-9ms } #b { animation-duration: 1e-300ms } #c { animation: k 1e-9ms 1e12, k 0s infinite } #d { animation-duration: 5ms }</style><p id=a><p id=b><p id=c><p id=d>
+        \\<script>const seen = {}; for (const t of ['start', 'iteration', 'end']) document.addEventListener('animation' + t, e => { const k = e.target.id + ' ' + t; seen[k] = (seen[k] || 0) + 1 }); document.body.offsetWidth</script>
+    });
+    defer l.close();
+    for (0..1500) |ms| {
+        l.clock = @floatFromInt(ms);
+        var n: usize = 0;
+        while (l.engine.turn()) n += 1;
+        try testing.expect(n < 20);
+        // What is still to come lies ahead.
+        if (l.engine.wait()) |x| try testing.expect(x > 0);
+    }
+    l.engine.task({}, struct {
+        fn f(_: void, w: *@import("world.zig").World) bind.Error!void {
+            _ = try w.runSource("const n = seen; console.log(n['a start'], n['a iteration'] > 50 && n['a iteration'] < 100, n['b start'], n['b iteration'] < 100, n['c start'], n['c end'], n['d iteration'] > 50 && n['d iteration'] < 100)", "", 1, "");
+        }
+    }.f);
+    try testing.expectEqualStrings("1 true 1 true 2 2 true|", try l.plain());
+}
+
+test "long lists of animations, and many that come and go, end by the limit on time" {
+    const all = "<style>@keyframes a{to{left:0}} .t { transition: all 1s, color 1s 1s }</style>";
+    // One list of a megabyte, for many elements.
+    try expectEnd(all, "const s = document.createElement('style'); s.textContent = 'p { animation: ' + 'a 1s,'.repeat(2e5) + 'a; transition: ' + 'color 1s,'.repeat(1e5) + 'all 1s }'; document.head.append(s); document.body.insertAdjacentHTML('beforeend', '<p>'.repeat(3e3)); for (let i = 0; ; i++) { document.body.style.color = i % 2 ? 'red' : 'blue'; document.body.offsetWidth }");
+    // Each element its own.
+    try expectEnd(all, "for (let i = 0; i < 300; i++) { const p = document.createElement('p'); p.style.animation = 'a 1s,'.repeat(500 + i) + 'a'; document.body.append(p) } for (let i = 0; ; i++) { document.body.style.color = i % 2 ? 'red' : 'blue'; document.body.offsetWidth }");
+    const l = try Live.load(std.heap.smp_allocator, .{ .url = "http://localhost/", .source = .this_computer, .task_ms = 1000, .bytes = "<!doctype html><body>" ++ all ++
+        "<script>document.body.innerHTML += '<p class=t>x'.repeat(5e3); document.body.offsetWidth; for (let i = 0; ; i++) { document.body.style = i % 2 ? 'color: red; opacity: 1' : 'color: blue; opacity: .5'; document.body.offsetWidth }</script>" });
+    defer l.close();
+    try testing.expect(l.engine.ended == .time);
+    const m = &l.engine.world.motion;
+    try testing.expect(m.count > 0 and m.untold.items.len <= 2 * @import("policy.zig").limits.timers);
+}

@@ -299,241 +299,7 @@ const inherited_fields = .{
     "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "accent", "ink",
 };
 
-/// `transition` and `animation` as written. A shorthand clears what its longhands said.
-pub const Moves = struct {
-    transition: Set = .{},
-    animation: Set = .{},
-
-    const Set = struct {
-        all: []const u8 = "",
-        name: []const u8 = "",
-        duration: []const u8 = "",
-        delay: []const u8 = "",
-        count: []const u8 = "",
-        state: []const u8 = "",
-    };
-
-    fn any(m: *const Moves) bool {
-        return m.transition.all.len + m.transition.duration.len + m.transition.delay.len + m.animation.all.len + m.animation.name.len > 0;
-    }
-
-    fn set(m: *Moves, full: []const u8, raw: []const u8) void {
-        const prop = if (std.mem.startsWith(u8, full, "-webkit-")) full[8..] else full;
-        const wide = for ([_][]const u8{ "initial", "unset", "revert", "revert-layer" }) |x| {
-            if (std.ascii.eqlIgnoreCase(raw, x)) break true;
-        } else false;
-        const value = if (wide) "" else raw;
-        inline for (.{ "transition", "animation" }) |group| if (std.mem.startsWith(u8, prop, group)) {
-            const s = &@field(m, group);
-            const rest = prop[group.len..];
-            if (rest.len == 0) {
-                s.* = .{ .all = value };
-                return;
-            }
-            inline for (.{ .{ "-property", "name" }, .{ "-name", "name" }, .{ "-duration", "duration" }, .{ "-delay", "delay" }, .{ "-iteration-count", "count" }, .{ "-play-state", "state" } }) |x| {
-                // `initial` over a shorthand must count too.
-                if (std.mem.eql(u8, rest, x[0])) @field(s, x[1]) = if (wide) Default.of(x[1]) else raw;
-            }
-            return;
-        };
-    }
-
-    const Default = struct {
-        fn of(name: []const u8) []const u8 {
-            if (std.mem.eql(u8, name, "count")) return "1";
-            return if (std.mem.eql(u8, name, "state")) "running" else if (std.mem.eql(u8, name, "name")) "" else "0s";
-        }
-    };
-
-    pub fn animates(m: *const Moves) bool {
-        return m.animation.all.len + m.animation.name.len > 0;
-    }
-
-    /// Another number when its animations have other names; never 0.
-    pub fn key(m: *const Moves) u64 {
-        var h: std.hash.Wyhash = .init(1);
-        var it = m.animations();
-        while (it.next()) |a| {
-            h.update(a.name);
-            h.update(",");
-        }
-        return h.final() | 1;
-    }
-
-    /// Milliseconds.
-    pub const One = struct { name: []const u8, length: f64 = 0, delay: f64 = 0, rounds: f64 = 1, paused: bool = false };
-
-    pub const Iterator = struct {
-        set: Set,
-        i: usize = 0,
-
-        /// How many values a longhand has: its own, or one for each part of the shorthand.
-        pub fn count(it: *const Iterator, comptime longhand: []const u8) usize {
-            const own = @field(it.set, longhand);
-            var n: usize = 0;
-            while (pick(if (own.len > 0) own else it.set.all, n, false) != null) n += 1;
-            return n;
-        }
-
-        pub fn next(it: *Iterator) ?One {
-            const s = &it.set;
-            const names = if (s.name.len > 0) s.name else s.all;
-            const text = pick(names, it.i, false) orelse return null;
-            // Values are repeated until there is one for each name.
-            var x: One = .{ .name = "" };
-            if (s.all.len > 0) if (pick(s.all, it.i, true)) |t| shorthand(t, &x);
-            if (s.name.len > 0) x.name = std.mem.trim(u8, text, "\"'");
-            if (s.duration.len > 0) x.length = time(pick(s.duration, it.i, true).?) orelse 0;
-            if (s.delay.len > 0) x.delay = time(pick(s.delay, it.i, true).?) orelse 0;
-            if (s.count.len > 0) x.rounds = roundsOf(pick(s.count, it.i, true).?) orelse 1;
-            if (s.state.len > 0) x.paused = std.ascii.eqlIgnoreCase(pick(s.state, it.i, true).?, "paused");
-            it.i += 1;
-            return x;
-        }
-    };
-
-    pub fn animations(m: *const Moves) Iterator {
-        return .{ .set = m.animation };
-    }
-
-    /// `all`, where only times are given.
-    pub fn transitions(m: *const Moves) Iterator {
-        var s = m.transition;
-        if (s.all.len + s.name.len == 0) s.name = "all";
-        return .{ .set = s };
-    }
-
-    /// The transition of a longhand: the last in the list that names it. Its name is the
-    /// longhand's, or that of the part of the transform it means.
-    pub fn transitionOf(m: *const Moves, longhand: []const u8) ?One {
-        var it = m.transitions();
-        var found: ?One = null;
-        while (it.next()) |x| {
-            var own = x;
-            const name = if (std.mem.startsWith(u8, x.name, "-webkit-")) x.name[8..] else x.name;
-            own.name = if (std.mem.eql(u8, longhand, "transform")) (for ([_][]const u8{ "translate", "scale", "rotate" }) |y| {
-                if (std.ascii.eqlIgnoreCase(name, y)) break y;
-            } else longhand) else longhand;
-            if (own.name.ptr != longhand.ptr or name.len == 0 or covers(name, longhand)) found = own;
-        }
-        return found;
-    }
-
-    /// Whether `name`, a longhand, a shorthand or `all`, stands for the longhand.
-    fn covers(name: []const u8, longhand: []const u8) bool {
-        if (std.ascii.eqlIgnoreCase(name, "all") or std.ascii.eqlIgnoreCase(name, longhand)) return true;
-        if (std.ascii.eqlIgnoreCase(name, "gap")) return std.mem.endsWith(u8, longhand, "-gap");
-        if (std.ascii.eqlIgnoreCase(name, "inset")) return for ([_][]const u8{ "top", "right", "bottom", "left" }) |x| {
-            if (std.mem.eql(u8, x, longhand)) break true;
-        } else false;
-        // `border-color` is every `border-*-color`, `border-top` every `border-top-*`.
-        for ([_][]const u8{ "border-color", "border-width", "border-radius" }) |x| if (std.ascii.eqlIgnoreCase(name, x))
-            return std.mem.startsWith(u8, longhand, "border-") and std.mem.endsWith(u8, longhand, x[6..]);
-        return longhand.len > name.len and longhand[name.len] == '-' and std.ascii.eqlIgnoreCase(name, longhand[0..name.len]);
-    }
-
-    /// The `i`th of a list with commas, from the start again after its end when it `repeats`.
-    fn pick(list: []const u8, i: usize, repeats: bool) ?[]const u8 {
-        var n: usize = 0;
-        while (true) {
-            var from: usize = 0;
-            var depth: usize = 0;
-            for (list, 0..) |c, k| {
-                if (c == '(') depth += 1;
-                if (c == ')') depth -|= 1;
-                if (c != ',' or depth > 0) continue;
-                if (n == i) return std.mem.trim(u8, list[from..k], " \t\r\n");
-                n += 1;
-                from = k + 1;
-            }
-            if (n == i) return std.mem.trim(u8, list[from..], " \t\r\n");
-            n += 1;
-            if (!repeats) return null;
-            if (i >= n) return pick(list, i % n, false);
-        }
-    }
-
-    fn shorthand(text: []const u8, x: *One) void {
-        var from: usize = 0;
-        var depth: usize = 0;
-        var times: usize = 0;
-        for (0..text.len + 1) |k| {
-            const c = if (k < text.len) text[k] else ' ';
-            if (c == '(') depth += 1;
-            if (c == ')') depth -|= 1;
-            if (depth > 0 or c != ' ' and c != '\t' and c != '\n' and c != '\r') continue;
-            const w = text[from..k];
-            from = k + 1;
-            if (w.len == 0) continue;
-            if (time(w)) |t| {
-                if (times == 0) x.length = t else x.delay = t;
-                times += 1;
-            } else if (std.ascii.eqlIgnoreCase(w, "paused")) {
-                x.paused = true;
-            } else if (roundsOf(w)) |n| {
-                x.rounds = n;
-            } else if (std.mem.indexOfScalar(u8, w, '(') == null and !keyword(w)) x.name = std.mem.trim(u8, w, "\"'");
-        }
-    }
-
-    fn keyword(w: []const u8) bool {
-        for ([_][]const u8{
-            "ease",    "linear",    "ease-in",           "ease-out", "ease-in-out", "step-start", "step-end",       "normal",
-            "reverse", "alternate", "alternate-reverse", "none",     "forwards",    "backwards",  "both",           "running",
-            "auto",    "allow-discrete",
-        }) |x| if (std.ascii.eqlIgnoreCase(w, x)) return true;
-        return false;
-    }
-
-    fn time(w: []const u8) ?f64 {
-        const ms = std.ascii.endsWithIgnoreCase(w, "ms");
-        if (!ms and !std.ascii.endsWithIgnoreCase(w, "s")) return null;
-        const n = number(w[0 .. w.len - @as(usize, if (ms) 2 else 1)]) orelse return null;
-        return if (ms) n else n * 1000;
-    }
-
-    fn roundsOf(w: []const u8) ?f64 {
-        if (std.ascii.eqlIgnoreCase(w, "infinite")) return std.math.inf(f64);
-        const n = number(w) orelse return null;
-        return if (n < 0) null else n;
-    }
-
-    fn number(w: []const u8) ?f64 {
-        if (w.len == 0 or std.mem.indexOfNone(u8, w, "0123456789.+-eE") != null) return null;
-        const n = std.fmt.parseFloat(f64, w) catch return null;
-        return if (std.math.isFinite(n)) n else null;
-    }
-};
-
-test "transitions and animations are read from shorthands, longhands and lists" {
-    var m: Moves = .{};
-    m.set("transition", "opacity .3s ease-in, transform 200ms cubic-bezier(0, 1, .5, 1) 1s");
-    try std.testing.expectEqual(@as(f64, 300), m.transitionOf("opacity").?.length);
-    try std.testing.expectEqual(@as(f64, 1000), m.transitionOf("transform").?.delay);
-    try std.testing.expect(m.transitionOf("color") == null);
-    m.set("transition-duration", "1s");
-    try std.testing.expectEqual(@as(f64, 1000), m.transitionOf("transform").?.length);
-    m.set("transition", "border-color 1s, all 2s, margin 3s");
-    try std.testing.expectEqual(@as(f64, 2000), m.transitionOf("border-top-color").?.length);
-    try std.testing.expectEqual(@as(f64, 3000), m.transitionOf("margin-left").?.length);
-    m.set("transition", "translate 1s");
-    try std.testing.expectEqualStrings("translate", m.transitionOf("transform").?.name);
-    m.set("transition", "none");
-    try std.testing.expect(!((m.transitionOf("opacity") orelse Moves.One{ .name = "" }).length > 0));
-    m = .{};
-    m.set("transition-duration", "50ms");
-    try std.testing.expectEqual(@as(f64, 50), m.transitionOf("left").?.length);
-
-    m.set("animation", "2s spin infinite linear, fade 100ms 3 ease-out 50ms both");
-    var it = m.animations();
-    const a = it.next().?;
-    try std.testing.expectEqualStrings("spin", a.name);
-    try std.testing.expect(std.math.isInf(a.rounds));
-    const b = it.next().?;
-    try std.testing.expectEqualStrings("fade", b.name);
-    try std.testing.expectEqual([3]f64{ 100, 50, 3 }, [3]f64{ b.length, b.delay, b.rounds });
-    try std.testing.expect(it.next() == null);
-}
+pub const Moves = @import("moves.zig").Moves;
 
 /// Custom properties an element sets, on top of those it inherits.
 pub const Vars = struct {
@@ -565,6 +331,8 @@ pub const Styles = struct {
     container_units: bool = false,
     /// Some rule sets a transition, whether it applies or not.
     may_move: bool = false,
+    /// How much text of transitions and animations was read, in steps.
+    moves_read: u64 = 0,
     /// Names of the page's `@keyframes`.
     keyframes: std.StringHashMapUnmanaged(void) = .empty,
     /// The work of matching.
@@ -730,6 +498,8 @@ const ShareContext = struct {
 };
 
 const Engine = struct {
+    /// What was read already, by where it stands: elements of one rule share it.
+    moves: std.AutoHashMapUnmanaged(@import("moves.zig").Said.Place, *const Moves) = .empty,
     arena: Allocator,
     gpa: Allocator,
     doc: *const Document,
@@ -1124,9 +894,13 @@ const Engine = struct {
 
         s.animated = w.animated;
         if (w.moves.any()) {
-            const x = try e.arena.create(Moves);
-            x.* = w.moves;
-            s.moves = x;
+            const g = try e.moves.getOrPut(e.arena, w.moves.place());
+            if (!g.found_existing) {
+                const x = try e.arena.create(Moves);
+                x.* = try w.moves.read(e.arena, &e.out.moves_read);
+                g.value_ptr.* = x;
+            }
+            s.moves = g.value_ptr.*;
         }
         s.container = w.container;
         s.container_names = w.container_names;
@@ -1403,7 +1177,7 @@ const Engine = struct {
     const Winners = struct {
         of: [std.enums.values(Prop).len]?*const props.Value = @splat(null),
         animated: bool = false,
-        moves: Moves = .{},
+        moves: @import("moves.zig").Said = .{},
         container: Container = .none,
         container_names: []const u8 = "",
     };
@@ -1696,7 +1470,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         }
         id = if (id == root) dom.none else flat.next(id);
     }
-    e.out.steps = e.m.steps;
+    e.out.steps = e.m.steps + e.out.moves_read;
     return e.out;
 }
 

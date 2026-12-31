@@ -1157,7 +1157,7 @@ test "a running animation takes new times, and waits while it is paused" {
         \\setTimeout(() => { a.animationPlayState = 'running'; see() }, 500)</script>
     , &.{});
     defer l.close();
-    for ([_]struct { f64, []const u8 }{ .{ 0, "start a 0|" }, .{ 10, "iteration a 0.1|" }, .{ 50, "start b 0|" }, .{ 149, "" }, .{ 150, "iteration b 0.1|" }, .{ 250, "end b 0.2|" }, .{ 500, "" }, .{ 549, "" }, .{ 550, "end a 0.2|" } }) |x| {
+    for ([_]struct { f64, []const u8 }{ .{ 0, "start a 0|start b 0|" }, .{ 10, "iteration a 0.1|" }, .{ 50, "" }, .{ 149, "" }, .{ 150, "iteration b 0.1|" }, .{ 250, "end b 0.2|" }, .{ 500, "" }, .{ 549, "" }, .{ 550, "end a 0.2|" } }) |x| {
         l.clock = x[0];
         l.run();
         try l.expect(x[1]);
@@ -1166,14 +1166,28 @@ test "a running animation takes new times, and waits while it is paused" {
 
 test "a transition ends early when its element goes, hides, or changes once more" {
     const l = try Live.serve(motion_page ++
-        \\<script>const a = $('a'), b = $('b'), c = $('c'); see(); a.className = 'on'; see(); a.style.opacity = .5; see(); a.style.display = 'none'; see(); a.className = ''; a.style.display = ''; see();
-        \\c.className = 'on'; see(); c.className = ''; see(); b.className = 'on'; see(); b.remove(); see(); log('.')</script>
+        \\<script>const a = $('a'), b = $('b'), c = $('c'), later = (t, f) => setTimeout(() => { f(); see() }, t); see();
+        \\later(0, () => a.className = 'on'); later(10, () => a.style.opacity = .5); later(20, () => a.style.display = 'none'); later(30, () => { a.className = ''; a.style.display = '' });
+        \\later(40, () => c.className = 'on'); later(55, () => c.className = ''); later(60, () => b.className = 'on'); later(70, () => b.remove());
+        \\// Nobody has heard of these before they are over.
+        \\later(80, () => { for (let i = 0; i < 5; i++) { a.className = c.className = 'on'; see(); a.className = c.className = ''; see() } })</script>
     , &.{});
     defer l.close();
-    l.clock = 5000;
-    l.run();
-    // An element that was not shown does not move, and one that has left is told nothing.
-    try l.expect(".|run a opacity 0|cancel a opacity 0|run a opacity 0|cancel a opacity 0|cancel c k 0|");
+    for ([_]struct { f64, []const u8 }{
+        .{ 0, "run a opacity 0|start a opacity 0|" },
+        .{ 10, "cancel a opacity 0.01|run a opacity 0|start a opacity 0|" },
+        .{ 20, "cancel a opacity 0.01|" },
+        .{ 30, "" },
+        .{ 50, "start c k 0|" },
+        .{ 55, "cancel c k 0.005|" },
+        .{ 60, "run b color 0|run b margin-top 0|start b margin-top 0|" },
+        // One that has left is told, but not the document.
+        .{ 500, "" },
+    }) |x| {
+        l.clock = x[0];
+        l.run();
+        try l.expect(x[1]);
+    }
 }
 
 test "observers end with what they look at, and a page of them cannot crash" {
