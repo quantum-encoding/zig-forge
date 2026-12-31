@@ -122,10 +122,6 @@ pub const Live = struct {
         return step[0 .. std.mem.indexOfScalar(u8, step, ' ') orelse step.len];
     }
 
-    test named {
-        for ([_][2][]const u8{ .{ "click #a b", "click #a b" }, .{ "type hunter2 x", "type" }, .{ "typ hunter2", "typ" }, .{ "back", "back" } }) |x| try std.testing.expectEqualStrings(x[1], named(x[0]));
-    }
-
     /// Null when done, else why not.
     fn do(l: *Live, step: []const u8) error{OutOfMemory}!?[]const u8 {
         const e = l.engine;
@@ -301,4 +297,8 @@ pub fn reportJson(j: *std.json.Stringify, a: Allocator, live: ?*const Live) !voi
         try j.endObject();
     };
     try j.endArray();
+}
+
+test "a step is named without what it types" {
+    for ([_][2][]const u8{ .{ "click #a b", "click #a b" }, .{ "type hunter2 x", "type" }, .{ "typ hunter2", "typ" }, .{ "back", "back" } }) |x| try std.testing.expectEqualStrings(x[1], Live.named(x[0]));
 }

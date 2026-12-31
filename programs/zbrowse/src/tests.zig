@@ -22,6 +22,7 @@ test {
     _ = frameworks;
     _ = @import("agent/describe.zig");
     _ = @import("agent/compare.zig");
+    _ = @import("script/command.zig");
 }
 
 const agent = @import("agent/tests.zig");
