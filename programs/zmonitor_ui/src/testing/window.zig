@@ -280,6 +280,8 @@ fn named(what: Named, page: m.tabs.Page, name: []const u8, out: *zr.Surface, mem
     try s.init(testing.allocator, 1000, &list, null);
     defer s.win.deinit();
     if (what == .device) s.device = name;
+    // The overview has its lists from 900 on.
+    s.win.ui.resize(1100, 700);
     s.win.open(page);
     for (0..3) |_| {
         s.at += std.time.ns_per_s;
@@ -299,9 +301,9 @@ test "names of programs, owners and devices: what does not show is spelled out, 
     }) |row| {
         errdefer std.debug.print("{t} on {t}\n", .{ row[0], row[1] });
         var memory: [zui.elements.size]u8 align(8) = undefined;
-        var one = try zr.Surface.init(a, 720, 480);
+        var one = try zr.Surface.init(a, 1100, 700);
         defer one.deinit(a);
-        var other = try zr.Surface.init(a, 720, 480);
+        var other = try zr.Surface.init(a, 1100, 700);
         defer other.deinit(a);
         // Two that look the same unless they are spelled out.
         try named(row[0], row[1], "a\x16b", &one, &memory);
