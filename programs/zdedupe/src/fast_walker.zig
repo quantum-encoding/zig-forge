@@ -218,30 +218,30 @@ pub const StringStorage = struct {
 // the same minimal wrapper the monorepo uses in async_scheduler/src/sync.zig.
 // ---------------------------------------------------------------------------
 
-const Mutex = struct {
+pub const Mutex = struct {
     inner: libc.pthread_mutex_t = libc.PTHREAD_MUTEX_INITIALIZER,
 
-    fn lock(self: *Mutex) void {
+    pub fn lock(self: *Mutex) void {
         _ = libc.pthread_mutex_lock(&self.inner);
     }
 
-    fn unlock(self: *Mutex) void {
+    pub fn unlock(self: *Mutex) void {
         _ = libc.pthread_mutex_unlock(&self.inner);
     }
 };
 
-const Condition = struct {
+pub const Condition = struct {
     inner: libc.pthread_cond_t = libc.PTHREAD_COND_INITIALIZER,
 
-    fn wait(self: *Condition, mutex: *Mutex) void {
+    pub fn wait(self: *Condition, mutex: *Mutex) void {
         _ = libc.pthread_cond_wait(&self.inner, &mutex.inner);
     }
 
-    fn signal(self: *Condition) void {
+    pub fn signal(self: *Condition) void {
         _ = libc.pthread_cond_signal(&self.inner);
     }
 
-    fn broadcast(self: *Condition) void {
+    pub fn broadcast(self: *Condition) void {
         _ = libc.pthread_cond_broadcast(&self.inner);
     }
 };

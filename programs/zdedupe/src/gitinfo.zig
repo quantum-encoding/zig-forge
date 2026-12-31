@@ -34,9 +34,12 @@ const pstat = @import("pstat.zig");
 const filters = @import("filters.zig");
 const buildrule = @import("buildrule.zig");
 const realpath = @import("realpath.zig");
+const fast_walker = @import("fast_walker.zig");
 
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+pub const Mutex = fast_walker.Mutex;
+const Condition = fast_walker.Condition;
 
 /// Levels below each main root searched for main checkouts.
 pub const main_depth: usize = 4;
@@ -53,6 +56,11 @@ pub const Git = struct {
     exe: []const u8,
     /// `git --version`, when git could be started at all.
     version: ?[]const u8 = null,
+    /// Held while a child is started, by every thread that runs git. macOS
+    /// opens a pipe and marks it close-on-exec in two calls, so a child
+    /// started between them would hold another's pipe open, and two such
+    /// children could wait for each other for ever.
+    starting: *Mutex,
 
     pub const Run = struct {
         ok: bool,
@@ -63,8 +71,8 @@ pub const Git = struct {
     };
 
     /// Finds out whether `exe` runs; strings live in `arena`.
-    pub fn init(gpa: Allocator, io: Io, arena: Allocator, exe: []const u8) Git {
-        var git: Git = .{ .gpa = gpa, .io = io, .exe = exe };
+    pub fn init(gpa: Allocator, io: Io, arena: Allocator, exe: []const u8, starting: *Mutex) Git {
+        var git: Git = .{ .gpa = gpa, .io = io, .exe = exe, .starting = starting };
         if (git.runRaw(arena, null, &.{"--version"})) |r| {
             if (r.ok) git.version = std.mem.trim(u8, r.out, " \n");
         }
@@ -86,11 +94,7 @@ pub const Git = struct {
         argv.appendSlice(arena, &.{ self.exe, "--no-optional-locks", "-c", "core.fsmonitor=false" }) catch return null;
         if (dir) |d| argv.appendSlice(arena, &.{ "-C", d }) catch return null;
         argv.appendSlice(arena, args) catch return null;
-        const result = std.process.run(self.gpa, self.io, .{
-            .argv = argv.items,
-            .stdout_limit = .limited(output_limit),
-            .stderr_limit = .limited(1 << 20),
-        }) catch return null;
+        const result = self.capture(argv.items) catch return null;
         defer self.gpa.free(result.stdout);
         defer self.gpa.free(result.stderr);
         const code: ?u8 = switch (result.term) {
@@ -103,6 +107,35 @@ pub const Git = struct {
             .out = arena.dupe(u8, std.mem.trimEnd(u8, result.stdout, "\n")) catch return null,
             .err = arena.dupe(u8, std.mem.trim(u8, result.stderr, " \n")) catch return null,
         };
+    }
+
+    /// `std.process.run`, with the start alone under `starting`.
+    fn capture(self: *const Git, argv: []const []const u8) !std.process.RunResult {
+        const io = self.io;
+        var child = child: {
+            self.starting.lock();
+            defer self.starting.unlock();
+            break :child try std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
+        };
+        defer child.kill(io);
+
+        var buffer: Io.File.MultiReader.Buffer(2) = undefined;
+        var reader: Io.File.MultiReader = undefined;
+        reader.init(self.gpa, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+        defer reader.deinit();
+        while (reader.fill(64, .none)) |_| {
+            if (reader.reader(0).buffered().len > output_limit) return error.StreamTooLong;
+            if (reader.reader(1).buffered().len > 1 << 20) return error.StreamTooLong;
+        } else |err| switch (err) {
+            error.EndOfStream => {},
+            else => |e| return e,
+        }
+        try reader.checkAnyError();
+
+        const term = try child.wait(io);
+        const stdout = try reader.toOwnedSlice(0);
+        errdefer self.gpa.free(stdout);
+        return .{ .stdout = stdout, .stderr = try reader.toOwnedSlice(1), .term = term };
     }
 };
 
@@ -369,15 +402,49 @@ pub const Facts = struct {
     reasons: []const []const u8 = &.{},
 };
 
-/// Reads the checkout around `project` and judges it. `cache` maps a
-/// toplevel to its checkout, so a repository holding several projects is
-/// read once.
+/// Checkouts by toplevel, shared by the threads that inspect projects: a
+/// repository holding several is read once, by whichever asks first, and the
+/// others wait for its answer.
+pub const Checkouts = struct {
+    mutex: Mutex = .{},
+    ready: Condition = .{},
+    read: std.StringHashMapUnmanaged(Slot) = .empty,
+
+    const Slot = union(enum) { reading, done: Checkout, failed: anyerror };
+
+    fn get(self: *Checkouts, git: *const Git, arena: Allocator, toplevel: []const u8, index: *const MainIndex) !Checkout {
+        {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            while (true) {
+                const slot = try self.read.getOrPut(arena, toplevel);
+                if (!slot.found_existing) {
+                    slot.value_ptr.* = .reading;
+                    break;
+                }
+                switch (slot.value_ptr.*) {
+                    .reading => self.ready.wait(&self.mutex),
+                    .done => |c| return c,
+                    .failed => |err| return err,
+                }
+            }
+        }
+        const answer = readCheckout(git, arena, toplevel, index);
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.read.getPtr(toplevel).?.* = if (answer) |c| .{ .done = c } else |err| .{ .failed = err };
+        self.ready.broadcast();
+        return answer;
+    }
+};
+
+/// Reads the checkout around `project` and judges it.
 pub fn inspect(
     git: *const Git,
     arena: Allocator,
     project: []const u8,
     index: *const MainIndex,
-    cache: *std.StringHashMapUnmanaged(Checkout),
+    checkouts: *Checkouts,
 ) Facts {
     var facts: Facts = .{};
     const top = git.run(arena, project, &.{ "rev-parse", "--show-toplevel" }) orelse {
@@ -407,16 +474,10 @@ pub fn inspect(
             }
         }
     }
-    if (cache.get(toplevel)) |c| {
-        facts.checkout = c;
-        return judged(arena, facts);
-    }
-    const c = readCheckout(git, arena, toplevel, index) catch |err| {
+    facts.checkout = checkouts.get(git, arena, toplevel, index) catch |err| {
         facts.err = @errorName(err);
         return judged(arena, facts);
     };
-    cache.put(arena, toplevel, c) catch {};
-    facts.checkout = c;
     return judged(arena, facts);
 }
 
@@ -722,15 +783,16 @@ fn sh(arena: Allocator, dir: []const u8, args: []const []const u8) !void {
 }
 
 fn verdictOf(git: *const Git, arena: Allocator, dir: []const u8, index: *const MainIndex) Facts {
-    var cache: std.StringHashMapUnmanaged(Checkout) = .empty;
-    return inspect(git, arena, realPath(arena, dir).?, index, &cache);
+    var checkouts: Checkouts = .{};
+    return inspect(git, arena, realPath(arena, dir).?, index, &checkouts);
 }
 
 test "verdicts: clean copies, local changes, unpushed commits, worktrees, non-repositories" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const git = Git.init(testing.allocator, testing.io, a, "git");
+    var starting: Mutex = .{};
+    const git = Git.init(testing.allocator, testing.io, a, "git", &starting);
     if (!git.available()) return error.SkipZigTest;
 
     var scratch = try Scratch.init(testing.allocator, "gitinfo");
@@ -867,6 +929,70 @@ test "verdicts: clean copies, local changes, unpushed commits, worktrees, non-re
 test "a missing git is reported, not guessed around" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
-    const git = Git.init(testing.allocator, testing.io, arena_state.allocator(), "/nonexistent/zdedupe/git");
+    var starting: Mutex = .{};
+    const git = Git.init(testing.allocator, testing.io, arena_state.allocator(), "/nonexistent/zdedupe/git", &starting);
     try testing.expect(!git.available());
+}
+
+test "projects asked about on several threads get the answers one thread gives" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    var starting: Mutex = .{};
+    const git = Git.init(testing.allocator, testing.io, a, "git", &starting);
+    if (!git.available()) return error.SkipZigTest;
+
+    var scratch = try Scratch.init(testing.allocator, "gitinfo-threads");
+    defer scratch.deinit();
+    // Four projects to a repository, and two folders in none.
+    var dirs: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (0..4) |r| {
+        const repo = try std.fmt.allocPrint(a, "r{d}", .{r});
+        try scratch.makeDir(repo);
+        for (0..4) |p| {
+            const rel = try std.fmt.allocPrint(a, "{s}/p{d}", .{ repo, p });
+            try scratch.makeDir(rel);
+            try scratch.writeFile(try std.fmt.allocPrint(a, "{s}/f", .{rel}), "x");
+            try dirs.append(a, realPath(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ scratch.path, rel })).?);
+        }
+        try sh(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ scratch.path, repo }), &.{ "init", "-q" });
+    }
+    for ([_][]const u8{ "x0", "x1" }) |rel| {
+        try scratch.makeDir(rel);
+        try dirs.append(a, realPath(a, try std.fmt.allocPrint(a, "{s}/{s}", .{ scratch.path, rel })).?);
+    }
+
+    const index: MainIndex = .{};
+    const Asker = struct {
+        git: *const Git,
+        arena: Allocator,
+        index: *const MainIndex,
+        dirs: []const []const u8,
+        out: []Facts,
+        checkouts: Checkouts = .{},
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(self: *@This()) void {
+            while (true) {
+                const i = self.next.fetchAdd(1, .monotonic);
+                if (i >= self.dirs.len) return;
+                self.out[i] = inspect(self.git, self.arena, self.dirs[i], self.index, &self.checkouts);
+            }
+        }
+    };
+    var answers: [2][]Facts = undefined;
+    for (&answers, [_]usize{ 0, 7 }) |*out, extra| {
+        out.* = try a.alloc(Facts, dirs.items.len);
+        var asker: Asker = .{ .git = &git, .arena = a, .index = &index, .dirs = dirs.items, .out = out.* };
+        const threads = try a.alloc(std.Thread, extra);
+        for (threads) |*t| t.* = try std.Thread.spawn(.{}, Asker.work, .{&asker});
+        asker.work();
+        for (threads) |t| t.join();
+        try testing.expectEqual(@as(usize, 4), asker.checkouts.read.count());
+    }
+    for (answers[0], answers[1], 0..) |one, many, i| {
+        try testing.expectEqual(i < 16, one.checkout != null);
+        if (one.checkout) |c| try testing.expectEqual(@as(u64, 4), c.uncommitted);
+        try testing.expectEqualDeep(one, many);
+    }
 }

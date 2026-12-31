@@ -525,7 +525,8 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
         if (b.project) |p| b.project = renumber[p];
     }
 
-    const git = gitinfo.Git.init(gpa, io, a, opts.git_exe);
+    var starting: gitinfo.Mutex = .{};
+    const git = gitinfo.Git.init(gpa, io, a, opts.git_exe, &starting);
     report.git_version = git.version;
     if (opts.monitor) |m| m.enter(.checking, found.items.len + if (git.available()) sorted.len else 0);
 
@@ -535,16 +536,7 @@ pub fn scan(gpa: Allocator, io: Io, opts: Options) !Report {
     // --- git -------------------------------------------------------------------
     if (git.available()) {
         const index = gitinfo.MainIndex.build(a, report.main_roots);
-        var cache: std.StringHashMapUnmanaged(gitinfo.Checkout) = .empty;
-        for (sorted) |*p| {
-            if (cancelled(opts.monitor)) return error.Cancelled;
-            if (opts.monitor) |m| m.begin(0, p.path);
-            p.facts = gitinfo.inspect(&git, a, p.path, &index, &cache);
-            if (opts.monitor) |m| {
-                m.end(0);
-                _ = m.done.fetchAdd(1, .monotonic);
-            }
-        }
+        try inspectProjects(a, opts, &git, &index, sorted);
     }
 
     report.build_dirs = found.items;
@@ -1032,6 +1024,48 @@ fn checkFolders(gpa: Allocator, opts: Options, now: i64, dirs: []BuildDir) !void
 
     for (dirs, ages) |*b, age| b.trash = judge(opts, now, b, age);
 }
+
+/// What git says of every project. Each takes a dozen or more git calls one
+/// after another, so several projects are asked about at a time.
+fn inspectProjects(arena: Allocator, opts: Options, git: *const gitinfo.Git, index: *const gitinfo.MainIndex, projects: []Project) !void {
+    const Inspector = struct {
+        arena: Allocator,
+        monitor: ?*types.Monitor,
+        git: *const gitinfo.Git,
+        index: *const gitinfo.MainIndex,
+        projects: []Project,
+        checkouts: gitinfo.Checkouts = .{},
+        next: std.atomic.Value(usize) = .init(0),
+
+        fn work(self: *@This(), worker: usize) void {
+            while (!cancelled(self.monitor)) {
+                const i = self.next.fetchAdd(1, .monotonic);
+                if (i >= self.projects.len) return;
+                const p = &self.projects[i];
+                if (self.monitor) |m| m.begin(worker, p.path);
+                p.facts = gitinfo.inspect(self.git, self.arena, p.path, self.index, &self.checkouts);
+                if (self.monitor) |m| {
+                    m.end(worker);
+                    _ = m.done.fetchAdd(1, .monotonic);
+                }
+            }
+        }
+    };
+    if (projects.len == 0) return;
+    var inspector: Inspector = .{ .arena = arena, .monitor = opts.monitor, .git = git, .index = index, .projects = projects };
+    var threads: [max_inspectors - 1]std.Thread = undefined;
+    const wanted: usize = if (opts.threads != 0) opts.threads else std.Thread.getCpuCount() catch 4;
+    var spawned: usize = 0;
+    while (spawned < @min(wanted, max_inspectors, projects.len) - 1) : (spawned += 1) {
+        threads[spawned] = std.Thread.spawn(.{}, Inspector.work, .{ &inspector, spawned + 1 }) catch break;
+    }
+    inspector.work(0);
+    for (threads[0..spawned]) |t| t.join();
+    if (cancelled(opts.monitor)) return error.Cancelled;
+}
+
+/// `git status` reads a repository on several threads of its own.
+const max_inspectors = 8;
 
 /// Each reader holds a descriptor for every level it is down.
 const max_readers = 16;
@@ -2597,7 +2631,8 @@ test "clean with git: verdicts for each checkout and the project of each build f
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
-    const git = gitinfo.Git.init(testing.allocator, testing.io, a, "git");
+    var starting: gitinfo.Mutex = .{};
+    const git = gitinfo.Git.init(testing.allocator, testing.io, a, "git", &starting);
     if (!git.available()) return error.SkipZigTest;
     var f = try Fixture.init(a, "clean-git");
     defer f.deinit();
