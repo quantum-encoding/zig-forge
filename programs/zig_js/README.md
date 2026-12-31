@@ -51,7 +51,7 @@ An embedder with objects of its own, such as a browser's document, has these bes
   expressions, BigInt arithmetic. When the budget runs out, or `interrupt` returns true, the
   script ends with `error.Terminated`. Work that cannot stop half-way (one collection, one
   BigInt operation, one copy) is charged before or after it, so a script can overrun by one
-  such step. `tools/cost.zig` times 143 hostile one-line scripts under a fixed budget.
+  such step. `tools/cost.zig` times 163 hostile one-line scripts under a fixed budget.
 - The memory limit covers everything the runtime allocates. Passing it ends the script with
   `error.OutOfMemory`, which it cannot catch; so does a regular expression whose backtracking
   needs more. The runtime stays sound and can be used again or destroyed.
