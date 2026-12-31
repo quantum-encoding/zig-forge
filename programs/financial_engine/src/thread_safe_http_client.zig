@@ -1,6 +1,6 @@
 // Thread-Safe HTTP Client Architecture
 // Each thread/tenant gets its own complete HTTP client instance
-// This prevents the segfault issue identified in CRITICAL_THREAD_SAFETY_ANALYSIS.md
+// std.http.Client may open connections from several threads, but a request belongs to one
 
 const std = @import("std");
 const http = std.http;

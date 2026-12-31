@@ -78,7 +78,7 @@ typedef enum {
  *
  * All rate limits are per-second.
  * All decimal values (position, spread, edge) are in i128 fixed-point
- * with 6 decimal places (1_000_000 = 1.0).
+ * with 9 decimal places (1_000_000_000 = 1.0).
  */
 typedef struct {
     uint32_t max_order_rate;         /* Orders per second limit */
@@ -88,9 +88,9 @@ typedef struct {
     bool     enable_logging;         /* Enable debug logging */
 
     /* Default strategy parameters */
-    __int128 max_position_value;     /* Max position in fixed-point (µ units) */
-    __int128 max_spread_value;       /* Max spread in fixed-point (µ units) */
-    __int128 min_edge_value;         /* Min edge in fixed-point (µ units) */
+    __int128 max_position_value;     /* Max position in fixed-point (9 decimals) */
+    __int128 max_spread_value;       /* Max spread in fixed-point (9 decimals) */
+    __int128 min_edge_value;         /* Min edge in fixed-point (9 decimals) */
     uint32_t tick_window;            /* Tick window for strategy */
 
     /* Executor selection */
@@ -126,15 +126,15 @@ typedef enum {
  *
  * Borrow semantics:
  * - symbol_ptr must remain valid during hft_process_tick() call
- * - All decimal values are i128 fixed-point with 6 decimal places
+ * - All decimal values are i128 fixed-point with 9 decimal places
  */
 typedef struct {
     const uint8_t* symbol_ptr;    /* Pointer to symbol string (NOT null-terminated) */
     uint32_t       symbol_len;    /* Length of symbol string (max 32) */
-    __int128       bid_value;     /* Bid price (fixed-point, 6 decimals) */
-    __int128       ask_value;     /* Ask price (fixed-point, 6 decimals) */
-    __int128       bid_size_value;/* Bid size (fixed-point, 6 decimals) */
-    __int128       ask_size_value;/* Ask size (fixed-point, 6 decimals) */
+    __int128       bid_value;     /* Bid price (fixed-point, 9 decimals) */
+    __int128       ask_value;     /* Ask price (fixed-point, 9 decimals) */
+    __int128       bid_size_value;/* Bid size (fixed-point, 9 decimals) */
+    __int128       ask_size_value;/* Ask size (fixed-point, 9 decimals) */
     int64_t        timestamp;     /* Unix timestamp (seconds) */
     uint64_t       sequence;      /* Sequence number (for ordering) */
 } HFT_MarketTick;
@@ -246,8 +246,8 @@ void hft_engine_destroy(HFT_Engine* engine);
  *   HFT_MarketTick tick = {
  *       .symbol_ptr = (const uint8_t*)"BTCUSD",
  *       .symbol_len = 6,
- *       .bid_value = 50000000000,  // $50,000.00
- *       .ask_value = 50001000000,  // $50,001.00
+ *       .bid_value = (__int128)50000 * 1000000000,  // $50,000.00
+ *       .ask_value = (__int128)50001 * 1000000000,  // $50,001.00
  *       ...
  *   };
  *   HFT_Error err = hft_process_tick(engine, &tick);
@@ -259,7 +259,8 @@ HFT_Error hft_process_tick(HFT_Engine* engine, const HFT_MarketTick* tick);
  * ============================================================================ */
 
 /**
- * Get the next trading signal (non-blocking).
+ * Get the next signal that hft_push_signal() queued (non-blocking). The strategy's
+ * own signals are not queued.
  *
  * Parameters:
  *   engine     - Engine handle (must not be NULL)

@@ -24,8 +24,13 @@ A plain `zig build` makes these too, and needs ZeroMQ, libwebsockets and mbedTLS
 | `real-hft-system` | Runs a strategy on Alpaca's data and prints its signals; it has no way to send orders |
 | `signal-broadcast` | Sends or receives signals over ZeroMQ: `server` or `client` |
 
-`trading-api-test` reads `ALPACA_API_KEY` and `ALPACA_API_SECRET` from the environment. `real-hft-system`
-takes them from the file given with `--config`; `config/` has examples.
+`trading-api-test` and `real-hft-system` read `ALPACA_API_KEY` and `ALPACA_API_SECRET` from the environment.
+
+`real-hft-system` also needs `--config FILE`; `config/us_tech_regular.json` is an example. It wants at least one symbol.
+`ALPACA_PAPER_TRADING`, if set, goes before the file's `paper_trading`: `true` is the paper account, anything else the
+live one. These settings are read but change nothing: `enable_live_trading`, `min_profit_threshold`,
+`position_sizing_pct`, `min_order_size`, `max_order_size`, `enable_short_selling`, `use_market_orders`,
+`risk_check_interval_ms` and `order_timeout_ms`.
 
 ## What does not work
 
@@ -33,7 +38,7 @@ takes them from the file given with `--config`; `config/` has examples.
 repository; `start` fails for that reason. `deployment/` describes the same service, and its
 Dockerfile does not build.
 
-Most files in `docs/` are notes from the time of writing and describe plans as well as code.
+The full library sends no orders: its ZeroMQ executor is not connected, and asking for it gives paper trading.
 
 ## License
 
