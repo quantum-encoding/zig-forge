@@ -19,6 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
 C, G, I, A, K, L, P, R, H = ("src/%s.zig" % n for n in ("compositor", "gpu", "input", "access", "keymap", "login", "panel", "arrange", "chrome"))
+Q = "src/question.zig"
 
 
 def m(id, what, file, find, replace=""):
@@ -277,6 +278,17 @@ MUTATIONS = [
     m("large-off", "its close button is beyond the edge", C, "            w.x = @min(w.x, scr.w - m.border - @as(i32, @intCast(fits_w)));\n"),
     m("large-low", "its lower end is beyond the edge", C, "            w.y = @min(w.y, scr.h - m.border - @as(i32, @intCast(fits_h)));\n"),
     m("large-min", "it is told a size it cannot have", C, "limit(@min(w.w, scr.w - 2 * m.border), w.min.width,", "limit(@min(w.w, scr.w - 2 * m.border), 0,"),
+    # ---- the seat's question ----
+    m("ask-early", "what was typed before a question opened answers it", Q, "    busy: bool = true,", "    busy: bool = false,"),
+    m("ask-kept", "letters typed before it are in the password", Q, "        if (self.busy) return true;\n        if (k.sym != sym.escape)", "        if (k.sym != sym.escape)"),
+    m("ask-focus", "a click before it takes the keys from the password", Q, "        self.ui.setFocus(self.password.widget());\n    }\n\n    fn submit", "    }\n\n    fn submit"),
+    m("ask-left", "the password stays in the field after a no", Q, "        self.password.setText(\"\");\n        self.on_cancel(self.ctx);", "        self.on_cancel(self.ctx);"),
+    m("ask-sent", "the password stays in the field once it is sent", Q, "        self.password.setText(\"\");\n        self.say(\"Checking\"", "        self.say(\"Checking\""),
+    m("ask-again", "there can be two noes", Q, "        if (self.busy) return;\n        self.busy = true;\n        self.password", "        self.busy = true;\n        self.password"),
+    m("ask-cut", "a program's file is cut where the line ends", Q, "            if (self.fits(x[1]) != x[1].len) return error.TooLong;\n", ""),
+    m("ask-text", "a program's file can look like another's", Q, "if (c < ' ' or c > '~') return false;", "if (c < ' ') return false;"),
+    m("ask-control", "it can have control characters", Q, "if (c < ' ' or c > '~') return false;", "if (c > '~') return false;"),
+    m("ask-empty", "no password is one", Q, "        if (self.password.text().len == 0) return ui.setFocus(self.password.widget());\n", "        _ = ui;\n"),
     # ---- the display given to another program ----
     m("pause-click", "a button that is held at a pause is let go where it is", C, "const away = -(1 << 24);", "const away = 5;"),
     m("pause-button", "a client's button stays down through a pause", C, "for (0..input_mod.key_count) |code| if (c.buttons.isSet(@intCast(code))) {\n                    const serial", "for (0..0) |code| if (c.buttons.isSet(@intCast(code))) {\n                    const serial"),

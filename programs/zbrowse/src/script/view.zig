@@ -185,6 +185,11 @@ pub const View = struct {
         v.arrivals += 1;
     }
 
+    pub fn isFresh(v: *const View) bool {
+        const s = v.seen orelse return false;
+        return s[0] == v.world.version and s[1] == v.arrivals;
+    }
+
     /// The page as it is now, laid out.
     pub fn fresh(v: *View) !*Page {
         // Nothing that is asked in the middle of a layout may start another: it would take the
@@ -205,9 +210,11 @@ pub const View = struct {
         v.world.enter();
         defer v.world.rt.leave();
         try v.scan();
+        v.world.motion.still = null;
         try v.page.layout(v.options);
         v.world.steps +%= v.page.doc.nodes.items.len + v.page.styles.steps;
         v.layouts += 1;
+        try v.world.motion.compare(v.world, v.page);
         try v.measure();
         v.seen = now;
         return v.page;
