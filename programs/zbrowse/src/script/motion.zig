@@ -127,6 +127,8 @@ const Before = struct {
     print: Print,
     /// Of the names of its animations, 0 for none.
     animations: u64,
+    /// Of their times.
+    timing: u32,
     /// Its own `display` is not `none`.
     shown: bool,
     round: u32,
@@ -139,8 +141,12 @@ const Move = struct {
     prop: ?u8,
     /// What the events call it. Owned.
     name: []const u8,
-    /// Without the delay.
+    /// The delay is over.
     began: f64,
+    /// Before the delay.
+    set: f64,
+    /// How long it had gone on, delay included, when it was paused.
+    held: ?f64 = null,
     /// Of one round.
     length: f64,
     rounds: f64 = 1,
@@ -148,6 +154,7 @@ const Move = struct {
     round: ?f64 = null,
 
     fn due(m: *const Move) f64 {
+        if (m.held != null) return std.math.inf(f64);
         const n = m.round orelse return m.began;
         return m.began + m.length * @min(n + 1, m.rounds);
     }
@@ -203,7 +210,7 @@ pub const Motion = struct {
         for (p.styles.of, m.gens.items, 0..) |maybe, gen, i| {
             const s = maybe orelse continue;
             const ref = w.doc.ref(@intCast(i));
-            if (ref.gen == gen) try m.before.put(w.a, ref, .{ .print = printOf(s), .animations = 0, .shown = s.display != .none, .round = m.round });
+            if (ref.gen == gen) try m.before.put(w.a, ref, .{ .print = printOf(s), .animations = 0, .timing = 0, .shown = s.display != .none, .round = m.round });
         }
     }
 
@@ -215,9 +222,8 @@ pub const Motion = struct {
         // Without a transition anywhere there is nothing to remember.
         if (!some and m.moves.items.len == 0 and !p.styles.may_move) {
             m.before.clearRetainingCapacity();
-            m.gens.clearRetainingCapacity();
-            try m.gens.ensureUnusedCapacity(w.a, p.styles.of.len);
-            for (0..p.styles.of.len) |i| m.gens.appendAssumeCapacity(w.doc.get(@intCast(i)).gen);
+            try m.gens.resize(w.a, p.styles.of.len);
+            for (m.gens.items, 0..) |*g, i| g.* = w.doc.get(@intCast(i)).gen;
             m.still = p;
             return;
         }
@@ -237,15 +243,17 @@ pub const Motion = struct {
                     for (o.print, print, 0..) |a, b, k| if (a != b) try c.changed(ref, s, @intCast(k), a != 0 and b != 0);
             };
             var running: u64 = 0;
+            var timing: u32 = 0;
             if (s.moves) |x| if (x.animates() and c.rendered(id, false)) {
                 running = x.key();
+                timing = timingOf(x);
                 if (running != if (old) |o| o.animations else 0) {
                     try c.cancel(ref);
                     try c.animate(ref, x);
-                }
+                } else if (timing != old.?.timing) c.retime(ref, x);
             };
             if (running == 0) if (old) |o| if (o.animations != 0) try c.cancel(ref);
-            try m.before.put(w.a, ref, .{ .print = print, .animations = running, .shown = s.display != .none, .round = m.round });
+            try m.before.put(w.a, ref, .{ .print = print, .animations = running, .timing = timing, .shown = s.display != .none, .round = m.round });
         }
         // What has left the page, or is shown no more, moves no more.
         var i: usize = 0;
@@ -305,8 +313,8 @@ pub const Motion = struct {
             if (x.due() > now) return;
             try m.tell(w, x, .transitionstart, 0);
             x.round = 0;
-            const last = m.untold.pop().?;
-            return m.untold.insertAssumeCapacity(0, last);
+            // To the front.
+            return std.mem.rotate(Tell, m.untold.items, m.untold.items.len - 1);
         };
     }
 
@@ -336,6 +344,13 @@ pub const Motion = struct {
         try m.untold.append(w.a, .{ .node = x.node, .kind = kind, .name = name, .elapsed = elapsed });
     }
 };
+
+fn timingOf(moves: *const style.Moves) u32 {
+    var h: std.hash.Wyhash = .init(0);
+    var it = moves.animations();
+    while (it.next()) |a| mix(&h, .{ a.length, a.delay, a.rounds, a.paused });
+    return @truncate(h.final());
+}
 
 const Compare = struct {
     m: *Motion,
@@ -368,16 +383,31 @@ const Compare = struct {
         if (!can) return;
         const t = (s.moves orelse return).transitionOf(names[prop]) orelse return;
         if (!(@max(t.length, 0) + t.delay > 0)) return;
-        try c.start(.{ .node = node, .prop = prop, .name = t.name, .began = c.now + t.delay, .length = @max(0, t.length) });
+        try c.start(.{ .node = node, .prop = prop, .name = t.name, .set = c.now, .began = c.now + t.delay, .length = @max(0, t.length) });
     }
 
     fn animate(c: *const Compare, node: dom.Ref, moves: *const style.Moves) error{OutOfMemory}!void {
         var it = moves.animations();
         while (it.next()) |a| {
-            if (a.paused or !c.p.styles.hasFrames(a.name)) continue;
+            if (!c.p.styles.hasFrames(a.name)) continue;
             // Without a length its events come one after the other at once.
-            try c.start(.{ .node = node, .prop = null, .name = a.name, .began = c.now + a.delay, .length = @max(0, a.length), .rounds = if (a.length > 0) a.rounds else 1 });
+            try c.start(.{ .node = node, .prop = null, .name = a.name, .set = c.now, .held = if (a.paused) 0 else null, .began = c.now + a.delay, .length = @max(0, a.length), .rounds = if (a.length > 0) a.rounds else 1 });
         }
+    }
+
+    /// The animations are the ones they were, with other times, or paused, or going again.
+    fn retime(c: *const Compare, node: dom.Ref, moves: *const style.Moves) void {
+        c.w.steps +%= c.m.moves.items.len;
+        for (c.m.moves.items) |*x| if (x.prop == null and std.meta.eql(x.node, node)) {
+            var it = moves.animations();
+            while (it.next()) |a| if (std.mem.eql(u8, a.name, x.name)) {
+                if (x.held) |h| x.set = c.now - h;
+                x.held = if (a.paused) c.now - x.set else null;
+                x.began = x.set + a.delay;
+                x.length = @max(0, a.length);
+                x.rounds = if (a.length > 0) a.rounds else 1;
+            };
+        };
     }
 
     fn start(c: *const Compare, x: Move) error{OutOfMemory}!void {

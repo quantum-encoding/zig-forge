@@ -1149,6 +1149,21 @@ test "the first transition of a page, written with what it moves" {
     try l.expect("transitionrun a opacity|");
 }
 
+test "a running animation takes new times, and waits while it is paused" {
+    const l = try Live.serve("<!doctype html><style>@keyframes k{to{left:0}}p{animation:k 100ms 2}#b{animation-play-state:paused}</style><p id=a>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>for (const t of ['start', 'iteration', 'end', 'cancel']) document.addEventListener('animation' + t, e => log(t, e.target.id, e.elapsedTime));
+        \\const see = () => document.body.offsetWidth, a = $('a').style, b = $('b').style; see();
+        \\setTimeout(() => { a.animationDelay = '-100ms'; see() }, 10); setTimeout(() => { a.animationPlayState = 'paused'; b.animationPlayState = 'running'; see() }, 50);
+        \\setTimeout(() => { a.animationPlayState = 'running'; see() }, 500)</script>
+    , &.{});
+    defer l.close();
+    for ([_]struct { f64, []const u8 }{ .{ 0, "start a 0|" }, .{ 10, "iteration a 0.1|" }, .{ 50, "start b 0|" }, .{ 149, "" }, .{ 150, "iteration b 0.1|" }, .{ 250, "end b 0.2|" }, .{ 500, "" }, .{ 549, "" }, .{ 550, "end a 0.2|" } }) |x| {
+        l.clock = x[0];
+        l.run();
+        try l.expect(x[1]);
+    }
+}
+
 test "a transition ends early when its element goes, hides, or changes once more" {
     const l = try Live.serve(motion_page ++
         \\<script>const a = $('a'), b = $('b'), c = $('c'); see(); a.className = 'on'; see(); a.style.opacity = .5; see(); a.style.display = 'none'; see(); a.className = ''; a.style.display = ''; see();
