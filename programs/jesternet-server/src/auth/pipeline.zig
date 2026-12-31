@@ -266,7 +266,7 @@ pub fn authorize(
 /// Does the token's repo binding allow access to (owner, name)?
 ///
 /// Three forms supported:
-///   - `*` (or empty)  → matches everything
+///   - `*`             → matches everything
 ///   - `owner/*`       → matches any repo owned by `owner`
 ///   - `owner/name`    → exact match
 ///
@@ -280,7 +280,7 @@ pub fn authorize(
 /// drift (any auth case asserting `owner/*` matches would FAIL against
 /// the current Workers reference until that fix lands).
 pub fn repoPatternMatches(pattern: []const u8, owner: []const u8, name: []const u8) bool {
-    if (pattern.len == 0 or std.mem.eql(u8, pattern, "*")) return true;
+    if (std.mem.eql(u8, pattern, "*")) return true;
 
     // Owner-scoped glob: "{owner}/*"
     if (std.mem.endsWith(u8, pattern, "/*")) {
@@ -377,7 +377,7 @@ test "no auth header → 401 missing" {
 test "repoPatternMatches: wildcard" {
     try std.testing.expect(repoPatternMatches("*", "jak", "foo"));
     try std.testing.expect(repoPatternMatches("*", "anyone", "anything"));
-    try std.testing.expect(repoPatternMatches("", "jak", "foo")); // empty == wildcard
+    try std.testing.expect(!repoPatternMatches("", "jak", "foo"));
 }
 
 test "repoPatternMatches: exact owner/name" {
