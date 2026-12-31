@@ -26,6 +26,9 @@ test "the system: processors, memory, time since boot" {
     const c = proc.cpu(text).?;
     try expect(c.busy == 19086961 + 8322771 + 2875751 + 217611 + 68330 and c.all == c.busy + 50832668 + 209389);
     try expect(proc.cpus(text) == 2);
+    // One processor, by the same rule: waiting for a disk is not work.
+    const n, const one = proc.core("cpu1 1049456 669223 181432 3167841 11623 14378 5874 0 56399 184201").?;
+    try expect(n == 1 and one.?.busy == 1049456 + 669223 + 181432 + 14378 + 5874 and one.?.all == one.?.busy + 3167841 + 11623);
     // Not counted is not idle.
     try expect(proc.cpu("cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\n") == null);
     const m = proc.memory("MemTotal:       65592616 kB\nMemFree:         7588104 kB\nMemAvailable:   41627312 kB\nBuffers:          988204 kB\n").?;
