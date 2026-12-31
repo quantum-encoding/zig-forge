@@ -84,7 +84,7 @@ fn skipSpace(s: string.View, at: usize) usize {
 fn decode(rt: *Runtime, s: string.View, o: Options, most: usize, out: *std.ArrayList(u8)) Error!Read {
     var r: Read = .{};
     if (most == 0) return r;
-    try rt.tick(s.len() / 8);
+    try rt.tick(s.len() / 2);
     var chunk: u32 = 0;
     var n: u8 = 0;
     var i: usize = 0;
@@ -142,7 +142,7 @@ fn last(rt: *Runtime, chunk: u32, n: u8, out: *std.ArrayList(u8)) Error!void {
 /// FromHex.
 fn unhex(rt: *Runtime, s: string.View, most: usize, out: *std.ArrayList(u8)) Error!Read {
     if (s.len() % 2 != 0) return .{ .bad = true };
-    try rt.tick(s.len() / 8);
+    try rt.tick(s.len() / 2);
     var i: usize = 0;
     while (i < s.len() and out.items.len < most) : (i += 2) {
         const a: u32 = lexer.hexDigit(s.at(i)) orelse return .{ .read = i, .bad = true };
@@ -196,7 +196,7 @@ fn to_(rt: *Runtime, c: *const Call) Error!Value {
     const t = try thisArray(rt, c);
     const o: Options = if (hex) .{} else try .of(rt, c.arg(0), true);
     const b = try bytesOf(rt, t);
-    try rt.tick(b.len / 8);
+    try rt.tick(b.len);
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(rt.gpa);
     if (hex) {
