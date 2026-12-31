@@ -44,5 +44,5 @@ Nobody in this repository but `zig_socket`, whose WebSocket part has no user eit
 ## Not looked at
 
 - TLS below `wss://`, which is `std.crypto.tls`, and `std.http` beyond what is said above.
-- Time limits: there are none, and a server that says nothing holds the caller of `receive`.
+- Time limits: there were none. `Client.timeout_ms` came on 31 December 2026, with tests in `client.zig`.
 - `zig_socket/src/tcp.zig`, and speed.

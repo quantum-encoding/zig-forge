@@ -39,3 +39,5 @@ Each row breaks one check in the source; `red` means that `zig build test` then 
 | `src/client.zig` | close not answered | red |
 | `src/client.zig` | server not told of an error | red |
 | `src/client.zig` | connection kept after an error | red |
+| `src/client.zig` | no end to waiting | red (does not end) |
+| `src/client.zig` | connect has no time limit | red (does not end) |
