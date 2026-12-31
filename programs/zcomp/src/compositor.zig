@@ -305,6 +305,31 @@ pub const Compositor = struct {
         return c;
     }
 
+    /// Whoever names a window by its number may mean one that has ended since: no other window gets that number
+    /// until 2^32 have been made, and none has 0 or that of a window that is still there.
+    fn nextNumber(c: *Compositor) u32 {
+        while (true) {
+            c.numbers +%= 1;
+            if (c.numbers == 0) continue;
+            for (c.stack.items) |w| {
+                if (w.number == c.numbers) break;
+            } else return c.numbers;
+        }
+    }
+
+    /// The window with this `number`, above the others and with the keyboard: for the process that runs
+    /// this. A client has no way to ask for it. False: there is no such window, or it shows nothing.
+    pub fn activate(c: *Compositor, number: u32) bool {
+        for (c.stack.items) |w| if (w.number == number and w.dock == null and w.mapped() and !w.client.doomed) {
+            // A program that is still starting does not take it away again.
+            c.launch = null;
+            c.raise(w);
+            c.setFocus(w);
+            return true;
+        };
+        return false;
+    }
+
     /// Another keyboard layout from the next key on; null: "us".
     pub fn setLayout(c: *Compositor, layout: ?*const keymap.Layout) void {
         c.opts.layout = layout;
@@ -602,8 +627,7 @@ pub const Compositor = struct {
                 try cl.windows.ensureUnusedCapacity(c.allocator, 1);
                 const w = try c.allocator.create(Window);
                 errdefer c.allocator.destroy(w);
-                c.numbers +%= 1;
-                w.* = .{ .client = cl, .id = m.new_id, .number = c.numbers };
+                w.* = .{ .client = cl, .id = m.new_id, .number = c.nextNumber() };
                 try c.stack.insert(c.allocator, c.stackTop(), w);
                 cl.windows.putAssumeCapacity(m.new_id, w);
                 // The panel's is told its size when it docks.

@@ -1476,6 +1476,65 @@ test "panel: where there is none, nobody can make themselves it" {
     try expect(w.comp.dock == null);
 }
 
+test "activate: a window by its number, but no panel and none that shows nothing" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const comp = &t.w.comp;
+    const a = t.a.win(1);
+    const b = t.b.win(1);
+    try expect(comp.focused == b);
+    t.a.clear();
+    t.b.clear();
+    try expect(comp.activate(a.number));
+    try t.w.step();
+    try expect(comp.focused == a);
+    // Above the other, and under the panel.
+    try expectEqual(a, comp.stack.items[comp.stack.items.len - 2]);
+    try expect(t.a.count(.focus_in) == 1 and t.b.count(.focus_out) == 1);
+    try t.w.expectWhole();
+    // Once more changes nothing.
+    try expect(comp.activate(a.number));
+    try t.w.step();
+    try expect(comp.focused == a and t.a.count(.focus_in) == 1);
+
+    try t.b.send(0, .{ .window_create = .{ .new_id = 9 } });
+    for ([_]u32{ 0, t.panel.win(1).number, t.b.win(9).number, 99999 }) |n| try expect(!comp.activate(n));
+    try expect(comp.focused == a);
+}
+
+test "activate: the number of a window that has ended is no other window's" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const comp = &t.w.comp;
+    const ended = t.a.win(1).number;
+    try t.a.send(1, .window_destroy);
+    _ = try t.a.window(2, 40, 40, red);
+    try t.click(t.b);
+    try expect(t.a.win(2).number != ended);
+    try expect(!comp.activate(ended));
+    try expect(comp.focused == t.b.win(1));
+    // After the last number there is no 0, and none that is taken.
+    comp.numbers = std.math.maxInt(u32);
+    const c = try t.w.peer();
+    _ = try c.window(1, 40, 40, red);
+    const n = c.win(1).number;
+    try expect(n != 0);
+    for (comp.stack.items) |w| try expect(w == c.win(1) or w.number != n);
+}
+
+test "activate: a program that was being started does not take the keyboard from it" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = try choose(&t) } });
+    try expect(t.w.comp.launch != null);
+    try expect(t.w.comp.activate(t.a.win(1).number));
+    _ = try program(&t, 77);
+    try expect(t.w.comp.focused == t.a.win(1));
+}
+
 test "panel: one at a time, none in a kiosk, and one window" {
     var t: Desk = undefined;
     try t.init();
