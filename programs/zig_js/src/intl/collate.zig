@@ -24,19 +24,27 @@ pub const Collator = struct {
     case_first: enum { upper, lower, false } = .false,
 
     pub fn compare(f: *const Collator, rt: *Runtime, a: View, b: View) Error!std.math.Order {
-        try rt.tick(@min(a.len(), b.len()) / 2 + 1);
+        // Both are read whole for their class; the letters after that, up to the shorter one's end.
+        try rt.tick((a.len() + b.len()) / 8 + 1);
         var wide_a: std.ArrayList(u21) = .empty;
         defer wide_a.deinit(rt.gpa);
         var wide_b: std.ArrayList(u21) = .empty;
         defer wide_b.deinit(rt.gpa);
         const plain = isAscii(a) and isAscii(b);
-        if (!plain) {
-            try rt.tick(a.len() + b.len());
+        // Equal ASCII decides nothing. A run of digits has to be read from its start.
+        const same = if (plain and !f.numeric and a == .latin1 and b == .latin1)
+            std.mem.findDiff(u8, a.latin1, b.latin1) orelse a.len()
+        else
+            0;
+        if (plain) {
+            try rt.tick((@min(a.len(), b.len()) - same) * 4);
+        } else {
+            try rt.tick((a.len() + b.len()) * 8);
             wide_a = try decomposed(rt, a);
             wide_b = try decomposed(rt, b);
         }
-        var x: Source = .{ .f = f, .text = if (plain) .{ .view = a } else .{ .points = wide_a.items } };
-        var y: Source = .{ .f = f, .text = if (plain) .{ .view = b } else .{ .points = wide_b.items } };
+        var x: Source = .{ .f = f, .text = if (plain) .{ .view = a } else .{ .points = wide_a.items }, .i = same };
+        var y: Source = .{ .f = f, .text = if (plain) .{ .view = b } else .{ .points = wide_b.items }, .i = same };
         var accents: std.math.Order = .eq;
         var cases: std.math.Order = .eq;
         while (true) {

@@ -298,6 +298,8 @@ new Intl.Collator('en-US', {caseFirst: 'upper'}).compare('a', 'A')	1
 new Intl.Collator('en-US').compare('a\u0308', '\u00e4')	0
 new Intl.Collator('en-US').resolvedOptions()	{"locale":"en-US","usage":"sort","sensitivity":"variant","ignorePunctuation":false,"collation":"default","numeric":false,"caseFirst":"false"}
 'a'.localeCompare('B')	-1
+[['same', 'same'], ['same', 'same2'], ['same2', 'same'], ['prefixA', 'prefixa'], ['prefixAb', 'prefixaa'], ['pre-fix', 'pre_fix'], ['pre\x01fix', 'pre\x02fix'], ['pre\x01', 'pre'], ['Aab', 'aaB'], ['x1 a', 'x1a'], ['', 'a'], ['', '\x01'], ['x10', 'x9'], ['xe\u0301', 'xe'], ['xe', 'x\u00e9']].map(p => p[0].localeCompare(p[1])).join()	"0,-1,1,1,1,1,0,0,1,-1,-1,0,-1,1,-1"
+['x10', 'x9', 'x1', 'x01', 'x10a', 'x1a', 'X1', 'x100'].sort(new Intl.Collator('en-US', {numeric: true}).compare).join('|')	"x1|x01|X1|x1a|x9|x10|x10a|x100"
 'a'.localeCompare('\u00c1', 'en-US', {sensitivity: 'base'})	0
 'item 2'.localeCompare('item 10', undefined, {numeric: true})	-1
 Intl.getCanonicalLocales(['EN-us', 'zh-hans-cn', 'de-de-u-co-phonebk', 'en-us'])	["en-US","zh-Hans-CN","de-DE-u-co-phonebk"]
