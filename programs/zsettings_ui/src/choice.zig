@@ -64,6 +64,17 @@ pub const Choice = struct {
         return true;
     }
 
+    pub fn describe(self: *Choice, v: zui.describe.View) zui.describe.View {
+        const b = self.node.bounds;
+        const px = v.ui.theme.font_size;
+        const all = v.add(.{ .role = .list, .at = b, .name = v.line(.ui, px, self.name, @floatFromInt(b.x)) });
+        for (self.of, 0..) |s, i| {
+            const r = self.place(v.ui, i);
+            _ = all.add(.{ .role = .tab, .at = r, .name = all.line(.ui, px, s, @floatFromInt(r.x + 14)), .chosen = i == self.at, .focused = i == self.at and self.node.focused });
+        }
+        return all;
+    }
+
     pub fn paint(self: *Choice, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;

@@ -173,6 +173,10 @@ pub const Window = struct {
     pub fn shown(w: *const Window) bool {
         return w.mapped() and !w.hidden;
     }
+    /// Its program is of a version that can say what it shows (`Compositor.describe`).
+    pub fn tells(w: *const Window) bool {
+        return w.client.session.version >= p.eventSince(.describe);
+    }
 
     /// Its content's place once the program has drawn the last size it was asked for.
     fn settled(w: *const Window) Rect {
@@ -363,6 +367,20 @@ pub const Compositor = struct {
             c.bring(w);
             return true;
         };
+        return false;
+    }
+
+    /// Ask the window with this `number` what it shows: the client writes it into the memory of `fd`,
+    /// which is closed here in any case (`zui.describe`). For the process that runs this, as
+    /// `activate`. False: there is no such window, it is minimised, or its client is of a
+    /// version that cannot tell. A window over it, or the panel, is not taken into account, nor does
+    /// the client know of it: whoever asks has to leave out what is covered.
+    pub fn describe(c: *Compositor, number: u32, fd: zwp.Fd) bool {
+        for (c.stack.items) |w| if (w.number == number and w.shown() and !w.client.doomed and w.tells()) {
+            c.sendFd(w.client, w.id, .describe, fd);
+            return true;
+        };
+        c.platform.close(fd);
         return false;
     }
 

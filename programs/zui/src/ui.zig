@@ -134,7 +134,7 @@ pub const Ui = struct {
     }
 
     /// The subtree input is confined to: the top overlay, or the whole tree.
-    fn scope(self: *const Ui) Widget {
+    pub fn scope(self: *const Ui) Widget {
         return if (self.n_overlays > 0) self.overlays[self.n_overlays - 1] else self.root;
     }
 

@@ -304,6 +304,18 @@ const Tasks = struct {
         return true;
     }
 
+    pub fn describe(self: *Tasks, v: zui.describe.View) zui.describe.View {
+        const t = v.ui.theme;
+        for (self.list.items, 0..) |*task, i| {
+            const r = self.rect(i) orelse break;
+            var cut: [p.max_title_bytes + 3]u8 = undefined;
+            const title = if (task.len == 0) "Untitled" else task.text[0..task.len];
+            const seen = fit(v.ui, title, @floatFromInt(r.w - 2 * t.padding), &cut);
+            _ = v.add(.{ .role = .button, .at = r, .name = .{ .text = seen, .cut = seen.ptr != title.ptr }, .chosen = task.focused });
+        }
+        return v;
+    }
+
     pub fn paint(self: *Tasks, q: *zui.Painter) void {
         const t = q.ui.theme;
         const radius: f32 = @floatFromInt(t.radius);

@@ -21,6 +21,9 @@ pub const Shm = struct {
         /// Close the descriptor; the mapping stays.
         closeFd: *const fn (*anyopaque, zwp.Fd) void,
         unmap: *const fn (*anyopaque, []align(4096) u8) void,
+        /// Map memory that came with a message, writable. Null if it is not `len` bytes or can still shrink.
+        /// The descriptor stays open. Without this function the program does not say what it shows.
+        open: ?*const fn (*anyopaque, zwp.Fd, len: usize) ?[]align(4096) u8 = null,
     };
 };
 
@@ -87,6 +90,9 @@ pub const App = struct {
     shadow: ?zr.Surface = null,
     configured: ?p.Configure = null,
     frame_pending: bool = false,
+    /// Memory to describe the window in, once all that changed is drawn: before that it would
+    /// tell more than the display shows, and places of another size.
+    asked: [4]?zwp.Fd = @splat(null),
     px: f32 = 0,
     py: f32 = 0,
     /// Frames zcomp has shown.
@@ -116,6 +122,7 @@ pub const App = struct {
     }
 
     pub fn deinit(a: *App) void {
+        for (a.asked) |f| if (f) |fd| a.shm.vtable.closeFd(a.shm.ptr, fd);
         for (&a.buffers) |*b| if (b.bytes.len > 0) a.shm.vtable.unmap(a.shm.ptr, b.bytes);
         if (a.shadow) |*s| s.deinit(a.allocator);
         a.session.deinit(a.allocator);
@@ -193,9 +200,27 @@ pub const App = struct {
                 ours = 0;
                 f(a.opts.ctx, fds[0]);
             };
+            if (m.body == .describe and !m.stale) for (&a.asked) |*f| if (f.* == null) {
+                ours = 0;
+                f.* = fds[0];
+                break;
+            };
             if (!m.stale) try a.event(m.header.object_id, m.body);
         }
         try a.draw();
+        if (a.shadow == null or a.configured != null or !a.ui.dirty.isEmpty()) return;
+        for (&a.asked) |*f| if (f.*) |fd| {
+            f.* = null;
+            a.describe(fd);
+        };
+    }
+
+    fn describe(a: *App, fd: zwp.Fd) void {
+        defer a.shm.vtable.closeFd(a.shm.ptr, fd);
+        const open = a.shm.vtable.open orelse return;
+        const bytes = open(a.shm.ptr, fd, zui.elements.size) orelse return;
+        defer a.shm.vtable.unmap(a.shm.ptr, bytes);
+        zui.describe.window(a.ui, bytes[0..zui.elements.size]);
     }
 
     fn event(a: *App, object: u32, ev: p.Event) Error!void {
@@ -266,7 +291,7 @@ pub const App = struct {
                 try a.request(window_id, .{ .ack_close = .{ .serial = m.serial } }, &.{});
                 if (a.opts.on_close) |f| f(a.opts.ctx) else a.closing = true;
             },
-            .clipboard_send, .selection => {},
+            .clipboard_send, .selection, .describe => {},
         }
     }
 

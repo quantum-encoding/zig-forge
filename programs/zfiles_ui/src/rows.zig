@@ -202,6 +202,38 @@ pub const Rows = struct {
         return true;
     }
 
+    pub fn describe(self: *Rows, v: zui.describe.View) zui.describe.View {
+        const b = self.node.bounds;
+        const rows = v.add(.{ .role = .list, .at = b, .focused = self.node.focused }).within(b.inset(1));
+        for (0..self.visible() + 1) |k| {
+            const i = self.top + k;
+            if (i >= self.entries.len) break;
+            const e = &self.entries[i];
+            const r = Rect.init(b.x + 1, b.y + 1 + @as(i32, @intCast(k * row_h)), b.w - 2, row_h);
+            var safe_buf: [names.max_shown]u8 = undefined;
+            var cut: [names.max_shown + 3]u8 = undefined;
+            const name = names.safe(&safe_buf, e.name);
+            const seen = fit(v.ui, name, @floatFromInt(@max(0, @as(i32, @intCast(r.right())) - 12 - when_w - size_w - (r.x + 34))), &cut);
+            var size_buf: [16]u8 = undefined;
+            var value: [64]u8 = undefined;
+            const kind = switch (e.kind) {
+                .file => size(&size_buf, e.size),
+                .folder => "folder",
+                .link => "link",
+                .other => "device",
+            };
+            _ = rows.add(.{
+                .role = .row,
+                .at = r,
+                .name = .{ .text = seen, .cut = seen.ptr != name.ptr },
+                .value = .{ .text = std.fmt.bufPrint(&value, "{s}, {s}", .{ kind, &e.when }) catch kind },
+                .chosen = e.selected,
+                .focused = self.node.focused and i == self.cursor,
+            });
+        }
+        return rows;
+    }
+
     pub fn paint(self: *Rows, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;

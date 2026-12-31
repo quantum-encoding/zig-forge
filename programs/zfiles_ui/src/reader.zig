@@ -63,6 +63,24 @@ pub const Reader = struct {
         return true;
     }
 
+    pub fn describe(self: *Reader, v: zui.describe.View) zui.describe.View {
+        const t = v.ui.theme;
+        const b = self.node.bounds;
+        const inner = v.add(.{ .role = .text, .at = b, .focused = self.node.focused }).within(b.inset(1));
+        var at = self.start;
+        for (0..self.visible() + 1) |i| {
+            if (at >= self.text.len) break;
+            const end = std.mem.indexOfScalarPos(u8, self.text, at, '\n') orelse self.text.len;
+            const r = Rect.init(b.x + 10, b.y + 6 + @as(i32, @intCast(i * line_h)), b.w - 20, line_h);
+            var out: [widest * 5]u8 = undefined;
+            var line = inner.line(.mono, t.mono_size, shown(&out, self.text[at..@min(end, at + widest)]), @floatFromInt(r.x));
+            line.cut = line.cut or end - at > widest;
+            _ = inner.add(.{ .role = .line, .at = r, .value = line });
+            at = end + 1;
+        }
+        return inner;
+    }
+
     pub fn paint(self: *Reader, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;

@@ -279,16 +279,26 @@ pub const Program = struct {
     }
     fn recv(ptr: *anyopaque, buf: []u8, fds: []zwp.Fd) zwp.transport.RecvError!zwp.transport.Received {
         const g: *Program = @ptrCast(@alignCast(ptr));
-        return g.pair.transport(0).recv(buf, fds);
+        const r = try g.pair.transport(0).recv(buf, fds);
+        // The number is still zcomp's own copy, which it may have closed since.
+        for (fds[0..r.fd_count]) |*fd| if (fd.* >= Platform.first_fd and fd.* - Platform.first_fd < g.plat.fds.items.len) {
+            fd.* = g.plat.fdFor(g.plat.fds.items[@intCast(fd.* - Platform.first_fd)].file) catch @panic("out of memory");
+        };
+        return r;
     }
 
     fn shm(plat: *Platform) zcomp_client.Shm {
-        return .{ .ptr = plat, .vtable = &.{ .create = create, .closeFd = Platform.close, .unmap = unmap } };
+        return .{ .ptr = plat, .vtable = &.{ .create = create, .closeFd = Platform.close, .unmap = unmap, .open = open } };
     }
     fn create(ptr: *anyopaque, len: usize) error{OutOfMemory}!zcomp_client.Memory {
         const f: *Platform = @ptrCast(@alignCast(ptr));
         const x = f.file(len) catch return error.OutOfMemory;
         return .{ .fd = f.fdFor(x) catch return error.OutOfMemory, .bytes = x.bytes };
+    }
+    fn open(ptr: *anyopaque, fd: zwp.Fd, len: usize) ?[]align(4096) u8 {
+        const f: *Platform = @ptrCast(@alignCast(ptr));
+        const x = (f.desc(fd) orelse return null).file;
+        return if (x.sealed and x.size == len) x.bytes else null;
     }
     fn unmap(_: *anyopaque, _: []align(4096) u8) void {}
 };

@@ -35,6 +35,8 @@ MUTATIONS = [
     m("noon-am", "noon is in the morning", P, "if (h < 12) \"AM\"", "if (h <= 12) \"AM\""),
     m("midnight-0", "midnight is 0:00 AM", P, "if (h % 12 == 0) 12 else h % 12", "h % 12"),
     m("full-calm", "a full disk looks as any", S, "if (s >= 900) t.danger else t.accent", "t.accent"),
+    m("describe-below", "a line is said to be where the first one is", S, "            y += at.h;\n", "            y += 0 * at.h;\n"),
+    m("describe-set", "all of a few are said to be set", C, ".chosen = i == self.at, .focused", ".chosen = true, .focused"),
     m("choice-again", "what is set can be chosen again", C, "if (i != self.at) if", "if"),
     m("saved-stale", "a setting is changed in the file as it was", W, "        self.look();\n        self.keep(", "        self.keep("),
     m("unsaved-silent", "a setting that was not saved is not told of", W, "catch |e| self.unsaved(e);", "catch {};"),

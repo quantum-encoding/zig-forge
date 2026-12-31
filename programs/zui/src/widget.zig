@@ -1,13 +1,14 @@
 //! The retained widget interface: the concept of programs/zig_tui/src/widget/widget.zig, drawn
 //! in pixels. A widget embeds a `Node` (its bounds in logical pixels, focus and hover state, the
 //! `Ui` it belongs to) and implements whichever of `measure`, `layout`, `paint`, `event`,
-//! `children` and `focusable` it needs; `make` fills in the rest.
+//! `children`, `focusable` and `describe` it needs; `make` fills in the rest.
 
 const zr = @import("zraster");
 const Rect = zr.Rect;
 const Event = @import("event.zig").Event;
 const Ui = @import("ui.zig").Ui;
 const Painter = @import("painter.zig").Painter;
+const View = @import("describe.zig").View;
 
 pub const Size = struct { w: u32 = 0, h: u32 = 0 };
 
@@ -42,6 +43,7 @@ pub const Widget = struct {
         event: *const fn (*anyopaque, *Ui, Event) bool,
         children: *const fn (*anyopaque) []const Widget,
         focusable: *const fn (*anyopaque) bool,
+        describe: *const fn (*anyopaque, View) View,
     };
 
     pub fn node(w: Widget) *Node {
@@ -65,6 +67,10 @@ pub const Widget = struct {
     }
     pub fn focusable(w: Widget) bool {
         return w.vtable.focusable(w.ptr);
+    }
+    /// Say what it is; the view for its children (`describe.zig`).
+    pub fn describe(w: Widget, v: View) View {
+        return w.vtable.describe(w.ptr, v);
     }
     pub fn eql(a: Widget, b: Widget) bool {
         return a.ptr == b.ptr;
@@ -98,6 +104,9 @@ pub fn make(comptime T: type, self: *T) Widget {
         fn focusable(p: *anyopaque) bool {
             return if (@hasDecl(T, "focusable")) cast(p).focusable() else false;
         }
+        fn describe(p: *anyopaque, v: View) View {
+            return if (@hasDecl(T, "describe")) cast(p).describe(v) else v;
+        }
         const vtable = Widget.VTable{
             .node = node,
             .measure = measure,
@@ -106,6 +115,7 @@ pub fn make(comptime T: type, self: *T) Widget {
             .event = event,
             .children = children,
             .focusable = focusable,
+            .describe = describe,
         };
     };
     return .{ .ptr = self, .vtable = &gen.vtable };

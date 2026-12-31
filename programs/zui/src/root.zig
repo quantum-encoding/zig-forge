@@ -7,6 +7,8 @@ pub const widget = @import("widget.zig");
 pub const painter = @import("painter.zig");
 pub const ui = @import("ui.zig");
 pub const widgets = @import("widgets.zig");
+pub const elements = @import("elements.zig");
+pub const describe = @import("describe.zig");
 
 pub const Event = event.Event;
 pub const Theme = theme.Theme;
@@ -22,4 +24,6 @@ test {
     _ = theme;
     _ = ui;
     _ = widgets;
+    _ = elements;
+    _ = describe;
 }

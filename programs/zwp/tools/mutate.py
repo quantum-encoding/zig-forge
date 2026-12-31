@@ -28,6 +28,8 @@ MUTATIONS = [
      "find": "        .launch => 5,\n", "replace": "        .launch => 4,\n"},
     {"id": "menu-in-v3", "what": "a version 3 client takes version 4's event", "file": "src/protocol.zig",
      "find": "        .panel_menu => 4,\n", "replace": "        .panel_menu => 3,\n"},
+    {"id": "describe-in-v5", "what": "a version 5 client takes version 6's event", "file": "src/protocol.zig",
+     "find": "        .describe => 6,\n", "replace": "        .describe => 5,\n"},
     {"id": "panel-low", "what": "a panel may be lower than its reserve", "file": "src/validate.zig",
      "find": "    if (d.height != 0 and d.height < d.reserve) return error.RectOverflow;\n", "replace": ""},
     # ---- framing ----

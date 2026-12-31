@@ -274,6 +274,55 @@ test "a settings file that could not be read, or would be too long to be read ag
     try eq("The settings file could not be written.", d.win.dialog.message);
 }
 
+test "describe: the open page as it is shown, and what is set" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    const S = struct {
+        var memory: [zui.elements.size]u8 align(8) = undefined;
+
+        fn seen(ui: *const zui.Ui) !zui.elements.Reader {
+            @memset(&memory, 0);
+            zui.describe.window(ui, &memory);
+            const r = try zui.elements.Reader.init(&memory);
+            for (0..r.count) |i| _ = try r.get(@intCast(i), ui.width, ui.height);
+            return r;
+        }
+        fn find(ui: *const zui.Ui, r: *const zui.elements.Reader, role: zui.elements.Role, name: []const u8) !?zui.elements.Element {
+            for (0..r.count) |i| {
+                const e = try r.get(@intCast(i), ui.width, ui.height);
+                if (e.role == role and std.mem.eql(u8, e.name, name)) return e;
+            }
+            return null;
+        }
+    };
+    const ui = &d.win.ui;
+    ui.relayout();
+    var r = try S.seen(ui);
+    try eq("22:05", (try S.find(ui, &r, .row, "Time")).?.value);
+    const date = (try S.find(ui, &r, .row, "Date")).?.place;
+    try testing.expectEqual(date.y + date.h, (try S.find(ui, &r, .row, "Time")).?.place.y);
+    const old = (try S.find(ui, &r, .tab, "12-hour")).?;
+    try expect(!old.flags.chosen and (try S.find(ui, &r, .tab, "24-hour")).?.flags.chosen);
+    const group = try r.get(old.parent.?, ui.width, ui.height);
+    try eq("Clock format", group.name);
+    // Where it says to be is where it is.
+    d.click(@intCast(old.place.x + old.place.w / 2), @intCast(old.place.y + old.place.h / 2));
+    r = try S.seen(ui);
+    try expect((try S.find(ui, &r, .tab, "12-hour")).?.flags.chosen);
+    try eq("10:05 PM", (try S.find(ui, &r, .row, "Time")).?.value);
+    // Another page: nothing of the one before.
+    d.win.open(.disks);
+    r = try S.seen(ui);
+    try eq("380 GB free of 500 GB, ext4", (try S.find(ui, &r, .row, "/")).?.value);
+    try expect(try S.find(ui, &r, .tab, "12-hour") == null and try S.find(ui, &r, .row, "Time") == null);
+    // Too narrow for the values: the part that is shown.
+    ui.resize(480, 300);
+    r = try S.seen(ui);
+    const cut = (try S.find(ui, &r, .row, "/")).?;
+    try expect(cut.flags.value_cut and cut.value.len > 0 and std.mem.startsWith(u8, "380 GB free of 500 GB, ext4", cut.value));
+}
+
 test "hostile: keys, clicks and odd facts at random; every picture is whole" {
     var prng = std.Random.DefaultPrng.init(3);
     const r = prng.random();

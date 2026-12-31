@@ -161,6 +161,17 @@ test "versions: launching and the menu's key are version 4's" {
     try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_menu = .{ .serial = 1 } }));
 }
 
+test "versions: describe is version 6's, and to a window" {
+    var c = try Client.init();
+    defer c.deinit();
+    _ = try c.get(0, .{ .welcome = .{ .version = 5, .scale = 1, .keymap_name = "us" } });
+    try testing.expectError(error.UnknownOpcode, c.get(1, .describe));
+    var new = try Client.init();
+    defer new.deinit();
+    _ = try new.get(0, .{ .welcome = .{ .version = 6, .scale = 1, .keymap_name = "us" } });
+    try testing.expectError(error.WrongObjectKind, new.get(0, .describe));
+}
+
 test "panel: a dock names a window, the rest the connection, and the sizes are checked" {
     var t = try Server.init(.{});
     defer t.deinit();

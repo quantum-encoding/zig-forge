@@ -156,6 +156,7 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
         },
         .panel_window_gone => |m| try w.int(u32, m.window),
         .panel_menu => |m| try w.int(u32, m.serial),
+        .describe => {},
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
 }
@@ -326,6 +327,7 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
         },
         .panel_window_gone => .{ .panel_window_gone = .{ .window = try r.int(u32) } },
         .panel_menu => .{ .panel_menu = .{ .serial = try r.int(u32) } },
+        .describe => .describe,
     };
     try r.end();
     return .{ .header = h, .body = body };
