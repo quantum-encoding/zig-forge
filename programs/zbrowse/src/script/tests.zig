@@ -1714,7 +1714,7 @@ test "a buffer that grows while it is copied, with a view on the new part" {
         \\const b = new ArrayBuffer(8, { maxByteLength: 64 }), v = new Uint8Array(b, 4, 4); b.resize(4); try { structuredClone(v) } catch (e) { console.log(e.name) }</script>
     );
     defer l.close();
-    try l.expect("64 00000000 0 4|64 00000000 0 8|64 00000000 TypeError 4|DataCloneError|");
+    try l.expect("64 00000000 0 4|64 00000000 0 8|64 00000000 0 4|DataCloneError|");
 }
 
 test "buffers and ports are handed over, and only once" {

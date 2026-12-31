@@ -51,7 +51,7 @@ FileAPI/blob/Blob-constructor-detached-buffer.any.html	4/4
 FileAPI/blob/Blob-constructor-dom.window.html	4/4
 FileAPI/blob/Blob-constructor-endings.any.html	11/11
 FileAPI/blob/Blob-constructor-endings.html	34/34
-FileAPI/blob/Blob-constructor.any.html	69/73	newer
+FileAPI/blob/Blob-constructor.any.html	70/73	newer
 FileAPI/blob/Blob-newobject.any.html	4/4
 FileAPI/blob/Blob-slice-overflow.any.html	4/4
 FileAPI/blob/Blob-slice.any.html	150/150
@@ -1009,11 +1009,11 @@ fetch/api/basic/request-forbidden-headers.any.html	96/96
 fetch/api/basic/request-head.any.html	1/1
 fetch/api/basic/request-headers-case.any.html	2/2
 fetch/api/basic/request-headers-nonascii.any.html	1/1
-fetch/api/basic/request-headers.any.html	20/25	method
+fetch/api/basic/request-headers.any.html	21/25	method
 fetch/api/basic/request-referrer-redirected-worker.html	0/0 error	workers
 fetch/api/basic/request-referrer.any.html	0/2	referrer
 fetch/api/basic/request-upload-421.any.html	0/1	server
-fetch/api/basic/request-upload.any.html	17/18	newer
+fetch/api/basic/request-upload.any.html	18/18
 fetch/api/basic/response-null-body.any.html	11/11
 fetch/api/basic/response-url.sub.any.html	4/4
 fetch/api/basic/scheme-about.any.html	7/7
@@ -1131,7 +1131,7 @@ fetch/api/response/response-body-read-task-handling.html	1/2	streams
 fetch/api/response/response-body-stashed-chunk.html	1/1
 fetch/api/response/response-cancel-stream.any.html	7/7
 fetch/api/response/response-clone-iframe.window.html	0/1 error	frames
-fetch/api/response/response-clone.any.html	20/21	newer
+fetch/api/response/response-clone.any.html	21/21
 fetch/api/response/response-consume-empty.any.html	13/14	disputed
 fetch/api/response/response-consume-stream.any.html	9/15	streams
 fetch/api/response/response-consume.html	39/40	referrer
@@ -2483,7 +2483,7 @@ html/webappapis/scripting/event-loops/microtask_after_raf.html	1/1
 html/webappapis/scripting/event-loops/microtask_after_script.html	1/1
 html/webappapis/scripting/event-loops/microtask_before_prepare_the_script_element-01.html	1/1
 html/webappapis/scripting/event-loops/new-scroll-event-dispatched-at-next-updating-rendering-time.html	0/1	frames
-html/webappapis/scripting/event-loops/opaque-origin-same-agent.window.html	0/3	frames
+html/webappapis/scripting/event-loops/opaque-origin-same-agent.window.html	0/3 error	frames
 html/webappapis/scripting/event-loops/raf-from-animation-event-serviced-in-same-rendering-update.html	0/1	animation
 html/webappapis/scripting/event-loops/task_microtask_ordering.html	2/2
 html/webappapis/scripting/event-loops/update-the-rendering-resize-autofocus.html	0/1	frames
@@ -2775,7 +2775,7 @@ intersection-observer/zoom-scaled-target.html	1/2	layout
 resize-observer/calculate-depth-for-node.html	1/1
 resize-observer/callback-cross-realm-report-exception.html	0/0 error	frames
 resize-observer/change-layout-in-error.html	1/1
-resize-observer/entry-size-arrays-cached.html	0/1	gap: ResizeObserver entry arrays are cached promise_test: Unhandled rejection with value: object "TypeError: undefined is not a function"
+resize-observer/entry-size-arrays-cached.html	1/1
 resize-observer/eventloop.html	5/5
 resize-observer/fragments.html	2/5	layout
 resize-observer/idlharness.window.html	49/49
