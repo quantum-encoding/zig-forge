@@ -16,6 +16,7 @@ const View = string.View;
 
 pub const Collator = struct {
     locale: common.Locale = .@"en-US",
+    tail: common.Tail = .{},
     sorting: bool = true,
     sensitivity: enum { base, accent, case, variant } = .variant,
     ignore_punctuation: bool = false,
@@ -199,14 +200,19 @@ fn decomposed(rt: *Runtime, w: View) Error!std.ArrayList(u21) {
 // For scripts -----------------------------------------------------------------------------
 
 fn read(rt: *Runtime, locales: Value, given: Value) Error!Collator {
-    var f: Collator = .{ .locale = try common.resolve(rt, locales) };
+    var asked: common.Name = .{};
+    var f: Collator = .{ .locale = try common.resolveTag(rt, locales, &asked) };
     const o = try common.options(rt, given, .loose);
     const Usage = enum { sort, search };
     f.sorting = try common.choice(rt, o, "usage", Usage, .sort) == .sort;
     _ = try common.choice(rt, o, "localeMatcher", enum { lookup, @"best fit" }, .@"best fit");
     try common.wellFormed(rt, o, "collation");
-    f.numeric = try common.flag(rt, o, "numeric") orelse false;
-    f.case_first = try common.choice(rt, o, "caseFirst", @TypeOf(f.case_first), .false);
+    const kn: ?bool = if (asked.keyword("kn")) |s| (if (s.len == 0) true else if (std.mem.eql(u8, s, "false")) false else null) else null;
+    const kf = std.meta.stringToEnum(@TypeOf(f.case_first), asked.keyword("kf") orelse "");
+    f.numeric = try common.flag(rt, o, "numeric") orelse kn orelse false;
+    f.case_first = try common.maybe(rt, o, "caseFirst", @TypeOf(f.case_first)) orelse kf orelse .false;
+    if (kf) |x| if (x == f.case_first) f.tail.keep("kf", @tagName(x));
+    if (kn) |x| if (x == f.numeric) f.tail.keep("kn", if (x) "" else "false");
     f.sensitivity = try common.choice(rt, o, "sensitivity", @TypeOf(f.sensitivity), .variant);
     f.ignore_punctuation = try common.flag(rt, o, "ignorePunctuation") orelse false;
     return f;
@@ -241,7 +247,7 @@ fn compareBound(rt: *Runtime, c: *const Call) Error!Value {
 fn resolvedOptions(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .collator, "Collator");
     const o = try rt.newObject();
-    try common.putText(rt, o, "locale", f.locale.text());
+    try common.putLocale(rt, o, f.locale, &f.tail);
     try common.putText(rt, o, "usage", if (f.sorting) "sort" else "search");
     try common.putText(rt, o, "sensitivity", @tagName(f.sensitivity));
     try common.put(rt, o, "ignorePunctuation", .{ .bool = f.ignore_punctuation });

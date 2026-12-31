@@ -28,6 +28,7 @@ const weekdays = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thu
 
 pub const Format = struct {
     locale: common.Locale = .@"en-US",
+    tail: common.Tail = .{},
     zone: Zone = .local,
     weekday: ?Text = null,
     era: ?Text = null,
@@ -40,18 +41,28 @@ pub const Format = struct {
     second: ?Digits = null,
     fraction: ?u16 = null,
     zone_name: ?ZoneName = null,
+    /// One end of a range, which leaves to the other what both have in common.
+    in_range: bool = false,
+    /// Hours of two digits where the locale has them, whatever is asked of the minutes.
+    padded: bool = false,
     cycle: Cycle = .h12,
     date_style: ?Style = null,
     time_style: ?Style = null,
 
     pub fn read(rt: *Runtime, locales: Value, given: Value, need: Need, default: Default) Error!Format {
-        var f: Format = .{ .locale = try common.resolve(rt, locales) };
+        var asked: common.Name = .{};
+        var f: Format = .{ .locale = try common.resolveTag(rt, locales, &asked) };
         const o = try common.options(rt, given, .loose);
         _ = try common.choice(rt, o, "localeMatcher", enum { lookup, @"best fit" }, .@"best fit");
         try common.wellFormed(rt, o, "calendar");
         try common.wellFormed(rt, o, "numberingSystem");
         const hour12 = try common.flag(rt, o, "hour12");
-        const cycle = try common.maybe(rt, o, "hourCycle", Cycle);
+        const option = try common.maybe(rt, o, "hourCycle", Cycle);
+        const keyword = if (hour12 == null) std.meta.stringToEnum(Cycle, asked.keyword("hc") orelse "") else null;
+        const cycle = option orelse keyword;
+        if (asked.keyword("ca")) |s| if (std.mem.eql(u8, s, "gregory")) f.tail.keep("ca", s);
+        if (keyword) |x| if (cycle == x) f.tail.keep("hc", @tagName(x));
+        f.tail.keepNumbers(&asked);
         const zone = try common.option(rt, o, "timeZone");
         if (zone != .undefined) {
             var buf: [64]u8 = undefined;
@@ -156,7 +167,7 @@ pub const Format = struct {
     /// Between a date and a time.
     fn joint(f: *const Format) []const u8 {
         if (f.month == .long and f.day != null) return " at ";
-        if (f.month == null and f.year == null and f.day == null) return " ";
+        if (f.month == null and f.year == null and f.day == null) return if (f.locale == .@"en-GB" and f.minute == null) ", " else " ";
         return ", ";
     }
 
@@ -164,10 +175,16 @@ pub const Format = struct {
         const x = &a.x;
         const british = f.locale == .@"en-GB";
         const words = f.textMonth();
+        // Americans put a weekday behind a day that stands without its month.
+        const behind = f.weekday != null and f.month == null and f.day != null and !british;
+        if (behind) {
+            try number(p, "day", x.day, f.day == .@"2-digit");
+            try p.add("literal", " ");
+        }
         if (f.weekday) |w| {
             try name(p, "weekday", weekdays[@intFromFloat(x.weekday)], w, 3);
-            if (f.month != null or f.day != null or f.year != null) {
-                const plain = british and w == .long and words or f.month == null and f.day != null;
+            if (!behind and (f.month != null or f.day != null or f.year != null)) {
+                const plain = british and f.day != null and f.year == null and !f.in_range;
                 try p.add("literal", if (plain) " " else ", ");
             }
         }
@@ -180,7 +197,7 @@ pub const Format = struct {
             const other = if (part == 'd') f.month != null else f.day != null;
             if (part != first and other and (if (part == 'd') f.day != null else f.month != null)) try p.add("literal", if (words) " " else "/");
             if (part == 'd') {
-                if (f.day) |d| try number(p, "day", x.day, d == .@"2-digit" or padded);
+                if (f.day) |d| if (!behind) try number(p, "day", x.day, d == .@"2-digit" or padded);
             } else if (f.month) |m| switch (m) {
                 .numeric, .@"2-digit" => try number(p, "month", x.month + 1, m == .@"2-digit" or padded),
                 else => {
@@ -194,7 +211,13 @@ pub const Format = struct {
             };
         }
         if (f.year) |y| {
-            if (f.month != null or f.day != null) try p.add("literal", if (!words) "/" else if (!british and f.day != null) ", " else " ");
+            const short = y == .@"2-digit" and f.era == null and (words or f.month == null);
+            if (f.month != null or f.day != null) {
+                try p.add("literal", if (f.month == null) " " else if (!words) "/" else if (!british and f.day != null) (if (short) ", ’" else ", ") else if (short) " ’" else " ");
+            } else if (short) {
+                if (f.weekday != null) try p.write(", ");
+                try p.add("literal", "’");
+            } else if (f.weekday != null) try p.add("literal", ", ");
             if (y == .@"2-digit") try number(p, "year", @mod(year, 100), true) else try number(p, "year", year, false);
         }
         if (f.era) |e| {
@@ -218,7 +241,9 @@ pub const Format = struct {
                 .h11 => @mod(x.hour, 12),
                 .h12 => if (@mod(x.hour, 12) == 0) 12 else @mod(x.hour, 12),
             };
-            try number(p, "hour", n, h == .@"2-digit" or !twelve);
+            // What asks for two digits of the minute alone gets one of the hour in Britain.
+            const bare = f.locale == .@"en-GB" and !f.padded and f.minute == .@"2-digit" and f.second != .numeric and f.zone_name == null and (f.weekday == null or f.day != null or f.month != null or f.year != null);
+            try number(p, "hour", n, h == .@"2-digit" or !twelve and !bare);
         }
         if (f.minute) |m| {
             if (f.hour != null) try p.add("literal", ":");
@@ -231,7 +256,7 @@ pub const Format = struct {
         if (f.fraction) |n| {
             if (f.second != null or f.minute != null or f.hour != null) try p.add("literal", ".");
             var buf: [8]u8 = undefined;
-            const s = std.fmt.bufPrint(&buf, "{d:0>3}", .{@as(u32, @intFromFloat(x.ms))}) catch unreachable;
+            const s = common.print(&buf, "{d:0>3}", .{@as(u32, @intFromFloat(x.ms))});
             try p.add("fractionalSecond", s[0..n]);
         }
         if (half and f.hour != null and twelve or f.period != null and f.hour == null) {
@@ -242,10 +267,10 @@ pub const Format = struct {
 
     fn halfOf(f: *const Format, x: *const date.Fields) []const u8 {
         if (f.period) |w| {
-            if (x.hour == 12 and x.min == 0 and (f.second == null or x.sec == 0)) return if (w == .narrow) "n" else "noon";
-            if (x.hour >= 6 and x.hour < 12) return "in the morning";
-            if (x.hour >= 12 and x.hour < 18) return "in the afternoon";
-            return if (x.hour >= 18 and x.hour < 21) "in the evening" else "at night";
+            if (x.hour == 12 and (f.minute == null or x.min == 0) and (f.second == null or x.sec == 0)) return if (w == .narrow) "n" else "noon";
+            if (x.hour < 12) return "in the morning";
+            if (x.hour < 18) return "in the afternoon";
+            return if (x.hour < 21) "in the evening" else "at night";
         }
         if (f.locale == .@"en-GB") return if (x.hour < 12) "am" else "pm";
         return if (x.hour < 12) "AM" else "PM";
@@ -254,8 +279,14 @@ pub const Format = struct {
     fn writeZone(f: *const Format, p: *Parts, a: *const At, how: ZoneName) Error!void {
         if (how == .short or how == .long or how == .shortGeneric or how == .longGeneric) {
             if (f.zone.abbreviation(p.rt, a.summer)) |s| if (zoneName(s, a.offset, f.locale)) |n| {
-                if (how == .short) if (n.short) return p.add("timeZoneName", s);
-                if (how == .long) return p.add("timeZoneName", n.long);
+                // Greenwich Mean Time is the name of those that keep it all year: in the British
+                // winter it is known by its abbreviation at most.
+                var room: [64]u8 = undefined;
+                const zone = f.zone.name(p.rt, &room);
+                const london = std.mem.eql(u8, zone, "Europe/London");
+                const winter = std.mem.eql(u8, s, "GMT") and (london or std.mem.eql(u8, zone, "Europe/Dublin"));
+                if (how == .short and (if (winter) london and f.locale == .@"en-GB" else n.short)) return p.add("timeZoneName", s);
+                if (how == .long and !winter) return p.add("timeZoneName", n.long);
             };
         }
         const m: i32 = @intFromFloat(a.offset / 60000);
@@ -264,12 +295,12 @@ pub const Format = struct {
         const sign: u8 = if (m < 0) '-' else '+';
         const hour = @abs(m) / 60;
         const minute = @abs(m) % 60;
-        try p.add("timeZoneName", if (m == 0) "GMT" else (if (full)
-            std.fmt.bufPrint(&buf, "GMT{c}{d:0>2}:{d:0>2}", .{ sign, hour, minute })
+        try p.add("timeZoneName", if (full)
+            common.print(&buf, "GMT{c}{d:0>2}:{d:0>2}", .{ sign, hour, minute })
         else if (minute == 0)
-            std.fmt.bufPrint(&buf, "GMT{c}{d}", .{ sign, hour })
+            common.print(&buf, "GMT{c}{d}", .{ sign, hour })
         else
-            std.fmt.bufPrint(&buf, "GMT{c}{d}:{d:0>2}", .{ sign, hour, minute })) catch unreachable);
+            common.print(&buf, "GMT{c}{d}:{d:0>2}", .{ sign, hour, minute }));
     }
 
     // Ranges ------------------------------------------------------------------------------
@@ -290,13 +321,14 @@ pub const Format = struct {
         if (same_day and f.hasTime()) {
             const half = f.hour != null and (f.cycle == .h11 or f.cycle == .h12) and std.mem.eql(u8, f.halfOf(&a.x), f.halfOf(&b.x));
             var n = p.list.items.len;
-            try f.writeTime(p, &a, !half);
+            var only = f.*;
+            only.padded = true;
+            try only.writeTime(p, &a, !half);
             mark(p, n, "startRange");
             n = p.list.items.len;
-            try dash(p, " – ");
+            try dash(p, if (f.locale == .@"en-GB") "–" else thin_dash);
             mark(p, n, "shared");
             n = p.list.items.len;
-            var only = f.*;
             if (half) only.period = null;
             try only.writeTime(p, &b, !half);
             mark(p, n, "endRange");
@@ -313,24 +345,33 @@ pub const Format = struct {
             return;
         }
         var left = f.*;
-        var right = f.*;
+        if (f.hasTime()) {
+            left.padded = true;
+            // Times of two days say nothing without their dates.
+            if (!f.hasDate()) {
+                left.year = .numeric;
+                left.month = .numeric;
+                left.day = .numeric;
+            }
+        }
+        var right = left;
         const british = f.locale == .@"en-GB";
-        var line: []const u8 = " – ";
-        if (f.textMonth() and !f.hasTime() and f.zone_name == null and f.era == null and same_year and f.day != null) {
+        if (f.textMonth() and !f.hasTime() and f.zone_name == null and f.era == null and same_year) {
             // What both have in common is said once: the year last, the month where it comes first or last.
             left.year = null;
+            left.in_range = f.year != null;
             if (same_month and f.weekday == null) if (british) {
                 left.month = null;
-                line = "–";
             } else {
                 right.month = null;
             };
         }
         if (right.month == null and f.month != null and right.year != null) {
             try left.write(p, from);
-            mark(p, start, "startRange");
+            mark(p, start, "shared");
+            mark(p, start + 2, "startRange");
             var n = p.list.items.len;
-            try dash(p, line);
+            try dash(p, thin_dash);
             mark(p, n, "shared");
             n = p.list.items.len;
             try number(p, "day", b.x.day, f.day == .@"2-digit");
@@ -343,8 +384,12 @@ pub const Format = struct {
         }
         try left.write(p, from);
         mark(p, start, "startRange");
+        if (right.month == null and f.month != null) {
+            mark(p, start, "shared");
+            mark(p, start + 2, "startRange");
+        }
         var n = p.list.items.len;
-        try dash(p, line);
+        try dash(p, thin_dash);
         mark(p, n, "shared");
         n = p.list.items.len;
         // Pieces of the second date must not melt into the dash.
@@ -353,8 +398,13 @@ pub const Format = struct {
         try right.write(&q, to);
         try p.appendAll(&q);
         mark(p, n, "endRange");
+        // What stands behind the second date alone belongs to both.
+        if (left.month == null and f.month != null) mark(p, n + 1, "shared");
+        if (left.in_range) mark(p, p.list.items.len - 2, "shared");
     }
 };
+
+const thin_dash = "\u{2009}–\u{2009}";
 
 fn dash(p: *Parts, s: []const u8) Error!void {
     try p.write(s);
@@ -376,7 +426,7 @@ fn name(p: *Parts, kind: []const u8, s: []const u8, how: Text, short: usize) Err
 fn number(p: *Parts, kind: []const u8, x: f64, two: bool) Error!void {
     var buf: [16]u8 = undefined;
     const n: u32 = @intFromFloat(x);
-    try p.add(kind, (if (two) std.fmt.bufPrint(&buf, "{d:0>2}", .{n}) else std.fmt.bufPrint(&buf, "{d}", .{n})) catch unreachable);
+    try p.add(kind, if (two) common.print(&buf, "{d:0>2}", .{n}) else common.print(&buf, "{d}", .{n}));
 }
 
 /// The names of zones that English has, by the database's abbreviation and the offset in hours.
@@ -398,6 +448,7 @@ const zone_names = [_]Named{
     .{ .abbr = "ADT", .hours = -3, .long = "Atlantic Daylight Time" },
     .{ .abbr = "GMT", .hours = 0, .long = "Greenwich Mean Time" },
     .{ .abbr = "BST", .hours = 1, .long = "British Summer Time" },
+    .{ .abbr = "IST", .hours = 1, .long = "Irish Standard Time" },
     .{ .abbr = "WET", .hours = 0, .long = "Western European Standard Time" },
     .{ .abbr = "WEST", .hours = 1, .long = "Western European Summer Time" },
     .{ .abbr = "CET", .hours = 1, .long = "Central European Standard Time" },
@@ -424,7 +475,7 @@ const zone_names = [_]Named{
 /// Britons those of Europe.
 fn zoneName(abbr: []const u8, offset: f64, locale: common.Locale) ?struct { long: []const u8, short: bool } {
     for (&zone_names) |*z| if (z.hours * 3600000 == offset and std.mem.eql(u8, z.abbr, abbr)) {
-        const european = z.hours >= 0 and z.hours <= 3 and !std.mem.eql(u8, abbr, "SAST") and !std.mem.eql(u8, abbr, "MSK");
+        const european = z.hours >= 0 and z.hours <= 3 and !std.mem.eql(u8, abbr, "SAST") and !std.mem.eql(u8, abbr, "IST") and !std.mem.eql(u8, abbr, "MSK");
         const short = if (locale == .@"en-GB") european else z.us or std.mem.eql(u8, abbr, "GMT");
         return .{ .long = z.long, .short = short };
     };
@@ -501,7 +552,7 @@ fn formatRange(rt: *Runtime, c: *const Call) Error!Value {
 fn resolvedOptions(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .date, "DateTimeFormat");
     const o = try rt.newObject();
-    try common.putText(rt, o, "locale", f.locale.text());
+    try common.putLocale(rt, o, f.locale, &f.tail);
     try common.putText(rt, o, "calendar", "gregory");
     try common.putText(rt, o, "numberingSystem", "latn");
     var buf: [64]u8 = undefined;

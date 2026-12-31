@@ -32,6 +32,7 @@ const Unit = enum { second, minute, hour, day, week, month, quarter, year };
 
 pub const Relative = struct {
     locale: common.Locale,
+    tail: common.Tail = .{},
     style: Width = .long,
     auto: bool = false,
 
@@ -70,7 +71,7 @@ pub const Relative = struct {
             },
             .narrow => switch (unit) {
                 .second => .{ "s", "s" },
-                .minute => .{ "min", "min" },
+                .minute => .{ "m", "m" },
                 .hour => .{ "h", "h" },
                 .day => .{ "d", "d" },
                 .week => .{ "w", "w" },
@@ -100,7 +101,9 @@ pub const Relative = struct {
 
 pub fn relativeConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const nt = try newTarget(rt, c, "RelativeTimeFormat");
-    var f: Relative = .{ .locale = try common.resolve(rt, c.arg(0)) };
+    var asked: common.Name = .{};
+    var f: Relative = .{ .locale = try common.resolveTag(rt, c.arg(0), &asked) };
+    f.tail.keepNumbers(&asked);
     const o = try common.options(rt, c.arg(1), .loose);
     try matcher(rt, o);
     try common.wellFormed(rt, o, "numberingSystem");
@@ -129,7 +132,7 @@ fn relativeFormat(rt: *Runtime, c: *const Call) Error!Value {
 fn relativeOptions(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .relative, "RelativeTimeFormat");
     const o = try rt.newObject();
-    try common.putText(rt, o, "locale", f.locale.text());
+    try common.putLocale(rt, o, f.locale, &f.tail);
     try common.putText(rt, o, "style", @tagName(f.style));
     try common.putText(rt, o, "numeric", if (f.auto) "auto" else "always");
     try common.putText(rt, o, "numberingSystem", "latn");
@@ -152,7 +155,7 @@ pub const List = struct {
     /// What stands between places `i` and `i + 1` of `n`.
     fn between(f: *const List, i: usize, n: usize) []const u8 {
         const word: []const u8 = switch (f.kind) {
-            .conjunction => if (f.style == .long or f.locale == .@"en-GB") "and" else if (f.style == .short) "&" else "",
+            .conjunction => if (f.style == .long or f.locale == .@"en-GB" and f.style == .short) "and" else if (f.style == .short) "&" else "",
             .disjunction => "or",
             .unit => return if (f.style == .narrow) " " else ", ",
         };
@@ -530,8 +533,8 @@ const dialects = [_]Pair{
 
 const scripts = [_]Pair{
     .{ "Arab", "Arabic" },   .{ "Armn", "Armenian" }, .{ "Beng", "Bangla" },   .{ "Cyrl", "Cyrillic" }, .{ "Deva", "Devanagari" },
-    .{ "Ethi", "Ethiopic" }, .{ "Geor", "Georgian" }, .{ "Grek", "Greek" },    .{ "Hang", "Hangul" },   .{ "Hans", "Simplified Han" },
-    .{ "Hant", "Traditional Han" }, .{ "Hebr", "Hebrew" }, .{ "Hira", "Hiragana" }, .{ "Jpan", "Japanese" }, .{ "Kana", "Katakana" },
+    .{ "Ethi", "Ethiopic" }, .{ "Geor", "Georgian" }, .{ "Grek", "Greek" },    .{ "Hang", "Hangul" },   .{ "Hans", "Simplified" },
+    .{ "Hant", "Traditional" }, .{ "Hebr", "Hebrew" }, .{ "Hira", "Hiragana" }, .{ "Jpan", "Japanese" }, .{ "Kana", "Katakana" },
     .{ "Khmr", "Khmer" },    .{ "Kore", "Korean" },   .{ "Latn", "Latin" },    .{ "Taml", "Tamil" },    .{ "Telu", "Telugu" },
     .{ "Thai", "Thai" },
 };
@@ -623,11 +626,7 @@ fn nameOf(rt: *Runtime, c: *const Call) Error!Value {
             for (s) |x| if (!std.ascii.isAlphabetic(x)) return badCode(rt, s);
             code = std.ascii.upperString(&out, s);
             const x = numbers.currencyOf(code) orelse break :blk null;
-            break :blk switch (f.style) {
-                .long => title(&buf, x.one),
-                .short => x.symbol,
-                .narrow => if (x.narrow.len > 0) x.narrow else x.symbol,
-            };
+            break :blk title(&buf, x.one);
         },
         .calendar => blk: {
             var it = std.mem.splitScalar(u8, s, '-');
@@ -661,14 +660,9 @@ fn language(rt: *Runtime, f: *const Names, n: *const common.Name) Error!Value {
     var used: usize = 0;
     const name = blk: {
         if (!f.standard) {
-            // The longest beginning with a name of its own.
-            var end = s.len;
-            while (true) {
-                if (find(&dialects, s[0..end])) |x| {
-                    used = end;
-                    break :blk x;
-                }
-                end = std.mem.lastIndexOfScalar(u8, s[0..end], '-') orelse break;
+            if (find(&dialects, s)) |x| {
+                used = s.len;
+                break :blk x;
             }
         }
         used = std.mem.indexOfScalar(u8, s, '-') orelse s.len;
@@ -711,7 +705,7 @@ pub const names_methods = [_]function.Def{
 pub const Tag = struct {
     name: common.Name,
 
-    const Part = enum(u32) { language, script, region, base };
+    const Part = enum(u32) { language, script, region, base, variants };
 
     fn part(t: *const Tag, which: Part) ?[]const u8 {
         const s = t.name.base();
@@ -719,6 +713,12 @@ pub const Tag = struct {
         var it = std.mem.splitScalar(u8, s, '-');
         const lang = it.next().?;
         if (which == .language) return lang;
+        if (which == .variants) {
+            var at = lang.len;
+            if (t.part(.script)) |x| at += x.len + 1;
+            if (t.part(.region)) |x| at += x.len + 1;
+            return if (at < s.len) s[at + 1 ..] else null;
+        }
         var x = it.next() orelse return null;
         if (x.len == 4 and std.ascii.isAlphabetic(x[0])) {
             if (which == .script) return x;
@@ -727,25 +727,6 @@ pub const Tag = struct {
         return if (x.len == 2 or x.len == 3 and std.ascii.isDigit(x[0])) x else null;
     }
 
-    /// The value of a keyword of the `-u-` extension; "" for a keyword alone.
-    fn keyword(t: *const Tag, key: *const [2]u8) ?[]const u8 {
-        const s = t.name.text();
-        const at = std.mem.indexOf(u8, s[t.name.base().len..], "-u-") orelse return null;
-        var i = t.name.base().len + at + 3;
-        var found: ?[2]usize = null;
-        while (i < s.len) {
-            const end = std.mem.indexOfScalarPos(u8, s, i, '-') orelse s.len;
-            const x = s[i..end];
-            if (x.len == 1) break;
-            if (x.len == 2) {
-                if (found) |f| return s[f[0]..f[1]];
-                if (std.mem.eql(u8, x, key)) found = .{ @min(end + 1, s.len), end };
-            } else if (found) |*f| f[1] = end;
-            i = end + 1;
-        }
-        const f = found orelse return null;
-        return if (f[1] < f[0]) "" else s[f[0]..f[1]];
-    }
 };
 
 const Keyword = struct { option: []const u8, key: *const [2]u8 };
@@ -773,9 +754,16 @@ pub fn localeConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const region = try common.textOption(rt, o, "region", &bufs[2]);
     if (region) |s| if (!(s.len == 2 and letters(s) or s.len == 3 and std.ascii.isDigit(s[0]) and std.ascii.isDigit(s[1]) and std.ascii.isDigit(s[2]))) return rt.throwRange("Incorrect locale information provided", .{});
 
-    var buf: [256]u8 = undefined;
+    var variants_buf: [96]u8 = undefined;
+    const variants = try common.textOption(rt, o, "variants", &variants_buf);
+    if (variants) |s| {
+        var it = std.mem.splitScalar(u8, s, '-');
+        while (it.next()) |x| if (!common.isVariant(x)) return rt.throwRange("Incorrect locale information provided", .{});
+    }
+
+    var buf: [512]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    build(rt, &given, o, &w, lang, script, region) catch |e| switch (e) {
+    build(rt, &given, o, &w, .{ lang, script, region, variants }) catch |e| switch (e) {
         error.WriteFailed => return rt.throwRange("Incorrect locale information provided", .{}),
         else => |x| return x,
     };
@@ -788,16 +776,12 @@ fn letters(s: []const u8) bool {
     return true;
 }
 
-fn build(rt: *Runtime, given: *const Tag, o: ?*Object, w: *std.Io.Writer, lang: ?[]const u8, script: ?[]const u8, region: ?[]const u8) (Error || error{WriteFailed})!void {
+fn build(rt: *Runtime, given: *const Tag, o: ?*Object, w: *std.Io.Writer, id: [4]?[]const u8) (Error || error{WriteFailed})!void {
     const base = given.name.base();
-    try w.writeAll(lang orelse given.part(.language).?);
-    if (script orelse given.part(.script)) |s| try w.print("-{s}", .{s});
-    if (region orelse given.part(.region)) |s| try w.print("-{s}", .{s});
-    // Variants come after what was replaced.
-    var at = given.part(.language).?.len;
-    if (given.part(.script)) |s| at += s.len + 1;
-    if (given.part(.region)) |s| at += s.len + 1;
-    try w.writeAll(base[at..]);
+    try w.writeAll(id[0] orelse given.part(.language).?);
+    if (id[1] orelse given.part(.script)) |s| try w.print("-{s}", .{s});
+    if (id[2] orelse given.part(.region)) |s| try w.print("-{s}", .{s});
+    if (id[3] orelse given.part(.variants)) |s| try w.print("-{s}", .{s});
 
     const rest = given.name.text()[base.len..];
     const ext = std.mem.indexOf(u8, rest, "-u-");
@@ -814,16 +798,19 @@ fn build(rt: *Runtime, given: *const Tag, o: ?*Object, w: *std.Io.Writer, lang: 
     var private = std.mem.indexOf(u8, rest, "-x-") orelse rest.len;
     if (ext == null) end = private else private = @max(private, end);
     try w.writeAll(rest[0 .. ext orelse private]);
-    var some = false;
+    // Attributes, the options, and the keywords given: `parseTag` keeps the first of each name.
+    const old: []const u8 = if (ext) |i| rest[i + 2 .. end] else "";
+    var words: usize = 0;
+    while (words + 3 < old.len and old[words + 3] != '-') words = std.mem.indexOfScalarPos(u8, old, words + 1, '-') orelse old.len;
+    var some = words > 0;
+    if (some) try w.print("-u{s}", .{old[0..words]});
     for (keywords) |k| {
         var kb: [40]u8 = undefined;
-        const x = try common.textOption(rt, o, k.option, &kb);
-        var value: ?[]const u8 = given.keyword(k.key);
-        if (x) |s| {
-            if (k.key[0] == 'k' and k.key[1] == 'n') {
-                // A boolean; `textOption` has already read it.
-                value = if (std.mem.eql(u8, s, "false") or s.len == 0 or std.mem.eql(u8, s, "0") or std.mem.eql(u8, s, "null") or std.mem.eql(u8, s, "NaN")) "false" else "";
-            } else if (k.key[0] == 'h') {
+        var value: ?[]const u8 = null;
+        if (std.mem.eql(u8, k.key, "kn")) {
+            if (try common.flag(rt, o, k.option)) |b| value = if (b) "" else "false";
+        } else if (try common.textOption(rt, o, k.option, &kb)) |s| {
+            if (k.key[0] == 'h') {
                 _ = std.meta.stringToEnum(enum { h11, h12, h23, h24 }, s) orelse return rt.throwRange("Value {s} out of range for Intl.Locale options property {s}", .{ s, k.option });
                 value = s;
             } else if (std.mem.eql(u8, k.key, "kf")) {
@@ -844,6 +831,10 @@ fn build(rt: *Runtime, given: *const Tag, o: ?*Object, w: *std.Io.Writer, lang: 
         try w.print("-{s}", .{k.key});
         if (s.len > 0 and !std.mem.eql(u8, s, "true")) try w.print("-{s}", .{s});
     }
+    if (words < old.len) {
+        if (!some) try w.writeAll("-u");
+        try w.writeAll(old[words..]);
+    }
     if (ext != null) try w.writeAll(rest[end..]) else try w.writeAll(rest[private..]);
 }
 
@@ -857,7 +848,7 @@ fn localePart(rt: *Runtime, c: *const Call) Error!Value {
 fn localeKeyword(rt: *Runtime, c: *const Call) Error!Value {
     const t = try common.self(rt, c.this, .locale, "Locale");
     const k = keywords[c.native().magic];
-    const x = t.keyword(k.key);
+    const x = t.name.keyword(k.key);
     if (std.mem.eql(u8, k.key, "kn")) return .{ .bool = if (x) |s| s.len == 0 or std.mem.eql(u8, s, "true") else false };
     return .{ .string = try string.fromLatin1(rt, x orelse return .undefined) };
 }
@@ -912,9 +903,9 @@ fn localeLikely(rt: *Runtime, c: *const Call) Error!Value {
         var at = lang.len;
         if (t.part(.script)) |y| at += y.len + 1;
         if (t.part(.region)) |y| at += y.len + 1;
-        w.writeAll(lang) catch unreachable;
-        if (script) |y| w.print("-{s}", .{y}) catch unreachable;
-        if (region) |y| w.print("-{s}", .{y}) catch unreachable;
+        w.writeAll(lang) catch break;
+        if (script) |y| w.print("-{s}", .{y}) catch break;
+        if (region) |y| w.print("-{s}", .{y}) catch break;
         w.writeAll(all[at..]) catch break;
         n = common.parseTag(w.buffered()) orelse break;
         break;
@@ -923,12 +914,13 @@ fn localeLikely(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 pub const locale_methods = blk: {
-    var out: [7 + keywords.len]function.Def = undefined;
+    var out: [8 + keywords.len]function.Def = undefined;
     for ([_][]const u8{ "language", "script", "region", "baseName" }, 0..) |n, i| out[i] = .{ .name = n, .f = localePart, .kind = .getter, .magic = i };
     out[4] = .{ .name = "toString", .f = localeString };
     out[5] = .{ .name = "maximize", .f = localeLikely, .magic = 0 };
     out[6] = .{ .name = "minimize", .f = localeLikely, .magic = 1 };
-    for (keywords, 0..) |k, i| out[7 + i] = .{ .name = k.option, .f = localeKeyword, .kind = .getter, .magic = i };
+    out[7] = .{ .name = "variants", .f = localePart, .kind = .getter, .magic = @intFromEnum(Tag.Part.variants) };
+    for (keywords, 0..) |k, i| out[8 + i] = .{ .name = k.option, .f = localeKeyword, .kind = .getter, .magic = i };
     const done = out;
     break :blk done;
 };

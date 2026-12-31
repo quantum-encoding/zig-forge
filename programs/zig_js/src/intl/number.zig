@@ -224,7 +224,7 @@ pub const Decimal = struct {
         const up = away(mode, x.negative, half, (n / step) % 2 == 1);
         n = (n / step + @intFromBool(up)) * step;
         var buf: [48]u8 = undefined;
-        const s = std.fmt.bufPrint(&buf, "{d}", .{n}) catch unreachable;
+        const s = common.print(&buf, "{d}", .{n});
         x.d.clearRetainingCapacity();
         try x.d.appendSlice(x.gpa, s);
         x.point = @as(i32, @intCast(s.len)) - places;
@@ -298,6 +298,9 @@ const Width = enum { short, narrow, long };
 
 pub const Format = struct {
     locale: common.Locale = .@"en-US",
+    tail: common.Tail = .{},
+    /// Of a range: its words are those for more than one.
+    many: bool = false,
     style: Style = .decimal,
     currency: [3]u8 = .{ 0, 0, 0 },
     currency_display: enum { code, symbol, narrowSymbol, name } = .symbol,
@@ -313,7 +316,9 @@ pub const Format = struct {
     digits: Digits = .{},
 
     pub fn read(rt: *Runtime, locales: Value, given: Value) Error!Format {
-        var f: Format = .{ .locale = try common.resolve(rt, locales) };
+        var asked: common.Name = .{};
+        var f: Format = .{ .locale = try common.resolveTag(rt, locales, &asked) };
+        f.tail.keepNumbers(&asked);
         const o = try common.options(rt, given, .loose);
         _ = try common.choice(rt, o, "localeMatcher", enum { lookup, @"best fit" }, .@"best fit");
         try common.wellFormed(rt, o, "numberingSystem");
@@ -395,12 +400,13 @@ pub const Format = struct {
         if (minus and !brackets) try p.add("minusSign", "-");
         if (plus) try p.add("plusSign", "+");
         // One of it, for the words behind: exactly "1", without places.
-        const one = s.x.what == .finite and power == 0 and s.places == 0 and s.x.d.items.len == 1 and s.x.d.items[0] == '1' and s.x.point == 1;
+        const one = !f.many and s.x.what == .finite and power == 0 and s.places == 0 and s.x.d.items.len == 1 and s.x.d.items[0] == '1' and s.x.point == 1;
         const name = if (f.style == .currency) f.symbol() else "";
         if (f.style == .currency and f.currency_display != .name) {
             try p.add("currency", name);
             // A name in letters keeps away from the digits.
-            if (std.ascii.isAlphabetic(name[name.len - 1])) try p.add("literal", nbsp);
+            const end = name[name.len - 1];
+            if (std.ascii.isAlphabetic(end) or end == '.' or std.mem.endsWith(u8, name, "ł") or std.mem.endsWith(u8, name, "č")) try p.add("literal", nbsp);
         }
         const unit_ahead = f.style == .unit and f.per == null and f.unit_display != .long and units[f.unit.?].ahead;
         if (unit_ahead) try p.add("unit", units[f.unit.?].short[0]);
@@ -436,7 +442,7 @@ pub const Format = struct {
 
     fn number(f: *const Format, p: *Parts, s: *const Shown) Error!void {
         const x = &s.x;
-        const n: i64 = @max(x.point, f.digits.min_int, if (x.point <= 0) 1 else 0);
+        const n: i64 = @max(x.point, f.digits.min_int, @intFromBool(x.point <= 0));
         try p.rt.tick(@intCast(@divFloor(n + s.places, 8) + 1));
         const least: i64 = if (f.grouping == .min2) 5 else 4;
         const grouped = f.grouping != .never and n >= least and (f.notation == .standard or f.notation == .compact);
@@ -472,7 +478,7 @@ pub const Format = struct {
                 try p.add("exponentSeparator", "E");
                 if (power < 0) try p.add("exponentMinusSign", "-");
                 var buf: [16]u8 = undefined;
-                try p.add("exponentInteger", std.fmt.bufPrint(&buf, "{d}", .{@abs(power)}) catch unreachable);
+                try p.add("exponentInteger", common.print(&buf, "{d}", .{@abs(power)}));
             },
         }
     }
@@ -542,7 +548,7 @@ const currencies = [_]Currency{
     .{ .code = "ILS", .symbol = "₪", .one = "Israeli new shekel", .many = "Israeli new shekels" },
     .{ .code = "VND", .symbol = "₫", .one = "Vietnamese dong", .many = "Vietnamese dong" },
     .{ .code = "PHP", .symbol = "₱", .one = "Philippine peso", .many = "Philippine pesos" },
-    .{ .code = "CHF", .symbol = "CHF", .one = "Swiss franc", .many = "Swiss francs" },
+    .{ .code = "CHF", .symbol = "CHF", .narrow = "Fr.", .one = "Swiss franc", .many = "Swiss francs" },
     .{ .code = "SEK", .symbol = "SEK", .narrow = "kr", .one = "Swedish krona", .many = "Swedish kronor" },
     .{ .code = "NOK", .symbol = "NOK", .narrow = "kr", .one = "Norwegian krone", .many = "Norwegian kroner" },
     .{ .code = "DKK", .symbol = "DKK", .narrow = "kr", .one = "Danish krone", .many = "Danish kroner" },
@@ -577,10 +583,10 @@ pub fn nameOf(code: []const u8, one: bool) ?[]const u8 {
     return if (one) c.one else c.many;
 }
 
-/// ISO 4217: the digits of its minor unit.
+/// CLDR: the digits of its minor unit that are in use.
 fn placesOf(code: *const [3]u8) u16 {
-    for ([_][]const u8{ "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF" }) |x| if (std.mem.eql(u8, x, code)) return 0;
-    for ([_][]const u8{ "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND" }) |x| if (std.mem.eql(u8, x, code)) return 3;
+    for ([_][]const u8{ "AFN", "ALL", "BIF", "CLP", "COP", "DJF", "GNF", "HUF", "IDR", "IQD", "IRR", "ISK", "JPY", "KMF", "KPW", "KRW", "LAK", "LBP", "MGA", "MMK", "PYG", "RWF", "SLL", "SOS", "SYP", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF", "YER" }) |x| if (std.mem.eql(u8, x, code)) return 0;
+    for ([_][]const u8{ "BHD", "JOD", "KWD", "LYD", "OMR", "TND" }) |x| if (std.mem.eql(u8, x, code)) return 3;
     for ([_][]const u8{ "CLF", "UYW" }) |x| if (std.mem.eql(u8, x, code)) return 4;
     return 2;
 }
@@ -663,6 +669,7 @@ pub fn currencyCodes() []const []const u8 {
     const codes = comptime blk: {
         var out: [currencies.len][]const u8 = undefined;
         for (currencies, 0..) |c, i| out[i] = c.code;
+        @setEvalBranchQuota(100_000);
         std.mem.sort([]const u8, &out, {}, struct {
             fn less(_: void, a: []const u8, b: []const u8) bool {
                 return std.mem.lessThan(u8, a, b);
@@ -722,10 +729,11 @@ pub fn valueOf(rt: *Runtime, given: Value) Error!Decimal {
         out.negative = buf[0] == '-';
         try out.read(buf[from..w.len()]);
         // Beyond what a number can be, as for a number.
-        if (out.point > 309) {
+        const n = try rt.toNumber(x);
+        if (std.math.isInf(n)) {
             out.d.clearRetainingCapacity();
             out.what = .infinite;
-        } else if (out.point < -340) {
+        } else if (n == 0) {
             out.d.clearRetainingCapacity();
             out.point = 0;
         }
@@ -768,6 +776,38 @@ fn formatToParts(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 /// Magic 1: as parts.
+/// Where the pieces of a written number begin (`from`) and end (`to`), and where its unit starts.
+const Affixes = struct {
+    from: usize,
+    to: usize,
+    unit: usize,
+
+    fn of(f: *const Format, p: *const Parts) Affixes {
+        const list = p.list.items;
+        var a: Affixes = .{ .from = list.len, .to = 0, .unit = list.len };
+        for (list, 0..) |x, i| {
+            const digits = for ([_][]const u8{ "integer", "group", "decimal", "fraction", "nan", "infinity", "exponentSeparator", "exponentMinusSign", "exponentInteger" }) |k| {
+                if (std.mem.eql(u8, k, x.kind)) break true;
+            } else false;
+            if (digits) {
+                a.from = @min(a.from, i);
+                a.to = i + 1;
+            }
+        }
+        const behind = switch (f.style) {
+            .decimal => false,
+            .currency => f.currency_display == .name,
+            .percent => f.notation == .compact,
+            .unit => !std.mem.eql(u8, units[f.unit.?].name, "percent") and !(units[f.unit.?].ahead and f.unit_display != .long),
+        };
+        if (behind and a.to < list.len) {
+            a.unit = list.len - 1;
+            if (a.unit > a.to and std.mem.eql(u8, list[a.unit - 1].kind, "literal")) a.unit -= 1;
+        }
+        return a;
+    }
+};
+
 fn formatRange(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .number, "NumberFormat");
     if (c.arg(0) == .undefined or c.arg(1) == .undefined) return rt.throwType("start or end is undefined", .{});
@@ -780,22 +820,40 @@ fn formatRange(rt: *Runtime, c: *const Call) Error!Value {
     defer p.deinit();
     var q: Parts = .{ .rt = rt };
     defer q.deinit();
-    try f.write(&q, &y);
-    try f.write(&p, &x);
+    var g = f.*;
+    g.many = true;
+    try g.write(&q, &y);
+    try g.write(&p, &x);
     if (std.mem.eql(u8, p.text.items, q.text.items)) {
         p.text.clearRetainingCapacity();
         p.list.clearRetainingCapacity();
+        q.text.clearRetainingCapacity();
+        q.list.clearRetainingCapacity();
+        try f.write(&q, &x);
         try p.add("approximatelySign", "~");
-        try f.write(&p, &x);
+        try p.appendAll(&q);
         for (p.list.items) |*s| s.extra = "shared";
     } else {
-        for (p.list.items) |*s| s.extra = "startRange";
-        try p.write(if (f.style == .decimal and f.notation == .standard) "–" else " – ");
-        try p.end("literal");
-        const n = p.list.items.len;
-        p.list.items[n - 1].extra = "shared";
-        try p.appendAll(&q);
-        for (p.list.items[n..]) |*s| s.extra = "endRange";
+        const left: Affixes = .of(f, &p);
+        const right: Affixes = .of(f, &q);
+        // As ICU has it: a sign, a currency and the like are said once if they are the same in
+        // both and longer than one character; a unit behind the number always.
+        const once = std.mem.eql(u8, p.slice(0, left.from), q.slice(0, right.from)) and
+            std.mem.eql(u8, p.slice(left.to, left.unit), q.slice(right.to, right.unit)) and
+            (std.unicode.utf8CountCodepoints(p.slice(0, left.from)) catch 0) + (std.unicode.utf8CountCodepoints(p.slice(left.to, left.unit)) catch 0) > 1;
+        const twice = !once and (left.from > 0 or left.to < left.unit or right.from > 0 or right.to < right.unit);
+        const wide = twice or f.notation == .scientific or f.notation == .engineering;
+        var out: Parts = .{ .rt = rt };
+        defer out.deinit();
+        try out.appendSome(&p, 0, left.from, if (once) "shared" else "startRange");
+        try out.appendSome(&p, left.from, if (once) left.to else left.unit, "startRange");
+        try out.write(if (wide) " – " else "–");
+        try out.end("literal");
+        out.list.items[out.list.items.len - 1].extra = "shared";
+        try out.appendSome(&q, if (once) right.from else 0, right.to, "endRange");
+        try out.appendSome(&q, right.to, right.unit, if (once) "shared" else "endRange");
+        try out.appendSome(&q, right.unit, q.list.items.len, "shared");
+        std.mem.swap(Parts, &p, &out);
     }
     return if (c.native().magic == 1) p.array("source") else p.string_();
 }
@@ -803,7 +861,7 @@ fn formatRange(rt: *Runtime, c: *const Call) Error!Value {
 fn resolvedOptions(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .number, "NumberFormat");
     const o = try rt.newObject();
-    try common.putText(rt, o, "locale", f.locale.text());
+    try common.putLocale(rt, o, f.locale, &f.tail);
     try common.putText(rt, o, "numberingSystem", "latn");
     try common.putText(rt, o, "style", @tagName(f.style));
     if (f.style == .currency) {
@@ -814,7 +872,7 @@ fn resolvedOptions(rt: *Runtime, c: *const Call) Error!Value {
     if (f.style == .unit) {
         var buf: [64]u8 = undefined;
         const u = units[f.unit.?].name;
-        try common.putText(rt, o, "unit", if (f.per) |q| std.fmt.bufPrint(&buf, "{s}-per-{s}", .{ u, units[q].name }) catch unreachable else u);
+        try common.putText(rt, o, "unit", if (f.per) |q| common.print(&buf, "{s}-per-{s}", .{ u, units[q].name }) else u);
         try common.putText(rt, o, "unitDisplay", @tagName(f.unit_display));
     }
     try f.digits.show(rt, o);
@@ -845,6 +903,8 @@ pub fn toLocaleString(rt: *Runtime, x: Value, locales: Value, options: Value) Er
 pub const Plural = struct {
     locale: common.Locale,
     ordinal: bool,
+    notation: Notation = .standard,
+    long: bool = false,
     digits: Digits,
 
     const Word = enum { few, one, two, other };
@@ -873,13 +933,15 @@ pub fn pluralConstructor(rt: *Runtime, c: *const Call) Error!Value {
     const o = try common.options(rt, c.arg(1), .loose);
     _ = try common.choice(rt, o, "localeMatcher", enum { lookup, @"best fit" }, .@"best fit");
     f.ordinal = try common.choice(rt, o, "type", enum { cardinal, ordinal }, .cardinal) == .ordinal;
-    f.digits = try .read(rt, o, 0, 3, false);
+    f.notation = try common.choice(rt, o, "notation", Notation, .standard);
+    f.long = try common.choice(rt, o, "compactDisplay", enum { short, long }, .short) == .long;
+    f.digits = try .read(rt, o, 0, 3, f.notation == .compact);
     return common.create(rt, nt, .intl_plural_rules_prototype, .{ .plural = f });
 }
 
 fn select(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .plural, "PluralRules");
-    var x: Decimal = try .fromFloat(rt, try rt.toNumber(c.arg(0)));
+    var x = try valueOf(rt, c.arg(0));
     defer x.deinit();
     return .{ .string = try rt.intern(.{ .latin1 = @tagName(try f.select(&x)) }) };
 }
@@ -887,13 +949,14 @@ fn select(rt: *Runtime, c: *const Call) Error!Value {
 fn selectRange(rt: *Runtime, c: *const Call) Error!Value {
     const f = try common.self(rt, c.this, .plural, "PluralRules");
     if (c.arg(0) == .undefined or c.arg(1) == .undefined) return rt.throwType("start or end is undefined", .{});
-    const a = try rt.toNumber(c.arg(0));
-    const b = try rt.toNumber(c.arg(1));
-    if (a != a or b != b) return rt.throwRange("Invalid number range", .{});
-    var x: Decimal = try .fromFloat(rt, b);
+    var x = try valueOf(rt, c.arg(0));
     defer x.deinit();
+    var y = try valueOf(rt, c.arg(1));
+    defer y.deinit();
+    if (x.what == .nan or y.what == .nan) return rt.throwRange("Invalid number range", .{});
+    const same = x.what == y.what and x.negative == y.negative and x.point == y.point and std.mem.eql(u8, x.d.items, y.d.items);
     // English goes by the end of a range, and never says "one" of more than one number.
-    return .{ .string = try rt.intern(.{ .latin1 = @tagName(if (f.ordinal or a == b) try f.select(&x) else .other) }) };
+    return .{ .string = try rt.intern(.{ .latin1 = @tagName(if (f.ordinal or same) try f.select(&y) else .other) }) };
 }
 
 fn pluralOptions(rt: *Runtime, c: *const Call) Error!Value {
@@ -901,9 +964,11 @@ fn pluralOptions(rt: *Runtime, c: *const Call) Error!Value {
     const o = try rt.newObject();
     try common.putText(rt, o, "locale", f.locale.text());
     try common.putText(rt, o, "type", if (f.ordinal) "ordinal" else "cardinal");
+    try common.putText(rt, o, "notation", @tagName(f.notation));
+    if (f.notation == .compact) try common.putText(rt, o, "compactDisplay", if (f.long) "long" else "short");
     try f.digits.show(rt, o);
     const list = try rt.newArray(&.{});
-    for (@as([]const Plural.Word, if (f.ordinal) &.{ .few, .one, .two, .other } else &.{ .one, .other })) |w| {
+    for (@as([]const Plural.Word, if (f.ordinal) &.{ .one, .two, .few, .other } else &.{ .one, .other })) |w| {
         try list.createData(rt, .{ .index = list.array_len }, .{ .string = try rt.intern(.{ .latin1 = @tagName(w) }) });
     }
     try common.put(rt, o, "pluralCategories", .{ .object = list });

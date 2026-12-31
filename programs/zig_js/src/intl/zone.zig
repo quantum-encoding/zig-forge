@@ -41,7 +41,7 @@ pub const Zone = union(enum) {
         return switch (z) {
             .utc => "UTC",
             .named => |i| nameAt(i),
-            .fixed => |m| std.fmt.bufPrint(buf, "{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (m < 0) '-' else '+'), @abs(m) / 60, @abs(m) % 60 }) catch unreachable,
+            .fixed => |m| common.print(buf, "{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (m < 0) '-' else '+'), @abs(m) / 60, @abs(m) % 60 }),
             .local => blk: {
                 if (rt.host.tz_name) |f| if (find(f(rt.host.ctx))) |x| if (x != .local) break :blk x.name(rt, buf);
                 if (rt.host.tz_offset == null) break :blk "UTC";

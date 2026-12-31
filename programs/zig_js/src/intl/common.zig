@@ -76,6 +76,8 @@ pub fn bound(rt: *Runtime, o: *Object, f: obj.NativeFn, len: u32) Error!Value {
 pub const Name = struct {
     buf: [96]u8 = undefined,
     len: usize = 0,
+    /// More came than there is room for.
+    over: bool = false,
 
     pub fn text(n: *const Name) []const u8 {
         return n.buf[0..n.len];
@@ -90,21 +92,51 @@ pub const Name = struct {
         while (i + 2 < s.len) : (i += 1) if (s[i] == '-' and s[i + 2] == '-') return s[0..i];
         return s;
     }
+
+    /// The value of a keyword of the `-u-` extension; "" for a keyword alone.
+    pub fn keyword(n: *const Name, key: *const [2]u8) ?[]const u8 {
+        const s = n.text();
+        const at = std.mem.indexOf(u8, s[n.base().len..], "-u-") orelse return null;
+        var i = n.base().len + at + 3;
+        var found: ?[2]usize = null;
+        while (i < s.len) {
+            const end = std.mem.indexOfScalarPos(u8, s, i, '-') orelse s.len;
+            const x = s[i..end];
+            if (x.len == 1) break;
+            if (x.len == 2) {
+                if (found) |f| return s[f[0]..@max(f[0], f[1])];
+                if (std.mem.eql(u8, x, key)) found = .{ @min(end + 1, s.len), end };
+            } else if (found) |*f| f[1] = end;
+            i = end + 1;
+        }
+        const f = found orelse return null;
+        return s[f[0]..@max(f[0], f[1])];
+    }
 };
+
+/// The text in `buf`, cut where `buf` ends.
+pub fn print(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.print(fmt, args) catch return w.buffered();
+    return w.buffered();
+}
 
 fn all(s: []const u8, comptime f: fn (u8) bool) bool {
     for (s) |c| if (!f(c)) return false;
     return true;
 }
 
-fn isVariant(s: []const u8) bool {
+pub fn isVariant(s: []const u8) bool {
     return all(s, std.ascii.isAlphanumeric) and (s.len >= 5 and s.len <= 8 or s.len == 4 and std.ascii.isDigit(s[0]));
 }
+
+/// Of what is read as a tag: things said twice may be in it.
+const longest = 512;
 
 /// UTS 35, `unicode_locale_id`, with the case of each part made canonical. Null: not one.
 pub fn parseTag(s: []const u8) ?Name {
     var n: Name = .{};
-    if (s.len == 0 or s.len > n.buf.len) return null;
+    if (s.len == 0 or s.len > longest) return null;
     var it = std.mem.splitScalar(u8, s, '-');
     const lang = it.next().?;
     if (!all(lang, std.ascii.isAlphabetic) or lang.len < 2 or lang.len == 4 or lang.len > 8) return null;
@@ -118,13 +150,16 @@ pub fn parseTag(s: []const u8) ?Name {
         n.add(x, .upper);
         rest = it.next();
     };
-    const variants = n.len;
+    var list: [longest / 2][]const u8 = undefined;
+    var some_variants: usize = 0;
     while (rest) |x| : (rest = it.next()) {
         if (!isVariant(x)) break;
-        var seen = std.mem.tokenizeScalar(u8, n.buf[variants..n.len], '-');
-        while (seen.next()) |y| if (std.ascii.eqlIgnoreCase(x, y)) return null;
-        n.add(x, .lower);
+        for (list[0..some_variants]) |y| if (std.ascii.eqlIgnoreCase(x, y)) return null;
+        list[some_variants] = x;
+        some_variants += 1;
     }
+    std.mem.sortUnstable([]const u8, list[0..some_variants], {}, before);
+    for (list[0..some_variants]) |x| n.add(x, .lower);
     // Extensions: each singleton once, and something after it; `-x-` takes all the rest.
     var singles: [36]bool = @splat(false);
     while (rest) |x| {
@@ -136,6 +171,17 @@ pub fn parseTag(s: []const u8) ?Name {
         n.add(x, .lower);
         var some = false;
         rest = it.next();
+        if (c == 'u') {
+            var len: usize = 0;
+            while (rest) |y| : (rest = it.next()) {
+                if (y.len == 1) break;
+                if (y.len == 0 or y.len > 8 or !all(y, std.ascii.isAlphanumeric)) return null;
+                list[len] = y;
+                len += 1;
+            }
+            if (len == 0 or !addKeywords(&n, list[0..len])) return null;
+            continue;
+        }
         while (rest) |y| : (rest = it.next()) {
             if (y.len == 0 or y.len > 8 or !all(y, std.ascii.isAlphanumeric)) return null;
             if (y.len == 1 and c != 'x') break;
@@ -144,12 +190,57 @@ pub fn parseTag(s: []const u8) ?Name {
         }
         if (!some) return null;
     }
-    return n;
+    return if (n.over) null else n;
+}
+
+fn before(_: void, a: []const u8, b: []const u8) bool {
+    return std.ascii.lessThanIgnoreCase(a, b);
+}
+
+/// The `-u-` extension: attributes, then keywords, each in order and the first of its name only.
+/// A value of "true" goes without saying.
+fn addKeywords(n: *Name, list: [][]const u8) bool {
+    var at: usize = 0;
+    while (at < list.len and list[at].len > 2) at += 1;
+    std.mem.sortUnstable([]const u8, list[0..at], {}, before);
+    for (list[0..at], 0..) |x, i| if (i == 0 or !std.ascii.eqlIgnoreCase(x, list[i - 1])) n.add(x, .lower);
+    var keys: [longest / 3 + 1]usize = undefined;
+    var len: usize = 0;
+    for (list[at..], at..) |x, i| if (x.len == 2) {
+        if (!std.ascii.isAlphabetic(x[1])) return false;
+        for (keys[0..len]) |k| {
+            if (std.ascii.eqlIgnoreCase(list[k], x)) break;
+        } else {
+            keys[len] = i;
+            len += 1;
+        }
+    };
+    std.mem.sortUnstable(usize, keys[0..len], list, struct {
+        fn f(l: [][]const u8, a: usize, b: usize) bool {
+            return before({}, l[a], l[b]);
+        }
+    }.f);
+    for (keys[0..len]) |k| {
+        n.add(list[k], .lower);
+        var end = k + 1;
+        while (end < list.len and list[end].len > 2) end += 1;
+        if (end == k + 2) {
+            if (std.ascii.eqlIgnoreCase(list[k + 1], "true")) continue;
+            const yes = for ([_][]const u8{ "kb", "kc", "kh", "kk", "kn" }) |x| {
+                if (std.ascii.eqlIgnoreCase(x, list[k])) break true;
+            } else false;
+            if (yes and std.ascii.eqlIgnoreCase(list[k + 1], "yes")) continue;
+        }
+        for (list[k + 1 .. end]) |x| n.add(x, .lower);
+    }
+    return true;
 }
 
 const Case = enum { lower, title, upper };
 
 fn addPart(n: *Name, s: []const u8, how: Case) void {
+    if (n.len + s.len + 1 > n.buf.len) n.over = true;
+    if (n.over) return;
     if (n.len > 0) {
         n.buf[n.len] = '-';
         n.len += 1;
@@ -204,13 +295,45 @@ pub fn supported(n: *const Name) ?Locale {
 }
 
 pub fn resolve(rt: *Runtime, x: Value) Error!Locale {
-    var found: ?Locale = null;
-    try eachTag(rt, x, &found, struct {
-        fn f(at: *?Locale, n: Name) Error!void {
-            if (at.* == null) at.* = supported(&n);
+    var asked: Name = .{};
+    return resolveTag(rt, x, &asked);
+}
+
+/// `asked` gets the tag that led to the locale, for its keywords.
+pub fn resolveTag(rt: *Runtime, x: Value, asked: *Name) Error!Locale {
+    const At = struct { found: ?Locale = null, asked: *Name };
+    var at: At = .{ .asked = asked };
+    try eachTag(rt, x, &at, struct {
+        fn f(a: *At, n: Name) Error!void {
+            if (a.found != null) return;
+            a.found = supported(&n) orelse return;
+            a.asked.* = n;
         }
     }.f);
-    return found orelse .@"en-US";
+    return at.found orelse .@"en-US";
+}
+
+/// The keywords of the tag that were followed, which the resolved locale names again. They are
+/// kept in the order of their names.
+pub const Tail = struct {
+    buf: [40]u8 = undefined,
+    len: usize = 0,
+
+    pub fn keep(t: *Tail, key: *const [2]u8, value: []const u8) void {
+        const s = print(t.buf[t.len..], "-{s}{s}{s}", .{ key, if (value.len > 0) "-" else "", value });
+        t.len += s.len;
+    }
+
+    /// There is one numbering system.
+    pub fn keepNumbers(t: *Tail, asked: *const Name) void {
+        if (asked.keyword("nu")) |s| if (std.mem.eql(u8, s, "latn")) t.keep("nu", s);
+    }
+};
+
+pub fn putLocale(rt: *Runtime, o: *Object, l: Locale, t: *const Tail) Error!void {
+    var buf: [64]u8 = undefined;
+    const s = print(&buf, "{s}{s}{s}", .{ l.text(), if (t.len > 0) "-u" else "", t.buf[0..t.len] });
+    return putText(rt, o, "locale", s);
 }
 
 /// `getCanonicalLocales` (magic 0) and the `supportedLocalesOf` of every constructor (magic 1).
@@ -341,6 +464,20 @@ pub const Parts = struct {
         const from = p.text.items.len;
         try p.write(q.text.items);
         for (q.list.items) |x| try p.list.append(p.rt.gpa, .{ .kind = x.kind, .end = from + x.end, .extra = x.extra });
+    }
+
+    /// The pieces from `from` to `to` of `q`, all with one third property.
+    pub fn appendSome(p: *Parts, q: *const Parts, from: usize, to: usize, extra: []const u8) Error!void {
+        for (from..to) |i| {
+            try p.write(q.slice(i, i + 1));
+            try p.list.append(p.rt.gpa, .{ .kind = q.list.items[i].kind, .end = p.text.items.len, .extra = extra });
+        }
+    }
+
+    /// The text of the pieces from `from` to `to`.
+    pub fn slice(p: *const Parts, from: usize, to: usize) []const u8 {
+        const list = p.list.items;
+        return p.text.items[if (from == 0) 0 else list[from - 1].end..if (to == 0) 0 else list[to - 1].end];
     }
 
     pub fn string_(p: *Parts) Error!Value {
