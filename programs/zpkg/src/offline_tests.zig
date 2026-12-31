@@ -250,12 +250,12 @@ test "a repository's name can be shown on a terminal" {
     defer arena.deinit();
     const a = arena.allocator();
     const long: [257]u8 = @splat('a');
-    for ([_][]const u8{ "", &long, "a\x1b[2Jb", "a\nb", "a\x7fb", "a\u{80}b", "a\u{9b}2Jb" }) |name| {
+    for ([_][]const u8{ "", &long, "a\x1b[2Jb", "a\nb", "a\x7fb", "a\u{80}b", "a\u{9b}2Jb", "a\u{202e}b", "\u{442}\u{435}\u{441}\u{442}" }) |name| {
         const draft = try draftOf(a, 1, name, &.{1}, 1);
         try testing.expectError(error.NotShowable, zpkg.tuf.readRoot(a, draft));
         try testing.expectError(error.NotShowable, zpkg.tuf.loadRoot(a, try zpkg.repo.cosign(a, draft, try .fromSeed(a, @splat(1))), .strict));
     }
-    for ([_][]const u8{ "stable", "Zigix, stable", "\u{442}\u{435}\u{441}\u{442}", long[0..256] }) |name|
+    for ([_][]const u8{ "stable", "Zigix, stable", "~", long[0..256] }) |name|
         try testing.expectEqualStrings(name, (try zpkg.tuf.readRoot(a, try draftOf(a, 1, name, &.{1}, 1))).repository.?);
 }
 

@@ -809,3 +809,36 @@ test "one package that is refused stops the whole list, and is named with its fi
     }
     try good.check();
 }
+
+test "names, link targets and descriptions have nothing that changes the order in which they are read" {
+    const tar = zpkg.tar;
+    for ([_][]const u8{
+        "\u{61c}",  "\u{200e}", "\u{200f}", "\u{2028}", "\u{2029}", "\u{202a}", "\u{202b}", "\u{202c}",
+        "\u{202d}", "\u{202e}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}",
+    }) |c| {
+        for ([_][]const u8{ "", "a" }) |before| for ([_][]const u8{ "", "b" }) |after| {
+            var buffer: [8]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buffer, "{s}{s}{s}", .{ before, c, after });
+            try testing.expect(!tar.safePath(name));
+            try testing.expect(!tar.safeLink("l", name));
+            const info: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any", .description = name };
+            try testing.expectError(error.InvalidManifest, info.check());
+        };
+    }
+    // Their neighbours, and letters that are written from right to left without them.
+    for ([_][]const u8{ "\u{61b}", "\u{61d}", "\u{200d}", "\u{2010}", "\u{2027}", "\u{202f}", "\u{2065}", "\u{206a}", "\u{5e9}\u{5dc}" }) |name| {
+        try testing.expect(tar.safePath(name));
+        try testing.expect(tar.safeLink("l", name));
+        try (zpkg.manifest.Info{ .name = "a", .version = "1.0.0", .arch = "any", .description = name }).check();
+    }
+}
+
+test "bytes that are no UTF-8 are no JSON" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "\x9b", "a\xc2", "\xe2\x80", "\xc0\x9b", "\xed\xa0\x80", "\\ud800" }) |bytes| {
+        const text = try std.mem.concat(arena.allocator(), u8, &.{ "{\"a\":\"", bytes, "\"}" });
+        try testing.expectError(error.InvalidJson, zpkg.json.parse(arena.allocator(), text));
+    }
+    _ = try zpkg.json.parse(arena.allocator(), "{\"a\":\"\u{9b}\"}");
+}
