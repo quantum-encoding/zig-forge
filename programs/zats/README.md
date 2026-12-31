@@ -43,6 +43,7 @@ Options (an unknown one, or one without its value, ends the program):
 - `--port PORT` — Listen port (default: 4222)
 - `--name NAME` — Server name (default: zats)
 - `--token TOKEN` — Require auth token. Other users of the machine can see it in the list of processes
+- `--token-file FILE` — The same, from the first line of a file, which they don't see
 - `--jetstream`, `-js` — Enable JetStream (streams/consumers/persistence)
 - `--store-dir DIR` — JetStream file-store directory (memory store if omitted)
 
