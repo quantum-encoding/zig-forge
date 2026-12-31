@@ -248,6 +248,8 @@ pub const Style = struct {
     isolated: bool = false,
     /// An animation moves, shows or cuts it in some way that is not worked out here.
     animated: bool = false,
+    /// Its transitions and animations, when some are set.
+    moves: ?*const Moves = null,
     /// What `@container` and the `cqw` units inside may go by: nothing, its width, or both
     /// its sides.
     container: Container = .none,
@@ -297,6 +299,8 @@ const inherited_fields = .{
     "spacing_y",      "caption_bottom", "quotes",     "decoration",  "decoration_color", "decoration_thick", "decoration_style", "underline_offset", "vars", "text_shadows", "accent", "ink",
 };
 
+pub const Moves = @import("moves.zig").Moves;
+
 /// Custom properties an element sets, on top of those it inherits.
 pub const Vars = struct {
     parent: ?*const Vars,
@@ -325,6 +329,12 @@ pub const Styles = struct {
     gaps: std.StringArrayHashMapUnmanaged(Gap) = .empty,
     /// A `style` attribute may use shares of a container, as `50cqw` is.
     container_units: bool = false,
+    /// Some rule sets a transition, whether it applies or not.
+    may_move: bool = false,
+    /// How much text of transitions and animations was read, in steps.
+    moves_read: u64 = 0,
+    /// Names of the page's `@keyframes`.
+    keyframes: std.StringHashMapUnmanaged(void) = .empty,
     /// The work of matching.
     steps: u64 = 0,
     /// The tree that was styled.
@@ -337,6 +347,18 @@ pub const Styles = struct {
 
     pub fn get(s: *const Styles, id: NodeId) ?*const Style {
         return s.of[id];
+    }
+
+    fn noteMotion(s: *Styles, arena: Allocator, rules: *const sheet.Rules) Allocator.Error!void {
+        var it = rules.keyframes.keyIterator();
+        while (it.next()) |k| try s.keyframes.put(arena, k.*, {});
+        if (!s.may_move) for (rules.list.items) |r| for (r.decls) |d| {
+            if (d.kind == .gap and std.mem.indexOf(u8, d.name, "transition") != null) s.may_move = true;
+        };
+    }
+
+    pub fn hasFrames(s: *const Styles, name: []const u8) bool {
+        return s.keyframes.contains(name);
     }
 };
 
@@ -476,6 +498,8 @@ const ShareContext = struct {
 };
 
 const Engine = struct {
+    /// What was read already, by where it stands: elements of one rule share it.
+    moves: std.AutoHashMapUnmanaged(@import("moves.zig").Said.Place, *const Moves) = .empty,
     arena: Allocator,
     gpa: Allocator,
     doc: *const Document,
@@ -869,6 +893,15 @@ const Engine = struct {
         }
 
         s.animated = w.animated;
+        if (w.moves.any()) {
+            const g = try e.moves.getOrPut(e.arena, w.moves.place());
+            if (!g.found_existing) {
+                const x = try e.arena.create(Moves);
+                x.* = try w.moves.read(e.arena, &e.out.moves_read);
+                g.value_ptr.* = x;
+            }
+            s.moves = g.value_ptr.*;
+        }
         s.container = w.container;
         s.container_names = w.container_names;
         var ctx: values.LengthContext = .{ .em = parent.font_size, .rem = e.root.font_size, .vw = e.env.width, .vh = e.env.height };
@@ -1144,6 +1177,7 @@ const Engine = struct {
     const Winners = struct {
         of: [std.enums.values(Prop).len]?*const props.Value = @splat(null),
         animated: bool = false,
+        moves: @import("moves.zig").Said = .{},
         container: Container = .none,
         container_names: []const u8 = "",
     };
@@ -1190,6 +1224,7 @@ const Engine = struct {
 
     fn unsure(w: *Winners, d: *const Decl) void {
         const raw = std.mem.trim(u8, d.raw, " \t\n");
+        w.moves.set(d.name, raw);
         if (std.mem.eql(u8, d.name, "animation") or std.mem.eql(u8, d.name, "animation-name")) {
             w.animated = !std.ascii.eqlIgnoreCase(raw, "none");
         } else if (std.mem.eql(u8, d.name, "container-type")) {
@@ -1397,6 +1432,8 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
     }
     const flat = &e.out.flat;
     e.m.flat = flat;
+    try e.out.noteMotion(arena, rules);
+    if (flat.active) for (scopes) |s| try e.out.noteMotion(arena, s.rules);
 
     const root = rootElement(doc);
     if (root == dom.none) return e.out;
@@ -1433,7 +1470,7 @@ pub fn compute(arena: Allocator, gpa: Allocator, doc: *const Document, rules: *c
         }
         id = if (id == root) dom.none else flat.next(id);
     }
-    e.out.steps = e.m.steps;
+    e.out.steps = e.m.steps + e.out.moves_read;
     return e.out;
 }
 

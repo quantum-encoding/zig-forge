@@ -1097,6 +1097,100 @@ test "animations take their time and tell of their end" {
     try l.expect("60|finished true|finish 120 finished 1|");
 }
 
+const motion_page = "<!doctype html><style>#a{opacity:0;width:auto;transition:opacity 100ms,width 1s}#a.on{opacity:1;width:9px}#b{color:#000}#b.on{color:#fff;margin:1px;transition:color .05s 20ms,margin-top 80ms}" ++
+    "@keyframes k{to{left:0}}#c.on{animation:k 40ms 2 10ms,none-such 9ms}</style><p id=a>a</p><p id=b>b</p><p id=c>c</p>" ++ to_console ++
+    \\<script>for (const k of ['run', 'start', 'end', 'cancel']) document.addEventListener('transition' + k, e => log(k, e.target.id, e.propertyName, e.elapsedTime));
+    \\for (const k of ['start', 'iteration', 'end', 'cancel']) document.addEventListener('animation' + k, e => log(k, e.target.id, e.animationName, e.elapsedTime));
+    \\const see = () => document.body.offsetWidth;</script>
+;
+
+test "transitions and animations tell of their start and their end, though nothing moves on the way" {
+    const l = try Live.serve(motion_page ++
+        \\<script>const s = id => getComputedStyle($(id)); log(s('a').transitionDuration, s('a').transitionProperty, s('b').transitionDuration);
+        \\setTimeout(() => { for (const x of ['a', 'b', 'c']) $(x).className = 'on'; log(s('a').opacity, s('c').animationName, s('c').animationDuration) }, 10)</script>
+    , &.{});
+    defer l.close();
+    try l.expect("0.1s, 1s opacity, width 0s|");
+    // From `auto` nothing moves.
+    l.clock = 10;
+    l.run();
+    try l.expect("1 k, none-such 0.04s, 0.009s|run a opacity 0|start a opacity 0|run b color 0|run b margin-top 0|start b margin-top 0|");
+    l.clock = 20;
+    l.run();
+    try l.expect("start c k 0|");
+    for ([_]f64{ 30, 60, 79, 90, 100, 110 }) |t| {
+        l.clock = t;
+        l.run();
+    }
+    try l.expect("start b color 0|iteration c k 0.04|end b color 0.05|end b margin-top 0.08|end c k 0.08|end a opacity 0.1|");
+}
+
+test "the old names of these events are for listeners who find nothing under the new one" {
+    const l = try Live.serve("<!doctype html><style>@keyframes k{to{left:0}}p{animation:k 10ms}</style><p id=a onwebkitanimationend='log(event.type)'>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>for (const t of ['animationstart', 'webkitAnimationStart']) $('a').addEventListener(t, e => log(e.type, e.target.id));
+        \\$('b').addEventListener('webkitAnimationEnd', e => log(e.type, e.isTrusted)); document.addEventListener('animationend', e => log(e.type, e.target.id));
+        \\$('b').dispatchEvent(new AnimationEvent('animationend', { bubbles: true })); document.body.offsetWidth</script>
+    , &.{});
+    defer l.close();
+    l.run();
+    l.clock = 20;
+    l.run();
+    try l.expect("animationend b|animationstart a|webkitAnimationEnd|animationend a|webkitAnimationEnd true|animationend b|");
+}
+
+test "the first transition of a page, written with what it moves" {
+    const l = try Live.serve("<!doctype html><p id=a>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>document.addEventListener('transitionrun', e => log(e.type, e.target.id, e.propertyName)); getComputedStyle($('a')).color;
+        \\const n = document.createElement('p'); n.id = 'n'; $('b').replaceWith(n); n.style.opacity = '0';
+        \\$('a').style.opacity = '0'; $('a').style.transition = n.style.transition = 'opacity 30ms'; document.body.offsetWidth</script>
+    , &.{});
+    defer l.close();
+    l.run();
+    try l.expect("transitionrun a opacity|");
+}
+
+test "a running animation takes new times, and waits while it is paused" {
+    const l = try Live.serve("<!doctype html><style>@keyframes k{to{left:0}}p{animation:k 100ms 2}#b{animation-play-state:paused}</style><p id=a>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>for (const t of ['start', 'iteration', 'end', 'cancel']) document.addEventListener('animation' + t, e => log(t, e.target.id, e.elapsedTime));
+        \\const see = () => document.body.offsetWidth, a = $('a').style, b = $('b').style; see();
+        \\setTimeout(() => { a.animationDelay = '-100ms'; see() }, 10); setTimeout(() => { a.animationPlayState = 'paused'; b.animationPlayState = 'running'; see() }, 50);
+        \\setTimeout(() => { a.animationPlayState = 'running'; see() }, 500)</script>
+    , &.{});
+    defer l.close();
+    for ([_]struct { f64, []const u8 }{ .{ 0, "start a 0|start b 0|" }, .{ 10, "iteration a 0.1|" }, .{ 50, "" }, .{ 149, "" }, .{ 150, "iteration b 0.1|" }, .{ 250, "end b 0.2|" }, .{ 500, "" }, .{ 549, "" }, .{ 550, "end a 0.2|" } }) |x| {
+        l.clock = x[0];
+        l.run();
+        try l.expect(x[1]);
+    }
+}
+
+test "a transition ends early when its element goes, hides, or changes once more" {
+    const l = try Live.serve(motion_page ++
+        \\<script>const a = $('a'), b = $('b'), c = $('c'), later = (t, f) => setTimeout(() => { f(); see() }, t); see();
+        \\later(0, () => a.className = 'on'); later(10, () => a.style.opacity = .5); later(20, () => a.style.display = 'none'); later(30, () => { a.className = ''; a.style.display = '' });
+        \\later(40, () => c.className = 'on'); later(55, () => c.className = ''); later(60, () => b.className = 'on'); later(70, () => b.remove());
+        \\// Nobody has heard of these before they are over.
+        \\later(80, () => { for (let i = 0; i < 5; i++) { a.className = c.className = 'on'; see(); a.className = c.className = ''; see() } })</script>
+    , &.{});
+    defer l.close();
+    for ([_]struct { f64, []const u8 }{
+        .{ 0, "run a opacity 0|start a opacity 0|" },
+        .{ 10, "cancel a opacity 0.01|run a opacity 0|start a opacity 0|" },
+        .{ 20, "cancel a opacity 0.01|" },
+        .{ 30, "" },
+        .{ 40, "" },
+        .{ 50, "start c k 0|" },
+        .{ 55, "cancel c k 0.005|" },
+        .{ 60, "run b color 0|run b margin-top 0|start b margin-top 0|" },
+        // One that has left is told, but not the document.
+        .{ 500, "" },
+    }) |x| {
+        l.clock = x[0];
+        l.run();
+        try l.expect(x[1]);
+    }
+}
+
 test "observers end with what they look at, and a page of them cannot crash" {
     const p = try Page.open("<!doctype html><div id=a></div>", false);
     defer p.close();

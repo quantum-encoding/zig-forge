@@ -112,17 +112,22 @@ pub const Loop = struct {
 
     /// Milliseconds until there is something to do; null when nothing is waiting. Frames are not
     /// counted.
-    pub fn wait(l: *const Loop, now: f64) ?f64 {
+    pub fn wait(l: *const Loop, w: *const World, now: f64) ?f64 {
         if (l.head < l.tasks.items.len or l.idle.items.len > 0) return 0;
-        const i = l.soonest() orelse return null;
-        return @max(0, l.timers.items[i].due - now);
+        const moved = w.motion.next(now);
+        const i = l.soonest() orelse return if (moved) |t| @max(0, t - now) else null;
+        return @max(0, @min(l.timers.items[i].due, moved orelse std.math.inf(f64)) - now);
     }
 
     /// Run the first thing in line. False when nothing is due.
     pub fn step(l: *Loop, w: *World) Error!bool {
         const now = w.host.now(w.host.ctx);
         const task: ?Task = if (l.head < l.tasks.items.len) l.tasks.items[l.head] else null;
-        if (l.soonest()) |i| {
+        const first = l.soonest();
+        if (w.motion.next(now)) |t| if (t <= now and (task == null or t <= task.?.at) and (first == null or t <= l.timers.items[first.?].due)) {
+            if (try w.motion.turn(w)) return true;
+        };
+        if (first) |i| {
             const t = l.timers.items[i];
             if (t.due <= now and (task == null or t.due < task.?.at or t.due == task.?.at and t.order < task.?.order)) {
                 try l.fire(w, i);
