@@ -67,3 +67,5 @@ The 2 `late-` rows are of 31 Dec 2026 too, in ReleaseSafe, both red. Without bot
 The last two rows and the two `dialog-` rows on the default button were added and run on 23 Dec 2026.
 | `late-unattached`: a widget that comes into the tree after init never draws its changes | `src/ui.zig` | red | none | 1: a widget that comes into the tree after init draws its own changes |
 | `late-overlay`: nor does one that comes into an overlay | `src/ui.zig` | red | none | 1: a widget that comes into the tree after init draws its own changes |
+| `held-under-menu`: a button stays pressed under the menu that opened over it | `src/ui.zig` | red | none | 1: a button that is held is let go when a menu opens over it |
+| `held-still-armed`: and a release there later clicks it | `src/widgets.zig` | red | none | 1: a button that is held is let go when a menu opens over it |

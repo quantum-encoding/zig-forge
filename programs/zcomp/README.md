@@ -89,6 +89,9 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
 - The clipboard is read only when the user pastes: with Ctrl+V, Ctrl+Shift+V or Shift+Insert in that
   client's window, once for each time. No other key or click gives leave.
 - The Super key by itself is the panel's (`panel_menu`), for its menu.
+- A window that moves or grows under the pointer is told where the pointer is in it now.
+- `client.App` drops a press, and the Super key, that was sent before the first frame with a menu or dialog was shown:
+  events come in order, so what is before that frame's `frame_done` was meant for what was there before.
 - The panel hears of new windows, titles and the keyboard's place every 50 ms at most, 32 at a
   time and only once it has read the last: no program can drown it by what it does with its own
   windows.

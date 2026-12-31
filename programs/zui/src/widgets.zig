@@ -214,6 +214,11 @@ pub const Button = struct {
                 if (self.armed) self.setPressed(inside(&self.node, m.x, m.y));
                 return true;
             },
+            .leave => {
+                self.armed = false;
+                self.setPressed(false);
+                return true;
+            },
             .key => if (isActivate(e)) {
                 self.click(ui);
                 return true;

@@ -234,3 +234,153 @@ test "bar: the key opens the menu, closes it, and leaves a question alone" {
     try w.run();
     try expect(panel.ui.isOpen(panel.ask.widget()) and !panel.ui.isOpen(panel.menu.widget()) and panel.choice == null);
 }
+
+/// The bar in a session, taken one message's way at a time.
+const Slow = struct {
+    w: World,
+    panel: Panel,
+    done: bool,
+    g: *@import("world.zig").Program,
+    empty: zr.Pixel,
+
+    const menu_key = @import("zcomp").keymap.key.left_meta;
+
+    fn init(t: *Slow) !void {
+        t.done = false;
+        try t.w.init(.{ .w = 1280, .h = 800 });
+        try t.panel.init(testing.allocator, &.{"One"});
+        t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
+        t.empty = t.at();
+    }
+    fn deinit(t: *Slow) void {
+        t.w.deinit();
+        t.panel.deinit();
+    }
+    /// The display, in the middle of where the menu is.
+    fn at(t: *Slow) zr.Pixel {
+        return t.w.mem.scanout.front().get(120, 725);
+    }
+    fn seen(t: *Slow) bool {
+        return t.at() != t.empty and !t.w.comp.flipPending();
+    }
+    fn go(t: *Slow, n: usize) !void {
+        switch (n % 4) {
+            0 => {
+                try t.g.app.turn();
+                _ = try step(&t.panel, &t.g.app);
+            },
+            1 => t.w.comp.clientReadable(t.g.client, t.w.now),
+            2 => {
+                t.w.now += 20 * std.time.ns_per_ms;
+                t.w.comp.tick(t.w.now);
+            },
+            else => t.w.comp.flipDone(t.w.now),
+        }
+    }
+    fn open(t: *Slow) bool {
+        return t.panel.ui.isOpen(t.panel.menu.widget());
+    }
+    /// The pointer is where the program was told it is.
+    fn expectPlace(t: *Slow, x: f32, y: f32) !void {
+        try testing.expectApproxEqAbs(x, t.g.app.px, 1);
+        try testing.expectApproxEqAbs(y, t.g.app.py, 1);
+    }
+};
+
+test "bar: a press or a key from before the menu was on the display does not close it" {
+    const Again = enum { click, click_beside, hold, key };
+    for (std.enums.values(Again)) |again| {
+        var late: usize = 0;
+        for (0..24) |n| {
+            var t: Slow = undefined;
+            try t.init();
+            defer t.deinit();
+            try t.w.click(30, 782);
+            for (0..n) |i| try t.go(i);
+            const seen = t.seen();
+            late += @intFromBool(!seen);
+            switch (again) {
+                .click => try t.w.click(30, 782),
+                .click_beside => try t.w.click(600, 300),
+                .hold => try t.w.key(@import("zcomp").input.btn_left, true),
+                .key => try t.w.tap(Slow.menu_key),
+            }
+            try t.w.run();
+            try t.w.point(40, 700);
+            try t.w.run();
+            try expectEqual(!seen, t.open());
+            try expect(again == .hold or !t.panel.menu_button.pressed);
+        }
+        // The display was late, and then it was not.
+        try expect(late > 4 and late < 24);
+    }
+}
+
+test "bar: a click from before a question was on the display does not answer it" {
+    const Asked = struct {
+        /// The menu is open, and "Restart" chosen in it a moment ago; if `busy`, with its last frame not shown yet.
+        fn init(t: *Slow, busy: bool) !void {
+            try t.init();
+            try t.w.tap(Slow.menu_key);
+            try t.w.run();
+            const b = t.panel.menu.node.bounds;
+            const row = @divTrunc(b.h - 8, 4); // One, Log out, Restart, Shut down
+            try t.w.point(b.x + 20, b.y + 4 + 2 * row + 10);
+            if (busy) try t.go(0);
+            try t.w.tap(@import("zcomp").input.btn_left);
+        }
+    };
+    const at = blk: {
+        var t: Slow = undefined;
+        try Asked.init(&t, false);
+        defer t.deinit();
+        try t.w.run();
+        try expect(t.panel.ui.isOpen(t.panel.ask.widget()));
+        // Where a click says yes, by trying.
+        const card = t.panel.ask.card;
+        var x = card.x + 4;
+        while (x < card.right()) : (x += 8) {
+            try t.w.click(x, @intCast(card.bottom() - 30));
+            try t.w.run();
+            if (t.panel.choice != null) break :blk .{ x, @as(i32, @intCast(card.bottom() - 30)) };
+            try expect(t.panel.ui.isOpen(t.panel.ask.widget()));
+        }
+        return error.NoYes;
+    };
+    for ([_]bool{ false, true }) |busy| {
+        var answered: usize = 0;
+        for (0..24) |n| {
+            var t: Slow = undefined;
+            try Asked.init(&t, busy);
+            defer t.deinit();
+            const before = t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1]));
+            for (0..n) |i| try t.go(i);
+            const seen = t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1])) != before and !t.w.comp.flipPending();
+            try t.w.click(at[0], at[1]);
+            try t.w.run();
+            try expectEqual(seen, t.panel.choice != null);
+            try expectEqual(!seen, t.panel.ui.isOpen(t.panel.ask.widget()));
+            answered += @intFromBool(seen);
+        }
+        try expect(answered > 0 and answered < 20);
+    }
+}
+
+test "bar: the pointer's place is right as soon as the bar is higher, and when it is low again" {
+    for ([_]bool{ false, true }) |held| {
+        var t: Slow = undefined;
+        try t.init();
+        defer t.deinit();
+        try t.w.click(30, 782);
+        try t.expectPlace(0, 0);
+        if (held) try t.w.key(@import("zcomp").input.btn_left, true);
+        try t.w.run();
+        try expect(t.open());
+        try t.expectPlace(30, 782);
+        if (held) try t.w.key(@import("zcomp").input.btn_left, false);
+        try t.w.tap(Slow.menu_key);
+        try t.w.run();
+        try expect(!t.open());
+        try t.expectPlace(30, 18);
+    }
+}

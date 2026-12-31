@@ -288,6 +288,8 @@ pub const Compositor = struct {
     menu_key: bool = false,
     /// The window whose content is under the pointer, or that holds the pointer.
     hover: ?*Window = null,
+    /// Where the pointer was in the window that was told last.
+    told: struct { x: i32, y: i32 } = .{ .x = 0, .y = 0 },
     /// The window whose close button is under the pointer.
     close_hover: ?*Window = null,
     tool_hover: ?struct { win: *Window, tool: chrome_mod.Tool } = null,
@@ -1713,12 +1715,7 @@ pub const Compositor = struct {
                 g.over = over;
                 c.damageTitle(g.win);
             },
-            .client => |w| c.sendMotion(w),
-            .none => {
-                const before = c.hover;
-                c.repick();
-                if (c.hover) |h| if (h == before) c.sendMotion(h);
-            },
+            .client, .none => c.repick(),
         }
     }
 
@@ -1730,7 +1727,13 @@ pub const Compositor = struct {
     }
 
     fn sendMotion(c: *Compositor, w: *Window) void {
-        c.send(w.client, w.id, .{ .pointer_motion = .{ .x = c.localX(w), .y = c.localY(w) } });
+        c.told = .{ .x = c.localX(w), .y = c.localY(w) };
+        c.send(w.client, w.id, .{ .pointer_motion = .{ .x = c.told.x, .y = c.told.y } });
+    }
+
+    /// The pointer moved in the window, or the window under it.
+    fn follow(c: *Compositor, w: *Window) void {
+        if (c.told.x != c.localX(w) or c.told.y != c.localY(w)) c.sendMotion(w);
     }
 
     fn dragResize(c: *Compositor, resizing: bool) void {
@@ -1905,12 +1908,14 @@ pub const Compositor = struct {
     fn repick(c: *Compositor) void {
         if (c.paused) return;
         c.pointer_stale = false;
+        if (c.grab == .client) c.follow(c.grab.client);
         if (c.grab != .none) return;
         const hit = c.hitTest();
         c.setHover(if (hit) |h| (if (h.part == .content) h.win else null) else null);
         c.setCloseHover(if (hit) |h| (if (h.part == .close) h.win else null) else null);
         const tool = if (hit) |h| (if (h.part == .tool) h.part.tool else null) else null;
         c.setToolHover(if (tool != null) hit.?.win else null, tool orelse .minimise);
+        if (c.hover) |h| c.follow(h);
     }
 
     fn setHover(c: *Compositor, w: ?*Window) void {
@@ -1918,7 +1923,9 @@ pub const Compositor = struct {
         if (c.hover) |o| c.send(o.client, o.id, .{ .pointer_leave = .{ .serial = c.nextSerial() } });
         c.dropHover();
         c.hover = w;
-        if (w) |n| c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(), .x = c.localX(n), .y = c.localY(n) } });
+        const n = w orelse return;
+        c.told = .{ .x = c.localX(n), .y = c.localY(n) };
+        c.send(n.client, n.id, .{ .pointer_enter = .{ .serial = c.nextSerial(), .x = c.told.x, .y = c.told.y } });
     }
 
     /// The pointer left a window: its cursor goes with it.

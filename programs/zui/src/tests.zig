@@ -252,3 +252,20 @@ const scenes = [_]harness.Scene{
 test "golden: the demo window, an open menu and a dialog at scales 1 and 2" {
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }
+
+test "a button that is held is let go when a menu opens over it" {
+    var b = w.Button{ .label = "Hold" };
+    var u: zui.Ui = undefined;
+    try u.init(testing.allocator, try zui.Theme.zinc(testing.allocator), b.widget());
+    defer u.deinit();
+    u.resize(200, 200);
+    var menu = w.Menu{ .items = &.{.{ .label = "One" }} };
+    u.dispatch(.{ .button = .{ .x = 5, .y = 5, .pressed = true } });
+    try testing.expect(b.pressed);
+    menu.open(&u, 100, 100);
+    try testing.expect(!b.pressed);
+    menu.close(&u);
+    // Pressed elsewhere, let go here: no click.
+    u.dispatch(.{ .button = .{ .x = 5, .y = 5, .pressed = false } });
+    try testing.expect(b.clicks == 0);
+}

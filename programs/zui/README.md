@@ -33,6 +33,7 @@ Builds and tests with Zig 0.16 and 0.17. Depends on `programs/zraster` and `prog
   release; the wheel bubbles from the widget under the pointer to the first that takes it.
 - **Overlays**: menus and dialogs. Input is confined to the top overlay; a press outside is
   offered to it (a menu closes, a dialog ignores it); closing it restores the focus it took.
+  A widget that holds the pointer when one opens gets `leave`, and not the release.
 - **Scale**: the theme's `scale` turns logical pixels into device pixels. Whole logical pixels
   land on whole device pixels, and text baselines are whole logical pixels, so rules and text
   stay crisp at scale 2.

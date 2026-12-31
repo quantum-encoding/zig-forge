@@ -95,8 +95,12 @@ pub const App = struct {
     asked: [4]?zwp.Fd = @splat(null),
     px: f32 = 0,
     py: f32 = 0,
-    /// Frames zcomp has shown.
+    /// Frames zcomp has shown, and those it was given.
     shown: u64 = 0,
+    drawn: u64 = 0,
+    /// The menu or dialog on top in the last frame drawn, and the first frame that had it there.
+    top: ?zui.Widget = null,
+    top_since: u64 = 0,
     refused: ?u32 = null,
     /// Of the last key or button: what asks for something names it.
     input_serial: u32 = 0,
@@ -269,12 +273,15 @@ pub const App = struct {
             .pointer_leave => ui.dispatch(.leave),
             .pointer_button => |m| {
                 a.input_serial = m.serial;
+                // zcomp sent this before it said the frame was shown: it was meant for what was there before.
+                if (m.state == .pressed and a.unseen()) return;
                 ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed, .mods = a.mods } });
             },
             .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
             .panel_menu => |m| {
                 a.input_serial = m.serial;
+                if (a.unseen()) return;
                 if (a.opts.on_menu) |f| f(a.opts.ctx);
             },
             .pointer_axis => |m| if (m.axis == .vertical) {
@@ -300,6 +307,13 @@ pub const App = struct {
         a.px = @as(f32, @floatFromInt(x)) / d;
         a.py = @as(f32, @floatFromInt(y)) / d;
         a.ui.dispatch(.{ .motion = .{ .x = a.px, .y = a.py } });
+    }
+
+    /// Whether a menu or dialog is open that has not been on the display yet.
+    fn unseen(a: *const App) bool {
+        const top = a.ui.top() orelse return false;
+        const last = a.top orelse return true;
+        return !last.eql(top) or a.shown < a.top_since;
     }
 
     fn draw(a: *App) Error!void {
@@ -329,6 +343,11 @@ pub const App = struct {
         try a.request(window_id, .commit, &.{});
         b.free = false;
         a.frame_pending = true;
+        a.drawn += 1;
+        const top = a.ui.top();
+        const same = if (top) |t| if (a.top) |o| o.eql(t) else false else a.top == null;
+        if (!same) a.top_since = a.drawn;
+        a.top = top;
     }
 
     /// New buffers at `w`×`h` device pixels. zcomp keeps showing its own mapping of the old

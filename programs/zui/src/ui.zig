@@ -166,7 +166,11 @@ pub const Ui = struct {
         self.overlays[self.n_overlays] = w;
         self.saved_focus[self.n_overlays] = self.focus;
         self.n_overlays += 1;
-        self.capture = null;
+        // Whoever holds the pointer is not told when it is let go.
+        if (self.capture) |c| {
+            self.capture = null;
+            _ = c.event(self, .leave);
+        }
         self.damage(w.node().ink());
         self.setFocus(null);
         self.focusNext(false);
@@ -190,6 +194,10 @@ pub const Ui = struct {
             self.hover = null;
         };
         if (self.focus) |f| if (contains(w, f)) self.setFocus(restore);
+    }
+
+    pub fn top(self: *const Ui) ?Widget {
+        return if (self.n_overlays > 0) self.overlays[self.n_overlays - 1] else null;
     }
 
     pub fn isOpen(self: *const Ui, w: Widget) bool {

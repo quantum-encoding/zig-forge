@@ -299,6 +299,10 @@ const Tasks = struct {
                 }
                 self.node.invalidate();
             },
+            .leave => {
+                self.pressed = null;
+                self.node.invalidate();
+            },
             else => return false,
         }
         return true;
