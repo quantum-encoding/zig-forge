@@ -768,3 +768,44 @@ test "names, link targets and descriptions have no control characters, written i
         try (zpkg.manifest.Info{ .name = "a", .version = "1.0.0", .arch = "any", .description = name }).check();
     }
 }
+
+test "one package that is refused stops the whole list, and is named with its field" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, world.hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    w.repo.list.items[0].info.description = "a\u{9b}2Jb";
+    try w.repo.publish(&.{});
+    try testing.expectError(error.InvalidManifest, w.install(&.{"hello"}));
+    try testing.expectEqualStrings("libgreet 1.0.0: description", w.c.refused);
+    w.repo.list.items[0].info.description = "";
+    try w.repo.publish(&.{});
+    const at = (try w.install(&.{"hello"})).generation;
+    try testing.expectEqualStrings("", w.c.refused);
+
+    // The same in the database of what is installed.
+    const path = try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{at});
+    const text = try zpkg.json.canonical(a, try zpkg.json.parse(a, try world.read(&w.c, path)));
+    const none = "\"description\":\"\"";
+    const first = std.mem.indexOf(u8, text, none).?;
+    try replace(&w.c, path, 0o644, try std.mem.concat(a, u8, &.{ text[0..first], "\"description\":\"\\u009b\"", text[first + none.len ..] }));
+    try testing.expectError(error.DatabaseDamaged, w.c.databaseOf(at));
+    try testing.expect(std.mem.endsWith(u8, w.c.refused, " 1.0.0: description"));
+    // The offered list is in order, and nothing is said of it.
+    const u = try w.c.stored();
+    try testing.expectEqual(2, (try w.c.available(&u)).len);
+    try testing.expectEqualStrings("", w.c.refused);
+
+    const good: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any" };
+    for ([_]zpkg.manifest.Info{
+        .{ .name = "A", .version = "1.0.0", .arch = "any" },
+        .{ .name = "a", .version = "1.0.0", .arch = "\x1b" },
+        .{ .name = "a", .version = "\x1b", .arch = "any" },
+        .{ .name = "a", .version = "1.0.0", .arch = "any", .description = "\x1b" },
+        .{ .name = "a", .version = "1.0.0", .arch = "any", .depends = &.{.{ .name = "a", .version = "1.0.0" }} },
+    }, [_][]const u8{ "name", "arch", "version", "description", "depends" }) |bad, field| {
+        try testing.expectError(error.InvalidManifest, bad.check());
+        try testing.expectEqualStrings(field, @tagName(bad.refused()));
+    }
+    try good.check();
+}

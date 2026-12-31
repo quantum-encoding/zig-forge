@@ -233,7 +233,7 @@ test "a draft of a root says nothing else, and follows the one before" {
         .{ "\"_type\":\"root\"", "\"_type\":\"root\",\"note\":1" },
         .{ "\"consistent_snapshot\":true", "\"consistent_snapshot\":false" },
         .{ "\"threshold\":2", "\"threshold\":3" },
-        .{ "\"stable\"", "\"st\\u001bable\"" },
+        .{ "\"stable\"", "\"Stable\"" },
     }) |change| try testing.expectError(error.NotPlain, offline.reviewRoot(a, try with(a, bytes, change[0], change[1])));
 
     const next = try offline.reviewRoot(a, try draftOf(a, 2, "stable", &.{ 1, 2 }, 2));

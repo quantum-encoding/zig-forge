@@ -45,6 +45,12 @@ fn slice(h: *const [block]u8, f: Field) []const u8 {
     return h[f.at..][0..f.len];
 }
 
+/// Whether UTF-8 text has a control character.
+pub fn hasControl(s: []const u8) bool {
+    for (s) |c| if (c < 0x20 or c == 0x7f) return true;
+    return hasC1(s);
+}
+
 /// Whether UTF-8 text has one of U+0080 to U+009F, which terminals take for commands.
 pub fn hasC1(s: []const u8) bool {
     for (s, 1..) |c, next| if (c == 0xc2 and next < s.len and s[next] >= 0x80 and s[next] < 0xa0) return true;

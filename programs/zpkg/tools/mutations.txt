@@ -1483,6 +1483,43 @@ if (running) |r| !c.sameSystem(r, new) else false;
     if (!sameRepository(trusted.repository, root.repository)) return error.OtherRepository;
 --->
 
+=== root-name-control tuf.zig a repository's name may have control characters
+    if (tar.hasControl(name)) return error.NotShowable;
+--->
+
+=== root-name-c0 tar.zig only U+0080 to U+009F count as control characters
+    for (s) |c| if (c < 0x20 or c == 0x7f) return true;
+--->
+
+=== root-name-empty tuf.zig a repository's name may be empty
+if (name.len == 0 or name.len > limits.max_repository)
+--->
+if (name.len > limits.max_repository)
+=== root-name-long tuf.zig a repository's name may be longer by one
+name.len > limits.max_repository
+--->
+name.len > limits.max_repository + 1
+=== role-id tuf.zig a role's key ids may be anything
+        if (!showableId(ids[i])) return error.NotShowable;
+--->
+
+=== role-id-space tuf.zig a key id may have a space
+if (c <= ' ' or c > '~')
+--->
+if (c < ' ' or c > '~')
+=== role-id-long tuf.zig a key id may be longer by one
+id.len > limits.max_key_id
+--->
+id.len > limits.max_key_id + 1
+=== refused-field manifest.zig a wrong dependency is called a wrong description
+if (alone.check()) |_| .depends else |_| .description
+--->
+if (alone.check()) |_| .description else |_| .description
+=== refused-stale client.zig a package once refused is named with later errors
+        c.refused = "";
+        var out: std.ArrayList(resolve.Candidate) = .empty;
+--->
+        var out: std.ArrayList(resolve.Candidate) = .empty;
 === root-name-gone tuf.zig a new root may leave out the repository's name
     return std.mem.eql(u8, a orelse return b == null, b orelse return false);
 --->

@@ -165,5 +165,9 @@ The other way round there was nothing.
   machine, unless the kernel's guard for trials notices it: see README, "Not supported".
 - A configuration file's mode is that of the first installation; an upgrade replaces its content only.
 - The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
-- Descriptions and paths may hold U+2028, U+202A to U+202E and U+2066 to U+2069. They are no control characters, but
-  turn text round or break a line on some screens.
+- One package whose description has a control character stops installs and updates of all packages: the whole list is refused,
+  and zpkg names the package and the field. In the database of what is installed it counts as damage, with the same words.
+- A root is refused if its repository's name is empty, over 256 bytes or has a control character, or if a role has a key id
+  that is not 1 to 256 characters of printable ASCII without a space. A machine that trusts such a root has to be set up anew.
+- Descriptions, paths and repository names may hold U+2028, U+2029, U+202A to U+202E and U+2066 to U+2069. They are no
+  control characters, but turn text round or break a line on some screens.

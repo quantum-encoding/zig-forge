@@ -27,7 +27,14 @@ pub const Info = struct {
     depends: []const Depend = &.{},
 
     pub fn parse(arena: Allocator, o: json.ObjectMap) Error!Info {
-        const info: Info = .{
+        const info = try read(arena, o);
+        try info.check();
+        return info;
+    }
+
+    /// Not checked yet.
+    pub fn read(arena: Allocator, o: json.ObjectMap) Error!Info {
+        return .{
             .name = try json.getString(o, "name"),
             .version = try json.getString(o, "version"),
             .arch = try json.getString(o, "arch"),
@@ -35,8 +42,16 @@ pub const Info = struct {
             .system = try json.getBool(o, "system", false),
             .depends = if (o.contains("depends")) try parseDepends(arena, try json.getArray(o, "depends")) else &.{},
         };
-        try info.check();
-        return info;
+    }
+
+    /// The field for which `check` refuses it.
+    pub fn refused(i: Info) enum { name, arch, version, description, depends } {
+        if (!validName(i.name)) return .name;
+        if (!validArch(i.arch)) return .arch;
+        if (version.parse(i.version)) |_| {} else |_| return .version;
+        var alone = i;
+        alone.depends = &.{};
+        return if (alone.check()) |_| .depends else |_| .description;
     }
 
     pub fn check(i: Info) Error!void {
