@@ -24,6 +24,9 @@ second run; a test added later can only turn more mutants red, so the other rows
 The 4 `field-` rows at the end were added and run on 31 Dec 2026, all red. `field-click-kerning`
 survived at first: the bundled fonts have no kerning, so its test has a font of its own.
 
+The 2 `late-` rows are of 31 Dec 2026 too, in ReleaseSafe, both red. Without both lines the test of the question form in
+`zcomp` is red as well.
+
 | mutation | file | result | goldens that differ | tests red |
 |---|---|---|---|---|
 | `layout-no-remainder`: the flex remainder is dropped | `src/layout.zig` | red | none | 2: property: children and gaps never exceed the space, and fill it when a child flexes; the flex remainder goes to the first flex children |
@@ -62,3 +65,5 @@ survived at first: the bundled fonts have no kerning, so its test has a font of 
 | `field-all-stays`: moving the cursor leaves all selected | `src/widgets.zig` | red | none | 1: text field: with all of it selected, what comes next takes its place, and a key that moves lets go |
 
 The last two rows and the two `dialog-` rows on the default button were added and run on 23 Dec 2026.
+| `late-unattached`: a widget that comes into the tree after init never draws its changes | `src/ui.zig` | red | none | 1: a widget that comes into the tree after init draws its own changes |
+| `late-overlay`: nor does one that comes into an overlay | `src/ui.zig` | red | none | 1: a widget that comes into the tree after init draws its own changes |

@@ -169,6 +169,19 @@ test "a widget that comes into the tree after init draws its own changes" {
     try testing.expect(ui.dirty.isEmpty());
     late.setText("Incorrect password.");
     try testing.expect(!ui.dirty.isEmpty());
+
+    // The same in an overlay.
+    var name: w.Label = .{ .text = "Name" };
+    var hint: w.Label = .{ .text = "" };
+    var in_it = [_]Widget{ name.widget(), hint.widget() };
+    var box: w.Box = .{ .kids = in_it[0..1] };
+    box.node.bounds = .init(10, 10, 150, 60);
+    ui.pushOverlay(box.widget());
+    box.kids = &in_it;
+    ui.relayout();
+    _ = ui.paint(s);
+    hint.setText("Not a name.");
+    try testing.expect(!ui.dirty.isEmpty());
 }
 
 // ---- crispness --------------------------------------------------------------------------

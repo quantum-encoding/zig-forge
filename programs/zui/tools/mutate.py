@@ -40,6 +40,8 @@ MUTATIONS = [
      "find": "            if (d.get(\"scale\")) |v| t.scale = try intIn(v, 1, 8);", "replace": "            if (d.get(\"scale\")) |v| t.scale = try intIn(v, 0, 8);"},
     {"id": "late-unattached", "what": "a widget that comes into the tree after init never draws its changes", "file": "src/ui.zig",
      "find": "        self.attach(self.root);\n", "replace": ""},
+    {"id": "late-overlay", "what": "nor does one that comes into an overlay", "file": "src/ui.zig",
+     "find": "        for (self.overlays[0..self.n_overlays]) |o| self.attach(o);\n", "replace": ""},
     {"id": "focus-back-forward", "what": "Shift+Tab moves forward", "file": "src/ui.zig",
      "find": "            (if (backwards) (i + n - 1) % n else (i + 1) % n)", "replace": "            (if (backwards) (i + 1) % n else (i + 1) % n)"},
     {"id": "focus-old-not-damaged", "what": "losing focus does not repaint the widget", "file": "src/ui.zig",
