@@ -142,3 +142,4 @@ Each row breaks one check in the source; `red` means that the named tests then f
 | `src/cli/login.zig` | a question of the server is not marked as its own | interop:asyncssh_interactive | red |
 | `src/text.zig` | characters without ink are shown as they are | files | red |
 | `src/channels.zig` | a request without an answer keeps the later ones waiting | server | red |
+| `src/transport.zig` | IGNORE messages bring no new keys | transport | red |
