@@ -1247,6 +1247,23 @@ const char* zdedupe_clean_trash(zdedupe_ctx* ctx, const char* items_json,
  */
 const char* zdedupe_clean_delete(zdedupe_ctx* ctx, const char* items_json);
 
+/**
+ * The build folders of the last zdedupe_clean_scan on `ctx` as plain text for
+ * a person -> CleanTextReport { "text", "file_name" }. Query
+ * (CleanTextReportQuery; NULL is the defaults):
+ *   { "units": "decimal" | "binary", "utc_offset": seconds east of UTC }
+ * The text opens with when and what was scanned, how much was found, how much
+ * can go, why the rest stays, identical copies and what went since; then
+ * every build folder by project, the most build output first, with when it
+ * last changed, then folders in no project, then caches. Folders moved or
+ * deleted through this report are left out. Sizes as in
+ * zdedupe_results_space_report. file_name is
+ * "build-output-<root's name>-<scan date>.txt", or
+ * "build-output-<scan date>.txt" for "/", "C:\" and several roots. The
+ * answer belongs to `ctx` as the other clean answers do.
+ */
+const char* zdedupe_clean_text_report(zdedupe_ctx* ctx, const char* query_json);
+
 /** Why the last clean call on `ctx` failed, or NULL. Owned by `ctx`. */
 const char* zdedupe_clean_error(const zdedupe_ctx* ctx);
 

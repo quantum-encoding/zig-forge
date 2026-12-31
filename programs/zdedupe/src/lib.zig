@@ -30,6 +30,7 @@ pub const removed = @import("removed.zig");
 pub const session = @import("session.zig");
 pub const space = @import("space.zig");
 pub const clean = @import("clean.zig");
+pub const clean_report = @import("clean_report.zig");
 
 // Re-export commonly used types
 pub const FileEntry = types.FileEntry;
@@ -481,6 +482,28 @@ fn cleanMove(ctx: ?*ZDedupeContext, items_json: ?[*:0]const u8, host: ?clean.Hos
     return cleanAnswer(internal, &out);
 }
 
+/// The last clean scan's findings as plain text -> CleanTextReport { text, file_name }.
+pub export fn zdedupe_clean_text_report(ctx: ?*ZDedupeContext, query_json: ?[*:0]const u8) ?[*:0]const u8 {
+    const c = ctx orelse return null;
+    const internal: *InternalContext = @ptrCast(@alignCast(c));
+    const alloc = InternalContext.alloc;
+    const last = if (internal.clean_report) |*r| r else return cleanFail(internal, "there is no build output scan to report", .{});
+    const parsed = std.json.parseFromSlice(clean_report.Query, alloc, if (query_json) |q| std.mem.span(q) else "{}", .{ .ignore_unknown_fields = true }) catch
+        return cleanFail(internal, "report query is not valid JSON", .{});
+    defer parsed.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var text: std.Io.Writer.Allocating = .init(arena);
+    clean_report.render(arena, &text.writer, last, parsed.value) catch return cleanFail(internal, "out of memory", .{});
+    const file_name = clean_report.fileName(arena, last, parsed.value) catch return cleanFail(internal, "out of memory", .{});
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    var json: std.json.Stringify = .{ .writer = &out.writer };
+    json.write(.{ .text = text.written(), .file_name = file_name }) catch return cleanFail(internal, "out of memory", .{});
+    return cleanAnswer(internal, &out);
+}
+
 pub export fn zdedupe_clean_error(ctx: ?*const ZDedupeContext) ?[*:0]const u8 {
     const c = ctx orelse return null;
     const internal: *const InternalContext = @ptrCast(@alignCast(c));
@@ -492,15 +515,15 @@ pub export fn zdedupe_clean_error(ctx: ?*const ZDedupeContext) ?[*:0]const u8 {
 /// Run a duplicate scan and write the binary result store (see store.zig) to
 /// `path`. Returns a `RunStatus`.
 pub export fn zdedupe_run_to_file(ctx: ?*ZDedupeContext, path: ?[*:0]const u8) c_int {
-    const c = ctx orelse return @intFromEnum(RunStatus.failed);
-    const path_z = path orelse return @intFromEnum(RunStatus.failed);
+    const c = ctx orelse return @backingInt(RunStatus.failed);
+    const path_z = path orelse return @backingInt(RunStatus.failed);
     const internal: *InternalContext = @ptrCast(@alignCast(c));
     if (internal.mode == .disk_space) {
         const space_status = runSpaceScan(internal, std.mem.span(path_z));
         releaseFreedMemory();
-        return @intFromEnum(space_status);
+        return @backingInt(space_status);
     }
-    if (internal.mode != .find_duplicates) return @intFromEnum(RunStatus.unsupported);
+    if (internal.mode != .find_duplicates) return @backingInt(RunStatus.unsupported);
 
     const status = runDuplicateScan(internal, std.mem.span(path_z), struct {
         fn emit(out_path: []const u8, inner: *InternalContext, finder: *DupeFinder) RunStatus {
@@ -518,7 +541,7 @@ pub export fn zdedupe_run_to_file(ctx: ?*ZDedupeContext, path: ?[*:0]const u8) c
     // Results are on disk and the scan's working memory has been freed; do not
     // leave the host process sitting on it.
     releaseFreedMemory();
-    return @intFromEnum(status);
+    return @backingInt(status);
 }
 
 pub export fn zdedupe_run_sync(ctx: ?*ZDedupeContext) ?[*:0]const u8 {
@@ -1039,6 +1062,8 @@ test "build output through the C API: a scan, a move it refuses for a fresh fold
     try testing.expectEqualStrings("there is no build output scan to move from", std.mem.span(zdedupe_clean_error(ctx).?));
     try testing.expect(zdedupe_clean_delete(ctx, "{\"paths\":[]}") == null);
     try testing.expectEqualStrings("there is no build output scan to delete from", std.mem.span(zdedupe_clean_error(ctx).?));
+    try testing.expect(zdedupe_clean_text_report(ctx, null) == null);
+    try testing.expectEqualStrings("there is no build output scan to report", std.mem.span(zdedupe_clean_error(ctx).?));
     try testing.expect(zdedupe_clean_scan(ctx, "{") == null);
     try testing.expectEqualStrings("build output query is not valid JSON", std.mem.span(zdedupe_clean_error(ctx).?));
     try testing.expect(zdedupe_clean_scan(ctx, "{\"roots\":[]}") == null);
@@ -1055,6 +1080,16 @@ test "build output through the C API: a scan, a move it refuses for a fresh fold
     try testing.expect(std.mem.endsWith(u8, nm, "/app/node_modules"));
 
     // Just written, so it stays; the answer says why.
+    const text_answer = std.mem.span(zdedupe_clean_text_report(ctx, "{\"units\":\"decimal\",\"utc_offset\":3600}") orelse return error.ReportFailed);
+    const page = try std.json.parseFromSlice(std.json.Value, testing.allocator, text_answer, .{});
+    defer page.deinit();
+    const text = page.value.object.get("text").?.string;
+    try testing.expect(std.mem.startsWith(u8, text, "Build Output Report\n"));
+    try testing.expect(std.mem.indexOf(u8, text, "  node_modules · changed ") != null);
+    try testing.expect(std.mem.startsWith(u8, page.value.object.get("file_name").?.string, "build-output-"));
+    try testing.expect(zdedupe_clean_text_report(ctx, "{") == null);
+    try testing.expectEqualStrings("report query is not valid JSON", std.mem.span(zdedupe_clean_error(ctx).?));
+
     const items = try std.fmt.allocPrintSentinel(testing.allocator, "{{\"paths\":[\"{s}\"]}}", .{nm}, 0);
     defer testing.allocator.free(items);
     const moved = std.mem.span(zdedupe_clean_trash(ctx, items.ptr, null, null) orelse return error.TrashFailed);

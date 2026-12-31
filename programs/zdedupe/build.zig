@@ -168,6 +168,7 @@ pub fn build(b: *std.Build) void {
         "src/gitinfo.zig",
         "src/inuse.zig",
         "src/clean.zig",
+        "src/clean_report.zig",
         "src/lib.zig",
         // External anchors + end-to-end contract tests (see file header).
         "src/tier1_anchors.zig",
