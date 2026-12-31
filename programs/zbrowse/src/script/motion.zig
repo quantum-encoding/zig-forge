@@ -165,6 +165,10 @@ pub const Motion = struct {
     round: u32 = 0,
     /// Some element has a transition or an animation that takes time.
     some: bool = false,
+    /// The page of the last layout, when nothing in it could move and nothing was kept of it: its
+    /// styles stand until the next, and are those of the nodes with these generations.
+    still: ?*const Page = null,
+    gens: std.ArrayList(u32) = .empty,
 
     pub fn deinit(m: *Motion, w: *World) void {
         for (m.moves.items) |x| w.a.free(x.name);
@@ -172,6 +176,7 @@ pub const Motion = struct {
         m.moves.deinit(w.a);
         m.untold.deinit(w.a);
         m.before.deinit(w.a);
+        m.gens.deinit(w.a);
     }
 
     /// Page time of the next event; null when none is to come.
@@ -187,13 +192,35 @@ pub const Motion = struct {
 
     // ---- what a layout changed ------------------------------------------------------------------------
 
+    /// A script writes the first transition of the page, most often together with what is to move:
+    /// that moves from where it was at the last layout.
+    pub fn styled(m: *Motion, w: *World, text: []const u8) error{OutOfMemory}!void {
+        const p = m.still orelse return;
+        if (std.mem.indexOf(u8, text, "transition") == null) return;
+        m.still = null;
+        m.round +%= 1;
+        w.steps +%= p.styles.of.len;
+        for (p.styles.of, m.gens.items, 0..) |maybe, gen, i| {
+            const s = maybe orelse continue;
+            const ref = w.doc.ref(@intCast(i));
+            if (ref.gen == gen) try m.before.put(w.a, ref, .{ .print = printOf(s), .animations = 0, .shown = s.display != .none, .round = m.round });
+        }
+    }
+
     /// The page has been laid out anew. No script runs here: events wait for `turn`.
     pub fn compare(m: *Motion, w: *World, p: *const Page) error{OutOfMemory}!void {
         const some = for (p.styles.of) |x| {
             if (x) |s| if (s.moves != null) break true;
         } else false;
         // Without a transition anywhere there is nothing to remember.
-        if (!some and m.moves.items.len == 0 and !p.styles.may_move) return;
+        if (!some and m.moves.items.len == 0 and !p.styles.may_move) {
+            m.before.clearRetainingCapacity();
+            m.gens.clearRetainingCapacity();
+            try m.gens.ensureUnusedCapacity(w.a, p.styles.of.len);
+            for (0..p.styles.of.len) |i| m.gens.appendAssumeCapacity(w.doc.get(@intCast(i)).gen);
+            m.still = p;
+            return;
+        }
         m.some = m.some or some;
         const c: Compare = .{ .m = m, .w = w, .p = p, .now = w.host.now(w.host.ctx) };
         const last = m.round;
@@ -247,6 +274,7 @@ pub const Motion = struct {
         }
         const t = m.untold.orderedRemove(0);
         defer w.a.free(t.name);
+        if (t.kind == .transitionrun) try m.startAtOnce(w, &t, now);
         const id = w.doc.deref(t.node);
         if (id == dom.none) return true;
         const target = (try w.wrap(id)).base.object;
@@ -268,6 +296,18 @@ pub const Motion = struct {
         };
         _ = try events.dispatch(w, e, target);
         return true;
+    }
+
+    /// A transition without a delay starts before others are told that they run.
+    fn startAtOnce(m: *Motion, w: *World, t: *const Tell, now: f64) error{OutOfMemory}!void {
+        w.steps +%= m.moves.items.len;
+        for (m.moves.items) |*x| if (x.prop != null and x.round == null and std.meta.eql(x.node, t.node) and std.mem.eql(u8, x.name, t.name)) {
+            if (x.due() > now) return;
+            try m.tell(w, x, .transitionstart, 0);
+            x.round = 0;
+            const last = m.untold.pop().?;
+            return m.untold.insertAssumeCapacity(0, last);
+        };
     }
 
     /// The next thing that happens to move `i`.

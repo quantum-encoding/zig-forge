@@ -54,6 +54,7 @@ pub fn setAttr(w: *World, id: NodeId, ns: dom.AttrNs, name_in: []const u8, value
         if (ns == .none and std.mem.startsWith(u8, name, "on")) try handlers.changed(w, id, name, value);
         return if (told) custom.tellAttribute(w, id, name, value, value);
     }
+    if (ns == .none and std.mem.eql(u8, name, "style")) try w.motion.styled(w, value);
     const old: ?[]u8 = if (told) if (w.doc.attr(id, name)) |v| try w.a.dupe(u8, v) else null else null;
     defer if (old) |v| w.a.free(v);
     const kind = inputType(w, id, ns, name);

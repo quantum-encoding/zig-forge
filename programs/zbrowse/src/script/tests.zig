@@ -1125,10 +1125,34 @@ test "transitions and animations tell of their start and their end, though nothi
     try l.expect("start b color 0|iteration c k 0.04|end b color 0.05|end b margin-top 0.08|end c k 0.08|end a opacity 0.1|");
 }
 
+test "the old names of these events are for listeners who find nothing under the new one" {
+    const l = try Live.serve("<!doctype html><style>@keyframes k{to{left:0}}p{animation:k 10ms}</style><p id=a onwebkitanimationend='log(event.type)'>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>for (const t of ['animationstart', 'webkitAnimationStart']) $('a').addEventListener(t, e => log(e.type, e.target.id));
+        \\$('b').addEventListener('webkitAnimationEnd', e => log(e.type, e.isTrusted)); document.addEventListener('animationend', e => log(e.type, e.target.id));
+        \\$('b').dispatchEvent(new AnimationEvent('animationend', { bubbles: true })); document.body.offsetWidth</script>
+    , &.{});
+    defer l.close();
+    l.run();
+    l.clock = 20;
+    l.run();
+    try l.expect("animationend b|animationstart a|webkitAnimationEnd|animationend a|webkitAnimationEnd true|animationend b|");
+}
+
+test "the first transition of a page, written with what it moves" {
+    const l = try Live.serve("<!doctype html><p id=a>a</p><p id=b>b</p>" ++ to_console ++
+        \\<script>document.addEventListener('transitionrun', e => log(e.type, e.target.id, e.propertyName)); getComputedStyle($('a')).color;
+        \\const n = document.createElement('p'); n.id = 'n'; $('b').replaceWith(n); n.style.opacity = '0';
+        \\$('a').style.opacity = '0'; $('a').style.transition = n.style.transition = 'opacity 30ms'; document.body.offsetWidth</script>
+    , &.{});
+    defer l.close();
+    l.run();
+    try l.expect("transitionrun a opacity|");
+}
+
 test "a transition ends early when its element goes, hides, or changes once more" {
     const l = try Live.serve(motion_page ++
-        \\<script>const a = $('a'), c = $('c'); a.className = 'on'; see(); a.style.opacity = .5; see(); a.style.display = 'none'; see(); a.className = ''; a.style.display = ''; see();
-        \\c.className = 'on'; see(); c.className = ''; see(); c.className = 'on'; see(); c.remove(); see(); log('.')</script>
+        \\<script>const a = $('a'), b = $('b'), c = $('c'); see(); a.className = 'on'; see(); a.style.opacity = .5; see(); a.style.display = 'none'; see(); a.className = ''; a.style.display = ''; see();
+        \\c.className = 'on'; see(); c.className = ''; see(); b.className = 'on'; see(); b.remove(); see(); log('.')</script>
     , &.{});
     defer l.close();
     l.clock = 5000;

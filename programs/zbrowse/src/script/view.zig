@@ -210,6 +210,7 @@ pub const View = struct {
         v.world.enter();
         defer v.world.rt.leave();
         try v.scan();
+        v.world.motion.still = null;
         try v.page.layout(v.options);
         v.world.steps +%= v.page.doc.nodes.items.len + v.page.styles.steps;
         v.layouts += 1;
