@@ -55,6 +55,15 @@ MUTATIONS = [
     m("scale-low", "a scale leaves no room from top to bottom", P, " or height / s < 400", " or height > 1 << 30"),
     m("zone-west", "west of Greenwich is east", W, "if (f.ahead < 0) '-' else '+'", "'+'"),
     m("used-free", "the bar shows what is free", W, "@as(u128, room.total - free)", "@as(u128, free)"),
+    m("ask-set", "what is set already is asked for", W, "        if (std.mem.eql(u8, p.items[i], self.current(what))) return;\n"),
+    m("ask-twice", "it is asked for again before there is an answer", W, "        if (self.asked != null) return;\n"),
+    m("ask-other", "the page of one asks for the other", W, "        of(ctx.?).ask(.keyboard);", "        of(ctx.?).ask(.zone);"),
+    m("answer-stray", "an answer that nobody waits for is shown", W, "const what = self.asked orelse return;", "const what = self.asked orelse .zone;"),
+    m("answer-ends", "after an answer nothing can be asked for", W, "        self.asked = null;\n        self.tick();", "        self.tick();"),
+    m("pick-lost", "after a no the one that was wanted is not selected any more", W, "        if (a == .done) {\n            self.pick(what);", "        if (a != .busy) {\n            self.pick(what);"),
+    m("pick-hidden", "what is selected is out of sight, or the first are", W, "if (p.selected) |i| p.select(&self.ui, i);", "p.top = p.selected orelse 0;"),
+    m("new-stale", "the page says another one is the new one", W, "            if (self.told == self.picks[@backingInt(what)].selected) return false;", "            if (self.told != null or what == .zone or what == .keyboard) return false;"),
+    m("low-window", "the button is out of a low window", W, "            self.heights[2] = .{ .flex = 1 };\n"),
 ]
 
 

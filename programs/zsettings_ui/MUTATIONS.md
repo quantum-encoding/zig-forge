@@ -7,7 +7,7 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. The two `describe-` rows were added and run that day.
+Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. `ask-`, `answer-`, `pick-`, `new-stale` and `low-window` have not been run. The two `describe-` rows were added and run that day.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|

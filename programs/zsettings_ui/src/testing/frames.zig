@@ -11,7 +11,7 @@ const sym = zui.event.sym;
 
 const width = 680;
 const height = 440;
-const What = enum { time, display, sound, network, disks, about, unsaved };
+const What = enum { time, zone, keyboard, display, sound, network, disks, about, unsaved };
 
 fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -24,10 +24,12 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
             d.win.ui.resize(width, height);
             switch (what) {
                 .time => {},
-                .display => d.key(sym.down),
-                .sound => for (0..2) |_| d.key(sym.down),
-                .network => for (0..3) |_| d.key(sym.down),
-                .disks => for (0..4) |_| d.key(sym.down),
+                .zone => for ([_]u32{ sym.down, sym.tab, sym.down }) |k| d.key(k),
+                .keyboard => for (0..2) |_| d.key(sym.down),
+                .display => for (0..3) |_| d.key(sym.down),
+                .sound => for (0..4) |_| d.key(sym.down),
+                .network => for (0..5) |_| d.key(sym.down),
+                .disks => for (0..6) |_| d.key(sym.down),
                 .about => d.key(sym.end),
                 .unsaved => {
                     d.fault = error.DiskFull;
@@ -45,6 +47,8 @@ test "goldens: each page, and a setting that was not saved" {
     const h = height;
     const scenes = [_]harness.Scene{
         .{ .name = "time@1x", .width = w, .height = h, .render = scene(1, .time) },
+        .{ .name = "zone@1x", .width = w, .height = h, .render = scene(1, .zone) },
+        .{ .name = "keyboard@1x", .width = w, .height = h, .render = scene(1, .keyboard) },
         .{ .name = "display@1x", .width = w, .height = h, .render = scene(1, .display) },
         .{ .name = "sound@1x", .width = w, .height = h, .render = scene(1, .sound) },
         .{ .name = "network@1x", .width = w, .height = h, .render = scene(1, .network) },
