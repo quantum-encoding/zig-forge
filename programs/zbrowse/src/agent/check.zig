@@ -803,7 +803,7 @@ pub fn gaps(a: Allocator, v: *const View, s: *const Session) ![]const Gap {
         var t = core.text.Iterator.init(p.fonts, i.kind.text.font, 16, i.kind.text.s, 0);
         while (t.next()) |g| if (g.g.gid == 0) {
             boxes += 1;
-            if (sample.len == 0) sample = i.kind.text.s;
+            if (sample.len == 0 and !p.doc.isSecret(v.element(i.node))) sample = i.kind.text.s;
         };
     };
     if (boxes > 0) try out.append(a, .{ .what = "characters without a glyph", .effect = "drawn as empty boxes; emoji and most non-European scripts", .count = boxes, .page_text = sample });

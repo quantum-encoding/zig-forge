@@ -40,13 +40,32 @@ pub const Facts = struct {
     screen: []const u8 = "",
     /// Whether there is a program that makes the device sounds.
     sounds: bool = true,
+    /// What the machine's time zone and keyboard are called now, each as in the host's list if it is there.
+    zone: []const u8 = "",
+    keyboard: []const u8 = "",
     /// Seconds since 1970, and how many local time is ahead of UTC.
     unix: i64 = 0,
     ahead: i32 = 0,
 };
 
+/// What the machine has for all its users.
+pub const Setting = enum { zone, keyboard };
+pub const Answer = union(enum) {
+    done,
+    /// By whoever was asked for the password.
+    refused,
+    failed,
+    /// For so many seconds at the most.
+    busy: u32,
+    no_password,
+    unavailable,
+};
+
 pub const Host = struct {
     ctx: *anyopaque,
+    /// What there is to choose from.
+    zones: []const []const u8 = &.{},
+    keyboards: []const []const u8 = &.{},
     vt: *const VTable,
 
     pub const VTable = struct {
@@ -56,11 +75,13 @@ pub const Host = struct {
         room: *const fn (*anyopaque, folder: []const u8) ?Room,
         /// Put `text` in the place of the user's settings, whole or not at all.
         save: *const fn (*anyopaque, text: []const u8) Fault!void,
+        /// Ask for the setting at `i` of its list. `answered` is called with what became of it, once.
+        ask: *const fn (*anyopaque, what: Setting, i: usize) void,
     };
 };
 
-pub const Page = enum { time, display, sound, network, disks, about };
-const titles = [_][]const u8{ "Date and time", "Display", "Sound", "Network", "Disks", "About" };
+pub const Page = enum { time, zone, keyboard, display, sound, network, disks, about };
+const titles = [_][]const u8{ "Date and time", "Time zone", "Keyboard", "Display", "Sound", "Network", "Disks", "About" };
 
 /// Milliseconds between two looks.
 pub const period = 1000;
@@ -80,7 +101,15 @@ pub const Window = struct {
     scale: Choice = .{ .name = "Scale", .of = &.{ "Automatic", "100%", "200%", "300%" } },
     sounds: Choice = .{ .name = "Device sounds", .of = &.{ "On", "Off" } },
     body: w.Box = .{ .padding = 12, .spacing = 10 },
-    body_kids: [3]zui.Widget = undefined,
+    body_kids: [4]zui.Widget = undefined,
+    heights: [4]zui.layout.Constraint = undefined,
+    picks: [2]w.List = .{ .{ .items = &.{} }, .{ .items = &.{} } },
+    changes: [2]w.Button = .{ .{ .label = "Change time zone", .primary = true }, .{ .label = "Change keyboard", .primary = true } },
+    /// Asked for, and no answer yet.
+    asked: ?Setting = null,
+    words: [32]u8 = undefined,
+    /// The one of the open page's list that the page says is the new one.
+    told: ?usize = null,
     root: w.Box = .{ .dir = .horizontal, .padding = 8, .spacing = 8 },
     kids: [2]zui.Widget = undefined,
     dialog: w.Dialog = .{ .title = "", .message = "", .buttons = &.{"Close"} },
@@ -93,8 +122,12 @@ pub const Window = struct {
         self.clock.chosen = .{ .ctx = self, .f = clockChosen };
         self.scale.chosen = .{ .ctx = self, .f = scaleChosen };
         self.sounds.chosen = .{ .ctx = self, .f = soundsChosen };
-        self.body_kids = .{ self.title.widget(), self.sheet.widget(), self.clock.widget() };
-        self.body.kids = &self.body_kids;
+        self.picks[0].items = host.zones;
+        self.picks[1].items = host.keyboards;
+        self.changes[0].on_click = .{ .ctx = self, .f = zoneAsked };
+        self.changes[1].on_click = .{ .ctx = self, .f = keyboardAsked };
+        self.body_kids = .{ self.title.widget(), self.sheet.widget(), self.clock.widget(), undefined };
+        self.body.kids = self.body_kids[0..3];
         self.kids = .{ self.pages.widget(), self.body.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 160 }, .{ .flex = 1 } };
@@ -102,6 +135,8 @@ pub const Window = struct {
         // Not in the tree yet, and still to be drawn again when it changes.
         self.sounds.node.ui = &self.ui;
         self.scale.node.ui = &self.ui;
+        for (&self.picks) |*p| p.node.ui = &self.ui;
+        for (&self.changes) |*b| b.node.ui = &self.ui;
         self.look();
         self.open(.time);
         self.ui.setFocus(self.pages.widget());
@@ -122,6 +157,8 @@ pub const Window = struct {
         self.title.setText(titles[@backingInt(page)]);
         self.body.kids = switch (page) {
             .time => self.with(self.clock.widget()),
+            .zone => self.choosing(.zone),
+            .keyboard => self.choosing(.keyboard),
             .display => self.with(self.scale.widget()),
             .sound => if (self.facts.sounds) self.with(self.sounds.widget()) else self.body_kids[0..2],
             .network, .disks, .about => self.body_kids[0..2],
@@ -129,17 +166,63 @@ pub const Window = struct {
         // Not with a control of another page: it would take the keys unseen.
         self.ui.setFocus(self.pages.widget());
         self.show();
+        self.reveal();
     }
 
     fn with(self: *Window, choice: zui.Widget) []zui.Widget {
         self.body_kids[2] = choice;
+        return self.body_kids[0..3];
+    }
+
+    fn choosing(self: *Window, what: Setting) []zui.Widget {
+        const i = @backingInt(what);
+        self.body_kids[2..4].* = .{ self.picks[i].widget(), self.changes[i].widget() };
+        self.pick(what);
         return &self.body_kids;
+    }
+
+    /// Select what is set now, if the list has it.
+    fn pick(self: *Window, what: Setting) void {
+        const p = &self.picks[@backingInt(what)];
+        p.selected = null;
+        p.top = 0;
+        for (p.items, 0..) |name, i| if (std.mem.eql(u8, name, self.current(what))) {
+            p.selected = i;
+        };
+        p.node.invalidate();
+    }
+
+    /// Scroll to what is selected, once the list has its place.
+    fn reveal(self: *Window) void {
+        const p = &self.picks[@backingInt(self.setting() orelse return)];
+        if (p.selected) |i| p.select(&self.ui, i);
+    }
+
+    /// Which one the open page is about.
+    fn setting(self: *const Window) ?Setting {
+        return switch (self.page) {
+            .zone => .zone,
+            .keyboard => .keyboard,
+            else => null,
+        };
+    }
+
+    fn current(self: *const Window, what: Setting) []const u8 {
+        return switch (what) {
+            .zone => self.facts.zone,
+            .keyboard => self.facts.keyboard,
+        };
     }
 
     /// Open the page that is selected at the left. After every event; true: there is more to draw.
     pub fn turn(self: *Window) bool {
         const at = self.pages.selected orelse 0;
-        if (at == @backingInt(self.page)) return false;
+        if (at == @backingInt(self.page)) {
+            const what = self.setting() orelse return false;
+            if (self.told == self.picks[@backingInt(what)].selected) return false;
+            self.show();
+            return true;
+        }
         self.open(@fromBackingInt(@intCast(at)));
         return true;
     }
@@ -167,6 +250,8 @@ pub const Window = struct {
         // Without memory for all of it the page has less, until the next look.
         (switch (self.page) {
             .time => self.timePage(&lines),
+            .zone => self.zonePage(&lines),
+            .keyboard => self.settingLine(&lines, .keyboard),
             .display => self.displayPage(&lines),
             .sound => if (!self.facts.sounds) self.put(&lines, "Device sounds", "Not installed", .{}),
             .network => self.networkPage(&lines),
@@ -174,6 +259,13 @@ pub const Window = struct {
             .about => self.aboutPage(&lines),
         }) catch {};
         self.sheet.set(lines.items);
+        // The list has what the others leave, in a window of any height.
+        self.body.constraints = &.{};
+        if (self.setting() != null) {
+            for (self.body.kids, &self.heights) |k, *h| h.* = .{ .fixed = k.measure(&self.ui).h };
+            self.heights[2] = .{ .flex = 1 };
+            self.body.constraints = &self.heights;
+        }
         self.ui.relayout();
     }
 
@@ -193,6 +285,21 @@ pub const Window = struct {
         try self.put(lines, "Time", "{s}", .{prefs.time(&b, prefs.clock(f.prefs orelse ""), @intCast(local % 86400))});
         const minutes = @abs(f.ahead) / 60;
         if (minutes == 0) try self.put(lines, "Time zone", "UTC", .{}) else try self.put(lines, "Time zone", "UTC{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (f.ahead < 0) '-' else '+'), minutes / 60, minutes % 60 });
+    }
+
+    fn settingLine(self: *Window, lines: *std.ArrayList(Line), what: Setting) !void {
+        var safe: [names.max_shown]u8 = undefined;
+        const now = self.current(what);
+        try self.put(lines, "Current", "{s}", .{if (now.len == 0) "Unavailable" else names.safe(&safe, now)});
+        const p = self.picks[@backingInt(what)];
+        self.told = p.selected;
+        const new = if (p.selected) |i| p.items[i] else now;
+        try self.put(lines, "New", "{s}", .{if (std.mem.eql(u8, new, now)) "Not selected" else new});
+    }
+
+    fn zonePage(self: *Window, lines: *std.ArrayList(Line)) !void {
+        try self.settingLine(lines, .zone);
+        try self.put(lines, "Open programs", "Change at next login", .{});
     }
 
     fn displayPage(self: *Window, lines: *std.ArrayList(Line)) !void {
@@ -275,6 +382,48 @@ pub const Window = struct {
     }
     fn soundsChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
         of(ctx.?).change(.@"plug-sounds", if (i == 0) "yes" else "no");
+    }
+
+    fn zoneAsked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).ask(.zone);
+    }
+    fn keyboardAsked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).ask(.keyboard);
+    }
+
+    fn ask(self: *Window, what: Setting) void {
+        if (self.asked != null) return;
+        const p = &self.picks[@backingInt(what)];
+        const i = p.selected orelse return;
+        if (std.mem.eql(u8, p.items[i], self.current(what))) return;
+        self.asked = what;
+        self.host.vt.ask(self.host.ctx, what, i);
+    }
+
+    /// What became of the change that was asked for.
+    pub fn answered(self: *Window, a: Answer) void {
+        const what = self.asked orelse return;
+        self.asked = null;
+        self.tick();
+        // After a no the one that was wanted stays selected.
+        if (a == .done) {
+            self.pick(what);
+            self.show();
+            self.reveal();
+        }
+        self.dialog.title = switch (what) {
+            .zone => "Time zone not changed",
+            .keyboard => "Keyboard not changed",
+        };
+        self.dialog.message = switch (a) {
+            // Whoever said no knows it.
+            .done, .refused => return,
+            .failed => "The change could not be saved.",
+            .busy => |s| std.fmt.bufPrint(&self.words, "Retry in {d} s.", .{s}) catch unreachable,
+            .no_password => "No administrator password is set.",
+            .unavailable => "The settings service is not running.",
+        };
+        self.dialog.open(&self.ui);
     }
 
     fn change(self: *Window, name: prefs.Name, value: []const u8) void {

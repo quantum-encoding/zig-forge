@@ -1,12 +1,12 @@
 # zsettings_ui
 
-`zsettings_ui` is a desktop's settings as a window, read-only but for the user's own: a zui window with
+`zsettings_ui` is a desktop's settings as a window: a zui window with
 its pages at the left. It makes no system calls; the program that uses it reads what the system says of
-itself and writes the user's file.
+itself, writes the user's file, and asks the system for what is the machine's.
 
 ```zig
 var win: zsettings_ui.Window = undefined;
-try win.init(allocator, host);          // Host: look, room, save
+try win.init(allocator, host);          // Host: look, room, save, ask
 // client.App.init(..., &win.ui, win.options()). After every event win.turn(), every second win.tick().
 ```
 
@@ -19,6 +19,8 @@ python3 -I tools/mutate.py <zig> <empty dir>   # MUTATIONS.md
 ## Pages
 
 - **Date and time**: the date, the time and the zone, and the clock in 24 or 12 hours.
+- **Time zone**, **Keyboard**: the machine's, for all its users. The page asks for a change; whether it may be made
+  is for the system to find out, and `win.answered` says what became of it.
 - **Display**: how large everything is drawn: as it suits the screen, or 100, 200 or 300 percent, from the next login on.
   It says when that is too large for the display, where the display's size is known.
 - **Sound**: whether a device that is plugged in or pulled out is heard.

@@ -613,6 +613,7 @@ pub fn cloned(w: *World, from: NodeId, to: NodeId) Error!void {
     x.dirty = c.dirty;
     x.indeterminate = c.indeterminate;
     x.typed = c.typed;
+    x.secret = c.secret;
 }
 
 // ---- options ----------------------------------------------------------------------------------------------

@@ -7,7 +7,8 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. The two `describe-` rows were added and run that day.
+Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. The `ask-`, `answer-` and `pick-` rows, `new-stale` and
+`low-window` are of the same day, ReleaseSafe: 9 mutations, 9 red. The two `describe-` rows were added and run that day.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -40,3 +41,12 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. The two `describe-` 
 | `used-free` | the bar shows what is free | goldens: each page, and a setting that was not saved; pages: by keys and by clicks, and what each says |
 | `describe-below` | a line is said to be where the first one is | describe: the open page as it is shown, and what is set |
 | `describe-set` | all of a few are said to be set | describe: the open page as it is shown, and what is set |
+| `ask-set` | what is set already is asked for | time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them |
+| `ask-twice` | it is asked for again before there is an answer | time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them |
+| `ask-other` | the page of one asks for the other | time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them; time zone and keyboard: why there was no change |
+| `answer-stray` | an answer that nobody waits for is shown | hostile: keys, clicks and odd facts at random; every picture is whole; time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them |
+| `answer-ends` | after an answer nothing can be asked for | hostile: keys, clicks and odd facts at random; every picture is whole; time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them; time zone and keyboard: why there was no change |
+| `pick-lost` | after a no the one that was wanted is not selected any more | time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them |
+| `pick-hidden` | what is selected is out of sight, or the first are | goldens: each page, and a setting that was not saved; time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them; time zone and keyboard: one that is in no list, or not known, is no other; the button stays in a low window |
+| `new-stale` | the page says another one is the new one | goldens: each page, and a setting that was not saved; time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them |
+| `low-window` | the button is out of a low window | goldens: each page, and a setting that was not saved; hostile: keys, clicks and odd facts at random; every picture is whole |

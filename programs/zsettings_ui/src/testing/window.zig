@@ -20,6 +20,8 @@ pub const System = struct {
         .cards = &.{ .{ .name = "eth0", .linked = true, .address = .{ 192, 168, 1, 20 }, .mask = .{ 255, 255, 255, 0 } }, .{ .name = "eth1", .linked = false } },
         .routes = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
         .name_servers = "nameserver 192.168.1.1\n",
+        .zone = "Berlin, Madrid, Paris, Rome",
+        .keyboard = "English (US)",
         // 31 December 2026, 21:05:09 UTC.
         .unix = 1798751109,
         .ahead = 3600,
@@ -29,9 +31,14 @@ pub const System = struct {
     saved: usize = 0,
     fault: ?s.window.Fault = null,
     unread: bool = false,
+    /// What was asked for, and how often.
+    wanted: ?struct { s.window.Setting, usize } = null,
+    asks: usize = 0,
+
+    const zones = [_][]const u8{ "UTC", "London, Dublin, Lisbon", "Berlin, Madrid, Paris, Rome", "Athens, Helsinki, Kyiv", "New York, Toronto", "Chicago", "Denver", "Los Angeles", "India", "China, Singapore", "Japan, Korea", "Sydney, Melbourne" };
 
     pub fn init(d: *System, gpa: std.mem.Allocator) !void {
-        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .look = look, .room = room, .save = save } });
+        try d.win.init(gpa, .{ .ctx = d, .zones = &zones, .keyboards = &.{ "English (US)", "English (UK)", "Spanish" }, .vt = &.{ .look = look, .room = room, .save = save, .ask = ask } });
         d.win.ui.resize(680, 440);
     }
     fn of(ctx: *anyopaque) *System {
@@ -57,6 +64,11 @@ pub const System = struct {
         @memcpy(d.file[0..text.len], text);
         d.len = text.len;
         d.saved += 1;
+    }
+    fn ask(ctx: *anyopaque, what: s.window.Setting, i: usize) void {
+        const d = of(ctx);
+        d.wanted = .{ what, i };
+        d.asks += 1;
     }
     pub fn key(d: *System, k: u32) void {
         d.win.ui.dispatch(.{ .key = .{ .sym = k, .text = if (k == sym.@"return") "\r" else "" } });
@@ -84,6 +96,12 @@ test "pages: by keys and by clicks, and what each says" {
     try eq("22:05", d.value("Time"));
     try eq("UTC+01:00", d.value("Time zone"));
     d.key(sym.down);
+    try expect(d.win.page == .zone);
+    try eq("Berlin, Madrid, Paris, Rome", d.value("Current"));
+    d.key(sym.down);
+    try expect(d.win.page == .keyboard and d.win.sheet.lines.len == 2);
+    try eq("English (US)", d.value("Current"));
+    d.key(sym.down);
     try expect(d.win.page == .display);
     try eq("100%", d.value("Current scale"));
     d.key(sym.down);
@@ -101,7 +119,7 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.sheet.lines.len == 2);
     try testing.expectEqual(@as(?u16, 240), d.win.sheet.lines[0].share);
     const b = d.win.pages.node.bounds;
-    d.click(b.x + 20, b.y + 10 + 5 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
+    d.click(b.x + 20, b.y + 10 + 7 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
     try expect(d.win.page == .about);
     try eq("0.10.0", d.value("Zigix version"));
     try eq("x86_64", d.value("Architecture"));
@@ -371,7 +389,17 @@ test "hostile: keys, clicks and odd facts at random; every picture is whole" {
                 d.facts.ahead = r.intRangeAtMost(i32, -50_000, 50_000);
                 d.fault = if (r.boolean()) error.DiskFull else null;
                 d.unread = r.boolean();
+                if (r.boolean()) d.facts.zone = junk[0..n];
+                if (r.boolean()) d.facts.keyboard = System.zones[r.uintLessThan(usize, 3)];
                 d.win.tick();
+                if (r.boolean()) d.win.answered(switch (r.uintLessThan(u8, 6)) {
+                    0 => .done,
+                    1 => .refused,
+                    2 => .failed,
+                    3 => .{ .busy = r.int(u32) },
+                    4 => .no_password,
+                    else => .unavailable,
+                });
             },
             else => d.win.tick(),
         }
@@ -385,5 +413,101 @@ test "hostile: keys, clicks and odd facts at random; every picture is whole" {
             };
         }
     }
-    try expect(d.saved > 3);
+    try expect(d.saved > 3 and d.asks > 3);
+}
+
+test "time zone and keyboard: asked for once by the button, never by the list, and shown as the machine has them" {
+    for ([_]s.window.Setting{ .zone, .keyboard }) |what| {
+        var d: System = .{};
+        try d.init(testing.allocator);
+        defer d.win.deinit();
+        d.win.open(if (what == .zone) .zone else .keyboard);
+        const list = &d.win.picks[@backingInt(what)];
+        const old = list.selected.?;
+        try expect(list.top == 0);
+        try eq(d.value("Current"), list.items[old]);
+        try eq("Not selected", d.value("New"));
+        // What is set is not asked for.
+        d.key(sym.tab);
+        d.key(sym.tab);
+        d.key(sym.@"return");
+        try expect(d.asks == 0);
+        d.click(list.node.bounds.x + 20, list.node.bounds.y + 6);
+        d.key(sym.down);
+        d.key(sym.@"return");
+        try expect(d.asks == 0 and list.selected == 1);
+        try eq(list.items[1], d.value("New"));
+        const b = d.win.changes[@backingInt(what)].node.bounds;
+        d.click(b.x + 20, b.y + 6);
+        try expect(d.wanted.?[0] == what and d.wanted.?[1] == 1);
+        d.click(b.x + 20, b.y + 6);
+        try expect(d.asks == 1);
+        d.win.tick();
+        try expect(list.selected == 1);
+        // A no: it stays selected, and can be asked for again.
+        d.win.answered(.refused);
+        try expect(list.selected == 1 and !d.win.ui.isOpen(d.win.dialog.widget()));
+        d.click(b.x + 20, b.y + 6);
+        try expect(d.asks == 2);
+        if (what == .zone) d.facts.zone = list.items[1] else d.facts.keyboard = list.items[1];
+        d.win.answered(.done);
+        try eq(list.items[1], d.value("Current"));
+        try eq("Not selected", d.value("New"));
+        try expect(list.selected == 1 and !d.win.ui.isOpen(d.win.dialog.widget()));
+        // An answer to nothing.
+        d.win.answered(.failed);
+        try expect(!d.win.ui.isOpen(d.win.dialog.widget()));
+    }
+}
+
+test "time zone and keyboard: why there was no change" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    const Case = struct { s.window.Answer, []const u8 };
+    for ([_]Case{
+        .{ .failed, "The change could not be saved." },
+        .{ .{ .busy = 27 }, "Retry in 27 s." },
+        .{ .{ .busy = std.math.maxInt(u32) }, "Retry in 4294967295 s." },
+        .{ .no_password, "No administrator password is set." },
+        .{ .unavailable, "The settings service is not running." },
+    }) |c| for ([_]s.window.Page{ .zone, .keyboard }, [_][]const u8{ "Time zone not changed", "Keyboard not changed" }) |page, title| {
+        d.win.open(page);
+        d.win.ui.setFocus(d.win.picks[@backingInt(page) - 1].widget());
+        d.key(sym.end);
+        d.key(sym.tab);
+        d.key(sym.@"return");
+        d.win.answered(c[0]);
+        try expect(d.win.ui.isOpen(d.win.dialog.widget()));
+        try eq(title, d.win.dialog.title);
+        try eq(c[1], d.win.dialog.message);
+        d.key(sym.@"return");
+    };
+}
+
+test "time zone and keyboard: one that is in no list, or not known, is no other; the button stays in a low window" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.facts.zone = "<+0545>-5:45";
+    d.facts.keyboard = "";
+    d.win.tick();
+    d.win.open(.zone);
+    try eq("<+0545>-5:45", d.value("Current"));
+    try expect(d.win.picks[0].selected == null);
+    d.win.ui.setFocus(d.win.changes[0].widget());
+    d.key(sym.@"return");
+    try expect(d.asks == 0);
+    d.win.ui.resize(480, 300);
+    try expect(d.win.changes[0].node.bounds.bottom() <= d.win.body.node.bounds.bottom() - 12);
+    try expect(d.win.picks[0].node.bounds.bottom() < d.win.changes[0].node.bounds.y);
+    // The last of a list that is longer than its place is in sight.
+    d.facts.zone = System.zones[11];
+    d.win.tick();
+    d.win.open(.zone);
+    const list = &d.win.picks[0];
+    const rows = @divTrunc(list.node.bounds.h, @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
+    try expect(list.selected == 11 and rows < 12 and list.top == 12 - @as(usize, @intCast(rows)));
+    d.win.open(.keyboard);
+    try eq("Unavailable", d.value("Current"));
 }
