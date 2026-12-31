@@ -23,6 +23,7 @@ const Backend = backend_mod.Backend;
 const input_mod = @import("input.zig");
 const keymap = @import("keymap.zig");
 const access = @import("access.zig");
+const arrange = @import("arrange.zig");
 const chrome_mod = @import("chrome.zig");
 const Chrome = chrome_mod.Chrome;
 const Rect = zr.Rect;
@@ -72,6 +73,7 @@ pub const Options = struct {
 const flip_timeout_ns: u64 = std.time.ns_per_s;
 /// Messages handled for one client per wake-up, so one client cannot hold up the rest.
 const messages_per_turn = 64;
+const double_click_ns = 400 * ms;
 const list_batch = 32;
 
 const Buffer = struct {
@@ -96,7 +98,11 @@ const ConfigureState = struct {
     /// Edges that stay put when the new size is committed.
     keep_right: bool = false,
     keep_bottom: bool = false,
+    /// Where the content's corner goes with the new size.
+    to: ?Point = null,
 };
+
+const Point = struct { x: i32, y: i32 };
 
 pub const Window = struct {
     client: *Client,
@@ -126,8 +132,14 @@ pub const Window = struct {
     sent: ?ConfigureState = null,
     /// Acknowledged, not committed.
     acked: ?ConfigureState = null,
-    want: ?struct { w: u32, h: u32, keep_right: bool, keep_bottom: bool, resizing: bool } = null,
+    want: ?struct { w: u32, h: u32, keep_right: bool = false, keep_bottom: bool = false, resizing: bool = false, to: ?Point = null } = null,
     told_resizing: bool = false,
+
+    tile: arrange.Tile = .none,
+    /// The content's place before it was maximised or put in a half.
+    back: ?Rect = null,
+    /// Minimised: it has its content, and is not on the screen.
+    hidden: bool = false,
 
     /// The `close` sent and not acknowledged, and when; 0 for none.
     close_serial: u32 = 0,
@@ -157,6 +169,21 @@ pub const Window = struct {
     pub fn mapped(w: *const Window) bool {
         return w.current != null;
     }
+    /// On the screen, if nothing covers it.
+    pub fn shown(w: *const Window) bool {
+        return w.mapped() and !w.hidden;
+    }
+
+    /// Its content's place once the program has drawn the last size it was asked for.
+    fn settled(w: *const Window) Rect {
+        const Next = struct { w: u32, h: u32, to: ?Point };
+        const n: Next = if (w.want) |n| .{ .w = n.w, .h = n.h, .to = n.to } else if (w.sent orelse w.acked) |n| .{ .w = n.w, .h = n.h, .to = n.to } else return w.content();
+        var r = w.content();
+        if (n.to) |to| r = Rect.init(to.x, to.y, r.w, r.h);
+        // 0: as large as the program likes.
+        return if (n.w == 0) r else Rect.init(r.x, r.y, @intCast(n.w), @intCast(n.h));
+    }
+
     pub fn content(w: *const Window) Rect {
         return Rect.init(w.x, w.y, @intCast(w.w), @intCast(w.h));
     }
@@ -215,10 +242,14 @@ const Grab = union(enum) {
     none,
     /// A button went down in this window's content: it has the pointer until all are up.
     client: *Window,
-    move: struct { win: *Window, dx: i32, dy: i32 },
+    /// `from`: the place it has back if it is let go at an edge, `to`. It moves once the pointer went
+    /// further than a click does.
+    move: struct { win: *Window, dx: i32, dy: i32, px: i32, py: i32, from: Rect, to: arrange.Tile = .none, moving: bool = false },
     resize: struct { win: *Window, edges: Edges, px: i32, py: i32, w: u32, h: u32 },
     /// The close button went down. `since`: how long the pointer has been on it, null while off.
     close: struct { win: *Window, since: ?u64, warned: bool = false },
+    /// Another of the title bar's buttons went down.
+    tool: struct { win: *Window, tool: chrome_mod.Tool, over: bool = true },
 };
 
 pub const Compositor = struct {
@@ -255,6 +286,12 @@ pub const Compositor = struct {
     hover: ?*Window = null,
     /// The window whose close button is under the pointer.
     close_hover: ?*Window = null,
+    tool_hover: ?struct { win: *Window, tool: chrome_mod.Tool } = null,
+    /// The last click on a title, by the window's number: the second soon after it, in
+    /// the same place, is a double click.
+    title_click: struct { number: u32 = 0, at: u64 = 0, x: i32 = 0, y: i32 = 0 } = .{},
+    /// Alt+Tab, while Alt is down.
+    switching: ?arrange.Switch = null,
     grab: Grab = .none,
     buttons: input_mod.KeySet = .{},
     /// Output pixels, 24.8.
@@ -323,8 +360,7 @@ pub const Compositor = struct {
         for (c.stack.items) |w| if (w.number == number and w.dock == null and w.mapped() and !w.client.doomed) {
             // A program that is still starting does not take it away again.
             c.launch = null;
-            c.raise(w);
-            c.setFocus(w);
+            c.bring(w);
             return true;
         };
         return false;
@@ -357,6 +393,11 @@ pub const Compositor = struct {
         const d = c.dock orelse return s;
         if (!d.mapped()) return s;
         return Rect.init(0, 0, s.w, @max(0, s.h - @as(i32, @intCast(@min(d.dock.?.reserve, p.max_dimension)))));
+    }
+
+    /// The panel came, went or needs other room: what is drawn by that area is elsewhere now.
+    fn areaChanged(c: *Compositor) void {
+        if (c.switching != null or (c.grab == .move and c.grab.move.to != .none)) c.addDamage(c.screen());
     }
 
     /// Everything drawn for a window.
@@ -639,6 +680,7 @@ pub const Compositor = struct {
                 w.title_len = zwp.sanitizeTitle(m.title, &w.title_buf).len;
                 w.title_due = true;
                 c.damageTitle(w);
+                c.damageSwitch();
             },
             .set_min_size => |m| cl.windows.get(object).?.pending_min = m,
             .set_max_size => |m| cl.windows.get(object).?.pending_max = m,
@@ -675,16 +717,14 @@ pub const Compositor = struct {
             },
             .request_raise => |m| {
                 const w = cl.windows.get(object).?;
-                if (w.mapped() and w.dock == null and c.mayAct(cl, m.serial, now)) {
-                    c.raise(w);
-                    c.setFocus(w);
-                }
+                if (w.mapped() and w.dock == null and c.mayAct(cl, m.serial, now)) c.bring(w);
             },
             .panel_dock => |m| {
                 const w = cl.windows.get(object).?;
                 if (!cl.panel or (c.dock orelse w) != w) return fail(cl, .not_panel);
                 const first = w.dock == null;
                 w.dock = m;
+                c.areaChanged();
                 if (first) {
                     c.dock = w;
                     const i = std.mem.indexOfScalar(*Window, c.stack.items, w).?;
@@ -697,8 +737,7 @@ pub const Compositor = struct {
                 if (!cl.panel) return fail(cl, .not_panel);
                 if (!c.acted(cl, m.serial, now)) return;
                 for (c.stack.items) |w| if (w.listed and w.number == m.window and w.mapped()) {
-                    c.raise(w);
-                    return c.setFocus(w);
+                    return c.bring(w);
                 };
             },
             .panel_launch => |m| {
@@ -854,10 +893,15 @@ pub const Compositor = struct {
         const open = w.mapped() and w.h > w.dock.?.reserve;
         if (open) c.setFocus(w) else if (c.focused == w) c.setFocus(c.topmost(w));
         if (w.mapped() == was_mapped) return;
+        c.areaChanged();
         for (c.stack.items) |o| if (o.placed and o != w) {
+            if (o.tile != .none) {
+                c.retile(o);
+                continue;
+            }
             const before = c.outer(o);
             c.keepReachable(o);
-            if (!o.mapped() or c.outer(o).eql(before)) continue;
+            if (!o.shown() or c.outer(o).eql(before)) continue;
             c.addDamage(before);
             c.addDamage(c.outer(o));
         };
@@ -868,8 +912,8 @@ pub const Compositor = struct {
         const want = w.want orelse return;
         if (w.sent != null or w.acked != null or !w.mapped()) return;
         w.want = null;
-        if (want.w == w.w and want.h == w.h and want.resizing == w.told_resizing) return;
-        c.configure(w, .{ .serial = 0, .w = want.w, .h = want.h, .keep_right = want.keep_right, .keep_bottom = want.keep_bottom }, want.resizing);
+        if (want.w == w.w and want.h == w.h and want.resizing == w.told_resizing) return if (want.to) |to| c.moveTo(w, to);
+        c.configure(w, .{ .serial = 0, .w = want.w, .h = want.h, .keep_right = want.keep_right, .keep_bottom = want.keep_bottom, .to = want.to }, want.resizing);
     }
 
     fn commit(c: *Compositor, w: *Window, now: u64) void {
@@ -903,6 +947,12 @@ pub const Compositor = struct {
                 w.h = b.surface.height;
                 if (a.keep_right) w.x = right - @as(i32, @intCast(w.w));
                 if (a.keep_bottom) w.y = bottom - @as(i32, @intCast(w.h));
+                if (a.to) |to| {
+                    whole = true;
+                    w.x = to.x;
+                    w.y = to.y;
+                    if (w.tile == .none) c.keepReachable(w);
+                }
                 if (w.dock != null) {
                     w.x = 0;
                     w.y = c.screen().h - @as(i32, @intCast(w.h));
@@ -920,13 +970,14 @@ pub const Compositor = struct {
         }
         const now_mapped = w.mapped();
         if (now_mapped != was_mapped or whole) {
-            if (was_mapped) c.addDamage(old_outer);
+            if (was_mapped and !w.hidden) c.addDamage(old_outer);
+            if (!now_mapped) w.hidden = false;
             if (now_mapped) {
                 if (!w.placed) c.place(w);
-                c.addDamage(c.outer(w));
+                if (!w.hidden) c.addDamage(c.outer(w));
             }
             c.pointer_stale = true;
-        } else if (now_mapped) {
+        } else if (w.shown()) {
             for (w.damage.slice()) |r| {
                 c.addDamage(r.intersect(Rect.init(0, 0, @intCast(w.w), @intCast(w.h))).translate(w.x, w.y));
             }
@@ -963,7 +1014,7 @@ pub const Compositor = struct {
                 const at = Rect.init(x, y, size.w, size.h);
                 var covered: u64 = 0;
                 for (c.stack.items) |o| {
-                    if (o != w and o.mapped() and o.dock == null) covered += at.intersect(c.outer(o)).area();
+                    if (o != w and o.shown() and o.dock == null) covered += at.intersect(c.outer(o)).area();
                 }
                 if (covered >= least) continue;
                 least = covered;
@@ -997,7 +1048,7 @@ pub const Compositor = struct {
         while (i > 0) {
             i -= 1;
             const o = c.stack.items[i];
-            if (o != not and o.mapped() and o.dock == null and !o.client.doomed) return o;
+            if (o != not and o.shown() and o.dock == null and !o.client.doomed) return o;
         }
         return null;
     }
@@ -1060,8 +1111,209 @@ pub const Compositor = struct {
         const i = std.mem.indexOfScalar(*Window, c.stack.items, w).?;
         if (i + 1 >= c.stackTop()) return;
         std.mem.rotate(*Window, c.stack.items[i..c.stackTop()], 1);
-        if (w.mapped()) c.addDamage(c.outer(w));
+        if (w.shown()) c.addDamage(c.outer(w));
         c.pointer_stale = true;
+    }
+
+    // ---- arranging --------------------------------------------------------------------
+
+    /// To the top, with the keyboard, and on the screen again if it was minimised.
+    fn bring(c: *Compositor, w: *Window) void {
+        w.hidden = false;
+        c.raise(w);
+        c.setFocus(w);
+        // It may be on top already, and the pointer over it.
+        c.pointer_stale = true;
+    }
+
+    /// Off the screen, and below those that are on it: for Alt+Tab it comes after them, and before what was
+    /// minimised earlier.
+    fn minimise(c: *Compositor, w: *Window) void {
+        if (w.hidden or !w.mapped() or w.dock != null or c.opts.kiosk) return;
+        c.addDamage(c.outer(w));
+        w.hidden = true;
+        c.lose(w);
+        const i = std.mem.indexOfScalar(*Window, c.stack.items, w).?;
+        var to: usize = 0;
+        while (to < i and c.stack.items[to].hidden) to += 1;
+        std.mem.rotate(*Window, c.stack.items[to .. i + 1], i - to);
+    }
+
+    fn setTile(c: *Compositor, w: *Window, to: arrange.Tile) void {
+        if (w.tile == to or !w.mapped() or w.dock != null or c.opts.kiosk) return;
+        if (w.tile == .none) w.back = w.settled();
+        w.tile = to;
+        c.damageTitle(w);
+        c.retile(w);
+    }
+
+    /// Ask for the size its tile has now, or for the one it had before.
+    fn retile(c: *Compositor, w: *Window) void {
+        const m = c.chrome.metrics;
+        const r = if (w.tile == .none) w.back orelse return else blk: {
+            const o = arrange.part(c.workArea(), w.tile);
+            break :blk Rect.init(o.x + m.border, o.y + m.border + m.title, o.w - 2 * m.border, o.h - 2 * m.border - m.title);
+        };
+        const least = 64 * @as(u32, c.opts.theme.scale);
+        w.want = .{ .w = limit(r.w, w.min.width, w.max.width, least), .h = limit(r.h, w.min.height, w.max.height, least), .to = .{ .x = r.x, .y = r.y } };
+        if (w.tile != .none) {
+            // With limits of its own it is narrower, or wider: then the title's buttons can still be reached.
+            const n = &w.want.?;
+            const spare = r.w - @as(i32, @intCast(n.w));
+            const x = switch (w.tile) {
+                .none, .left => r.x,
+                .right => r.x + spare,
+                .full => r.x + @divTrunc(spare, 2),
+            };
+            n.to.?.x = @min(x, @as(i32, @intCast(c.workArea().right())) - m.border - @as(i32, @intCast(n.w)));
+        }
+        c.pushWant(w);
+    }
+
+    fn moveTo(c: *Compositor, w: *Window, to: Point) void {
+        if (w.shown()) c.addDamage(c.outer(w));
+        w.x = to.x;
+        w.y = to.y;
+        if (w.tile == .none) c.keepReachable(w);
+        if (w.shown()) c.addDamage(c.outer(w));
+        c.pointer_stale = true;
+    }
+
+    /// It stays with the pointer, whenever a size that it was asked for comes.
+    fn forgetPlace(w: *Window) void {
+        if (w.want) |*n| n.to = null;
+        if (w.sent) |*n| n.to = null;
+        if (w.acked) |*n| n.to = null;
+    }
+
+    fn dragMove(c: *Compositor, x: i32, y: i32) void {
+        const g = &c.grab.move;
+        const w = g.win;
+        const far = 6 * @as(i32, c.opts.theme.scale);
+        if (!g.moving and @abs(x - g.px) < far and @abs(y - g.py) < far) return;
+        if (!g.moving) {
+            // In its own size, with the pointer as far along the title as it was, and on it.
+            const own = if (w.tile == .none) w.settled() else w.back.?;
+            g.dx = @intCast(@divTrunc(@as(i64, g.dx) * own.w, @max(1, @as(i64, w.w))));
+            if (g.dy >= 0) g.dy = -@divTrunc(c.chrome.metrics.title, 2);
+            if (w.tile != .none) {
+                w.tile = .none;
+                c.retile(w);
+            }
+            forgetPlace(w);
+        }
+        g.moving = true;
+        c.title_click = .{};
+        c.addDamage(c.outer(w));
+        w.x = x - g.dx;
+        w.y = y - g.dy;
+        c.keepReachable(w);
+        c.addDamage(c.outer(w));
+        c.setSnap(if (c.opts.kiosk) .none else arrange.atEdge(c.screen(), x, y));
+    }
+
+    /// Show where the window that is dragged will go.
+    fn setSnap(c: *Compositor, to: arrange.Tile) void {
+        const g = &c.grab.move;
+        if (g.to == to) return;
+        for ([_]arrange.Tile{ g.to, to }) |t| if (t != .none) c.addDamage(arrange.part(c.workArea(), t));
+        g.to = to;
+    }
+
+    /// Whether this is the second click on the title of `w` within a short time.
+    fn doubleClick(c: *Compositor, w: *const Window, now: u64) bool {
+        const last = c.title_click;
+        const x = c.px >> 8;
+        const y = c.py >> 8;
+        const near = 6 * @as(i32, c.opts.theme.scale);
+        const twice = last.number == w.number and now -| last.at <= double_click_ns and @abs(x - last.x) < near and @abs(y - last.y) < near;
+        c.title_click = if (twice) .{} else .{ .number = w.number, .at = now, .x = x, .y = y };
+        return twice;
+    }
+
+    /// A key that is the desktop's own. True: no window gets it.
+    fn shortcut(c: *Compositor, code: u16) bool {
+        if (c.opts.kiosk) return false;
+        // They are no window's either while a button is held.
+        const busy = c.grab != .none;
+        const mods = c.keys.modifiers();
+        const k = keymap.key;
+        if (c.switching) |*s| {
+            switch (code) {
+                k.tab => s.move(mods.shift),
+                k.down, k.right => s.move(false),
+                k.up, k.left => s.move(true),
+                k.escape => return c.endSwitch(false),
+                else => return true,
+            }
+            c.damageSwitch();
+            return true;
+        }
+        if (code == k.tab and mods.alt and !mods.ctrl and !mods.super) return busy or c.beginSwitch(mods.shift);
+        if (!mods.super or mods.ctrl or mods.alt or mods.shift) return false;
+        const w = if (busy) null else c.holder(null);
+        switch (code) {
+            k.up => if (w) |x| c.setTile(x, .full),
+            k.left => if (w) |x| c.setTile(x, .left),
+            k.right => if (w) |x| c.setTile(x, .right),
+            k.down => if (w) |x| if (x.tile != .none) c.setTile(x, .none) else c.minimise(x),
+            else => return false,
+        }
+        return true;
+    }
+
+    fn beginSwitch(c: *Compositor, back: bool) bool {
+        var s: arrange.Switch = .{};
+        const first = c.holder(null);
+        if (first) |f| s.add(f.number);
+        // Those on the screen from the top, and then those that are minimised.
+        for ([_]bool{ false, true }) |hidden| {
+            var i = c.stack.items.len;
+            while (i > 0) {
+                i -= 1;
+                const w = c.stack.items[i];
+                if (w != first and w.mapped() and w.dock == null and w.hidden == hidden and !w.client.doomed) s.add(w.number);
+            }
+        }
+        if (s.n == 0) return true;
+        // From the one in use to the one before it.
+        if (first != null or back) s.move(back);
+        c.switching = s;
+        c.repeat = null;
+        c.damageSwitch();
+        return true;
+    }
+
+    /// Alt is up: the window chosen is the one in use. Or Escape was pressed, and nothing changes.
+    fn endSwitch(c: *Compositor, take: bool) bool {
+        const s = c.switching orelse return true;
+        c.damageSwitch();
+        c.switching = null;
+        if (!take) return true;
+        const number = s.chosen() orelse return true;
+        for (c.stack.items) |w| if (w.number == number and w.mapped()) {
+            c.bring(w);
+            break;
+        };
+        return true;
+    }
+
+    fn damageSwitch(c: *Compositor) void {
+        if (c.switching) |s| c.addDamage(c.chrome.switchBox(c.workArea(), s.n));
+    }
+
+    fn setToolHover(c: *Compositor, w: ?*Window, tool: chrome_mod.Tool) void {
+        if (c.tool_hover) |h| {
+            if (w == h.win and tool == h.tool) return;
+            c.damageTitle(h.win);
+        }
+        c.tool_hover = if (w) |n| .{ .win = n, .tool = tool } else null;
+        if (w) |n| c.damageTitle(n);
+    }
+
+    fn overTool(c: *const Compositor, w: *const Window, tool: chrome_mod.Tool) bool {
+        const hit = c.hitTest() orelse return false;
+        return hit.win == w and hit.part == .tool and hit.part.tool == tool;
     }
 
     /// The window shows nothing now: it holds no focus, pointer or grab.
@@ -1072,6 +1324,7 @@ pub const Compositor = struct {
                 c.grab = .none;
             },
             .move => |g| if (g.win == w) {
+                c.setSnap(.none);
                 c.grab = .none;
             },
             .resize => |g| if (g.win == w) {
@@ -1080,15 +1333,24 @@ pub const Compositor = struct {
             .close => |g| if (g.win == w) {
                 c.grab = .none;
             },
+            .tool => |g| if (g.win == w) {
+                c.grab = .none;
+            },
         }
         if (c.close_hover == w) c.close_hover = null;
+        if (c.tool_hover) |h| if (h.win == w) {
+            c.tool_hover = null;
+        };
+        c.damageSwitch();
+        if (c.switching) |*s| s.remove(w.number);
+        c.damageSwitch();
         if (c.hover == w) c.setHover(null);
         if (c.focused == w) c.setFocus(c.topmost(w));
         c.pointer_stale = true;
     }
 
     fn destroyWindow(c: *Compositor, w: *Window) void {
-        if (w.mapped()) c.addDamage(c.outer(w));
+        if (w.shown()) c.addDamage(c.outer(w));
         // Out of the client's table first: events for it would name a dead object.
         _ = w.client.windows.remove(w.id);
         if (c.hover == w) c.dropHover();
@@ -1096,7 +1358,10 @@ pub const Compositor = struct {
         if (focused) c.endKeys();
         c.unlist(w);
         c.lose(w);
-        if (c.dock == w) c.dock = null;
+        if (c.dock == w) {
+            c.dock = null;
+            c.areaChanged();
+        }
         _ = c.stack.orderedRemove(std.mem.indexOfScalar(*Window, c.stack.items, w).?);
         if (w.current) |b| c.unuse(b);
         if (w.pending) |b| c.unuse(b);
@@ -1104,7 +1369,7 @@ pub const Compositor = struct {
     }
 
     fn damageTitle(c: *Compositor, w: *const Window) void {
-        if (w.mapped() and w.dock == null) c.addDamage(c.chrome.titleBar(w.content()));
+        if (w.shown() and w.dock == null) c.addDamage(c.chrome.titleBar(w.content()));
     }
 
     // ---- the panel's list ---------------------------------------------------------------
@@ -1224,7 +1489,7 @@ pub const Compositor = struct {
         const old_client = if (c.focused) |o| o.client else null;
         if (c.focused) |o| {
             if (alive(o)) c.send(o.client, o.id, .focus_out);
-            if (o.mapped()) c.addDamage(c.outer(o));
+            if (o.shown()) c.addDamage(c.outer(o));
         }
         c.endKeys();
         c.focused = w;
@@ -1275,7 +1540,11 @@ pub const Compositor = struct {
         if (!pressed) if (c.repeat) |r| if (r.code == code) {
             c.repeat = null;
         };
+        // Before the release is sent: Alt pressed and let go alone opens the menu bar of many programs. The
+        // one that loses the keyboard here has focus_out for it.
+        if (!pressed and c.switching != null and !c.keys.modifiers().alt) _ = c.endSwitch(true);
         if (pressed) c.notePress();
+        if (pressed and c.shortcut(code)) return;
         if (keymap.State.isMenuKey(code)) if (c.menuPanel()) |cl| {
             if (pressed) {
                 c.menu_key = c.buttons.count() == 0;
@@ -1328,19 +1597,19 @@ pub const Compositor = struct {
         const ix = nx >> 8;
         const iy = ny >> 8;
         switch (c.grab) {
-            .move => |g| {
-                c.addDamage(c.outer(g.win));
-                g.win.x = ix - g.dx;
-                g.win.y = iy - g.dy;
-                c.keepReachable(g.win);
-                c.addDamage(c.outer(g.win));
-            },
+            .move => c.dragMove(ix, iy),
             .resize => c.dragResize(true),
             .close => |*g| {
                 const over = c.overClose(g.win);
                 if (over == (g.since != null)) return;
                 g.since = if (over) now else null;
                 g.warned = false;
+                c.damageTitle(g.win);
+            },
+            .tool => |*g| {
+                const over = c.overTool(g.win, g.tool);
+                if (over == g.over) return;
+                g.over = over;
                 c.damageTitle(g.win);
             },
             .client => |w| c.sendMotion(w),
@@ -1368,6 +1637,14 @@ pub const Compositor = struct {
         const w = g.win;
         const dx = (c.px >> 8) - g.px;
         const dy = (c.py >> 8) - g.py;
+        if (dx != 0 or dy != 0) {
+            // A size of its own from here on.
+            w.tile = .none;
+            forgetPlace(w);
+        } else if (!w.told_resizing and (if (w.want) |n| !n.resizing else true)) {
+            // Only touched: a size that is on its way to it still holds.
+            return;
+        }
         var nw: i64 = g.w;
         var nh: i64 = g.h;
         if (g.edges.right) nw += dx;
@@ -1393,7 +1670,7 @@ pub const Compositor = struct {
         return @intCast(std.math.clamp(v, lo, @min(hi, p.max_dimension)));
     }
 
-    const Hit = struct { win: *Window, part: union(enum) { content, title, close, edge: Edges } };
+    const Hit = struct { win: *Window, part: union(enum) { content, title, close, tool: chrome_mod.Tool, edge: Edges } };
 
     fn hitTest(c: *const Compositor) ?Hit {
         const x = c.px >> 8;
@@ -1402,7 +1679,7 @@ pub const Compositor = struct {
         while (i > 0) {
             i -= 1;
             const w = c.stack.items[i];
-            if (!w.mapped()) continue;
+            if (!w.shown()) continue;
             const r = w.content();
             if (r.contains(x, y)) return .{ .win = w, .part = .content };
             if (w.dock != null) continue;
@@ -1417,7 +1694,23 @@ pub const Compositor = struct {
                 .top = y < o.y + m.border,
                 .bottom = y >= r.bottom(),
             };
-            if (!e.any()) return .{ .win = w, .part = if (c.chrome.closeButton(r).contains(x, y)) .close else .title };
+            // Along the edge of the screen there is nothing to pull at.
+            switch (w.tile) {
+                .none => {},
+                .full => e = .{},
+                .left => e = .{ .right = e.right },
+                .right => e = .{ .left = e.left },
+            }
+            if (!e.any()) {
+                const bar = c.chrome.titleBar(r);
+                // The border belongs to what is beside it: the corner of the screen closes.
+                const bx = std.math.clamp(x, bar.x, bar.x + bar.w - 1);
+                const by = @max(y, bar.y);
+                if (c.chrome.closeButton(r).contains(bx, by)) return .{ .win = w, .part = .close };
+                for ([_]chrome_mod.Tool{ .minimise, .maximise }) |t| if (c.chrome.toolButton(r, t).contains(bx, by)) return .{ .win = w, .part = .{ .tool = t } };
+                return .{ .win = w, .part = .title };
+            }
+            if (w.tile != .none) return .{ .win = w, .part = .{ .edge = e } };
             if (e.left or e.right) {
                 if (y < o.y + near) e.top = true;
                 if (y >= o.bottom() - near) e.bottom = true;
@@ -1435,7 +1728,14 @@ pub const Compositor = struct {
         if (code >= input_mod.key_count or c.buttons.isSet(code) == pressed) return;
         const first = c.buttons.count() == 0;
         c.buttons.set(code, pressed);
-        if (pressed) c.notePress();
+        if (pressed) {
+            c.notePress();
+            // The list lies over what is there: the press is for neither.
+            if (c.switching != null) {
+                _ = c.endSwitch(false);
+                return;
+            }
+        }
         if (pressed and first and c.grab == .none) {
             const hit = c.hitTest() orelse return;
             const w = hit.win;
@@ -1450,10 +1750,15 @@ pub const Compositor = struct {
                     c.grab = .{ .client = w };
                 },
                 .title => if (code == input_mod.btn_left) {
-                    c.grab = .{ .move = .{ .win = w, .dx = (c.px >> 8) - w.x, .dy = (c.py >> 8) - w.y } };
+                    if (c.doubleClick(w, now)) return c.setTile(w, if (w.tile == .full) .none else .full);
+                    c.grab = .{ .move = .{ .win = w, .dx = (c.px >> 8) - w.x, .dy = (c.py >> 8) - w.y, .px = c.px >> 8, .py = c.py >> 8, .from = if (w.tile == .none) w.settled() else w.back.? } };
                 },
                 .close => if (code == input_mod.btn_left) {
                     c.grab = .{ .close = .{ .win = w, .since = now } };
+                    c.damageTitle(w);
+                },
+                .tool => |t| if (code == input_mod.btn_left) {
+                    c.grab = .{ .tool = .{ .win = w, .tool = t } };
                     c.damageTitle(w);
                 },
                 .edge => |e| if (code == input_mod.btn_left) {
@@ -1473,6 +1778,20 @@ pub const Compositor = struct {
                 // A click is a press and a release on the button.
                 if (g.since != null) c.closeClicked(g.win, now);
             },
+            .tool => |g| if (c.buttons.count() == 0) {
+                c.damageTitle(g.win);
+                c.grab = .none;
+                c.pointer_stale = true;
+                if (g.over) switch (g.tool) {
+                    .minimise => c.minimise(g.win),
+                    .maximise => c.setTile(g.win, if (g.win.tile == .full) .none else .full),
+                };
+            },
+            .move => |g| if (c.buttons.count() == 0 and g.to != .none) {
+                c.setSnap(.none);
+                c.setTile(g.win, g.to);
+                g.win.back = g.from;
+            },
             else => {},
         }
         if (c.buttons.count() == 0 and c.grab != .none) {
@@ -1488,6 +1807,8 @@ pub const Compositor = struct {
         const hit = c.hitTest();
         c.setHover(if (hit) |h| (if (h.part == .content) h.win else null) else null);
         c.setCloseHover(if (hit) |h| (if (h.part == .close) h.win else null) else null);
+        const tool = if (hit) |h| (if (h.part == .tool) h.part.tool else null) else null;
+        c.setToolHover(if (tool != null) hit.?.win else null, tool orelse .minimise);
     }
 
     fn setHover(c: *Compositor, w: ?*Window) void {
@@ -1543,7 +1864,7 @@ pub const Compositor = struct {
             if (w.dock != null) {
                 w.y = s.h - @as(i32, @intCast(w.h));
                 c.wantDock(w);
-            } else if (c.opts.kiosk) c.place(w) else c.keepReachable(w);
+            } else if (c.opts.kiosk) c.place(w) else if (w.tile != .none) c.retile(w) else c.keepReachable(w);
         };
         c.pointer_stale = true;
     }
@@ -1633,12 +1954,13 @@ pub const Compositor = struct {
             while (i > 0) {
                 i -= 1;
                 const w = c.stack.items[i];
-                if (w.current) |b| if (b.is_opaque and w.content().containsRect(r)) {
+                if (w.current) |b| if (!w.hidden and b.is_opaque and w.content().containsRect(r)) {
                     from = i;
                     break;
                 };
             } else c.chrome.ground(s, r);
             for (c.stack.items[from..]) |w| c.paintWindow(w, s, r);
+            c.paintOver(s, r);
         }
     }
 
@@ -1646,10 +1968,29 @@ pub const Compositor = struct {
     pub fn paintReference(c: *Compositor, s: zr.Surface) void {
         c.chrome.ground(s, s.bounds());
         for (c.stack.items) |w| c.paintWindow(w, s, s.bounds());
+        c.paintOver(s, s.bounds());
+    }
+
+    /// What is over all windows for a moment.
+    fn paintOver(c: *Compositor, s: zr.Surface, clip: Rect) void {
+        if (c.grab == .move and c.grab.move.to != .none) c.chrome.preview(s, clip, arrange.part(c.workArea(), c.grab.move.to));
+        const sw = &(c.switching orelse return);
+        var titles: [arrange.Switch.max][]const u8 = @splat("");
+        for (sw.list[0..sw.n], titles[0..sw.n]) |number, *t| for (c.stack.items) |w| if (w.number == number) {
+            t.* = if (w.title_len > 0) w.title() else "Untitled";
+        };
+        c.chrome.switcher(s, clip, c.chrome.switchBox(c.workArea(), sw.n), titles[0..sw.n], sw.at);
+    }
+
+    fn toolLook(c: *const Compositor, w: *const Window, tool: chrome_mod.Tool) chrome_mod.Look.Button {
+        if (c.grab == .tool) return if (c.grab.tool.win == w and c.grab.tool.tool == tool and c.grab.tool.over) .pressed else .plain;
+        const h = c.tool_hover orelse return .plain;
+        return if (h.win == w and h.tool == tool) .hover else .plain;
     }
 
     fn paintWindow(c: *Compositor, w: *Window, s: zr.Surface, clip: Rect) void {
         const b = w.current orelse return;
+        if (w.hidden) return;
         const r = w.content();
         if (c.outer(w).intersect(clip).isEmpty()) return;
         if (w.dock != null) return blitContent(s, w.x, w.y, b, clip, .over);
@@ -1659,6 +2000,9 @@ pub const Compositor = struct {
             .focused = c.focused == w,
             .note = if (warned) .holding else if (w.unresponsive) .unresponsive else .none,
             .button = if (warned or w.unresponsive) .danger else if (held) .pressed else if (c.close_hover == w) .hover else .plain,
+            .minimise = c.toolLook(w, .minimise),
+            .maximise = c.toolLook(w, .maximise),
+            .full = w.tile == .full,
         });
         blitContent(s, w.x, w.y, b, clip, .over);
     }

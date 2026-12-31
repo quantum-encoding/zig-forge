@@ -30,7 +30,8 @@ theme; the demos' widgets) by path.
 | `input` | evdev records to events: packets, `SYN_DROPPED` and key-state resync, absolute ranges |
 | `keymap` | the "us" layout: key code and modifiers to XKB keysym and text; `Options.layout` takes another from whoever runs zcomp |
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
-| `chrome` | the ground, borders and title bars |
+| `chrome` | the ground, borders, title bars, the list for Alt+Tab |
+| `arrange` | where a maximised window or one in a half goes, and the order of Alt+Tab |
 
 Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
 configure, buffer and frame rules) `zcomp_demo` (`demo.zig`: the exit test's two
@@ -55,6 +56,14 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
   received in the last 5 seconds. Pointer enter and leave do not count. One without is ignored,
   not an error: focus may have moved while it was on its way.
 - A release goes only to the window that saw the press. `focus_out` means every key is up.
+- Double click on a title, its button, Super+Up or dragging to the top edge maximises a window;
+  Super+Left, Super+Right or dragging to a side puts it in that half. Super+Down, or dragging it
+  away, gives it the place it had. It follows the output's size and the panel's.
+- The minimise button, or Super+Down, takes a window off the screen; the panel's list or Alt+Tab
+  brings it back. Alt+Tab goes from the window used last to the one before it, further with each
+  Tab, back with Shift; Escape or a click leaves things as they were. Minimised windows come last,
+  the latest first; the list holds 16. No window sees these keys, and the login
+  screen (`kiosk`) has none of them.
 - The close button sends `close` to the window's own client, which answers `ack_close` and then
   closes, saves or asks as it likes. Unanswered for 5 seconds (or the client speaks version 1),
   the window says "not responding" and its button ends that client at the next click; a late

@@ -363,6 +363,8 @@ pub const Document = struct {
     handed: std.AutoHashMapUnmanaged(NodeId, []Ref) = .empty,
     /// A `base` element was made at some time, so the tree must be asked for one.
     has_base: bool = false,
+    /// Whether any element has ever had `autofocus`.
+    has_autofocus: bool = false,
     asks: ?Asks = null,
     /// Counts the nodes that are gone past, for whoever limits the work of scripts.
     steps: ?*u64 = null,
@@ -371,6 +373,8 @@ pub const Document = struct {
     focus_visible: bool = false,
     hover: Ref = .{},
     active: Ref = .{},
+    /// The control of a label that is being pressed.
+    active_too: Ref = .{},
 
     pub const max_problems = 200;
 
@@ -394,6 +398,9 @@ pub const Document = struct {
     pub fn create(d: *Document, n: Node) Error!NodeId {
         if (d.alive >= d.max_nodes) return error.TooManyNodes;
         if (n.tag == .base and n.kind == .element) d.has_base = true;
+        if (!d.has_autofocus) for (n.attrs) |x| if (x.ns == .none and std.mem.eql(u8, x.name, "autofocus")) {
+            d.has_autofocus = true;
+        };
         d.alive += 1;
         if (builtin.is_test) try d.move();
         if (d.free != none) {
@@ -555,6 +562,7 @@ pub const Document = struct {
 
     pub fn setAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8, value: []const u8) Error!void {
         const h = d.heap.?;
+        if (ns == .none and std.mem.eql(u8, name, "autofocus")) d.has_autofocus = true;
         const v = try h.dupe(u8, value);
         errdefer h.free(v);
         const n = d.get(id);
@@ -611,6 +619,7 @@ pub const Document = struct {
     pub fn copyNode(d: *Document, from: *const Document, src: NodeId) Error!NodeId {
         const h = d.heap.?;
         const s = from.get(src).*;
+        if (from.has_autofocus) d.has_autofocus = true;
         const id = if (s.kind == .element) try d.createElement(s.ns, s.data) else try d.createData(s.kind, s.data);
         if (s.tag == .script) d.get(id).script.started = s.script.started;
         errdefer d.destroy(id);

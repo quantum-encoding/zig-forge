@@ -37,6 +37,8 @@ pub const Live = struct {
     /// What a user does once the page has come to rest, one after the other: `click <selector>`,
     /// `type <text>`, `press <key>`, `pick <number>`, `back`, `forward`.
     steps: []const []const u8 = &.{},
+    /// Called between the page's tasks. The runner of the public tests does here what a user would.
+    between: ?*const fn (l: *Live) error{OutOfMemory}!void = null,
 
     /// Load a page with its scripts. Null: scripts of this page may not run.
     pub fn load(gpa: Allocator, io: std.Io, fonts: *core.text.Fonts, page: core.script_engine.Load, options: core.page.Options) !?*Live {
@@ -89,6 +91,7 @@ pub const Live = struct {
         var next_frame = now(l) + frame_ms;
         while (e.ended == null) {
             if (l.asks.items.len > 0) return true;
+            if (l.between) |f| try f(l);
             if (e.turn()) continue;
             const wait = e.wait();
             const to_frame: ?f64 = if (e.wantsFrame()) @max(0, next_frame - now(l)) else null;

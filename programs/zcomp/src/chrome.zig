@@ -14,8 +14,17 @@ pub const Theme = @import("zui").Theme;
 pub const Look = struct {
     focused: bool = false,
     note: enum { none, unresponsive, holding } = .none,
-    button: enum { plain, hover, pressed, danger } = .plain,
+    button: Button = .plain,
+    minimise: Button = .plain,
+    maximise: Button = .plain,
+    /// It is maximised: the button gives it its size back.
+    full: bool = false,
+
+    pub const Button = enum { plain, hover, pressed, danger };
 };
+
+/// The buttons beside the close button.
+pub const Tool = enum { minimise, maximise };
 
 pub const Metrics = struct {
     /// Device pixels.
@@ -67,6 +76,13 @@ pub const Chrome = struct {
         return Rect.init(@intCast(@max(bar.x, bar.right() - bar.h)), bar.y, @min(bar.h, bar.w), bar.h);
     }
 
+    /// To the left of the close button; empty in a title bar with no room for a title beside them.
+    pub fn toolButton(c: *const Chrome, r: Rect, tool: Tool) Rect {
+        const x = c.closeButton(r);
+        if (c.titleBar(r).w < 5 * x.w) return Rect.init(x.x, x.y, 0, x.h);
+        return x.translate(-x.w * @as(i32, if (tool == .maximise) 1 else 2), 0);
+    }
+
     pub fn ground(c: *const Chrome, s: zr.Surface, clip: Rect) void {
         zr.Canvas.init(s).clipped(clip).fillSrc(s.bounds(), c.theme.ground);
     }
@@ -86,7 +102,7 @@ pub const Chrome = struct {
         const bar = c.titleBar(r);
         cv.fill(bar, if (focused) t.card2 else t.card);
         const x = c.closeButton(r);
-        const words = Rect.fromEdges(bar.x, bar.y, x.x, bar.bottom());
+        const words = Rect.fromEdges(bar.x, bar.y, c.toolButton(r, .minimise).x, bar.bottom());
         const ink = if (focused) t.ink else t.ink2;
         switch (look.note) {
             .none => _ = c.text(cv, words, 0, title, ink),
@@ -94,6 +110,72 @@ pub const Chrome = struct {
             .holding => _ = c.text(cv, words, 0, "Keep holding to end this program", t.danger),
         }
         c.cross(cv, x, look);
+        c.sign(cv, c.toolButton(r, .minimise), .minimise, look);
+        c.sign(cv, c.toolButton(r, .maximise), .maximise, look);
+    }
+
+    /// A line for minimising, a square for maximising, and two for the size it had.
+    fn sign(c: *const Chrome, cv: zr.Canvas, r: Rect, tool: Tool, look: Look) void {
+        if (r.w == 0) return;
+        const t = c.theme;
+        const state = if (tool == .minimise) look.minimise else look.maximise;
+        switch (state) {
+            .plain, .danger => {},
+            .hover => cv.fill(r, zr.color.rgba(0xffffff, 26)),
+            .pressed => cv.fill(r, zr.color.rgba(0xffffff, 52)),
+        }
+        const ink = if (look.focused or state != .plain) t.ink else t.ink2;
+        const s: i32 = t.scale;
+        const box = Rect.init(r.x + @divTrunc(r.w - 9 * s, 2), r.y + @divTrunc(r.h - 9 * s, 2), 9 * s, 9 * s);
+        switch (tool) {
+            .minimise => cv.fill(Rect.init(box.x, box.y + 4 * s, box.w, s), ink),
+            .maximise => if (look.full) {
+                square(cv, Rect.init(box.x, box.y + 2 * s, 7 * s, 7 * s), s, ink);
+                cv.fill(Rect.init(box.x + 2 * s, box.y, 7 * s, s), ink);
+                cv.fill(Rect.init(box.x + box.w - s, box.y, s, 7 * s), ink);
+            } else square(cv, box, s, ink),
+        }
+    }
+
+    fn square(cv: zr.Canvas, r: Rect, s: i32, ink: zr.Pixel) void {
+        cv.fill(Rect.init(r.x, r.y, r.w, s), ink);
+        cv.fill(Rect.init(r.x, r.y + r.h - s, r.w, s), ink);
+        cv.fill(Rect.init(r.x, r.y + s, s, r.h - 2 * s), ink);
+        cv.fill(Rect.init(r.x + r.w - s, r.y + s, s, r.h - 2 * s), ink);
+    }
+
+    /// Where a window that is dragged will be when it is let go.
+    pub fn preview(c: *const Chrome, s: zr.Surface, clip: Rect, r: Rect) void {
+        const cv = zr.Canvas.init(s).clipped(clip);
+        cv.fill(r, zr.color.scale(c.theme.accent, 48));
+        square(cv, r, 2 * @as(i32, c.theme.scale), c.theme.accent);
+    }
+
+    const line_h = 30;
+    const edge = 8;
+
+    /// The list of windows for Alt+Tab, in the middle of `area`.
+    pub fn switchBox(c: *const Chrome, area: Rect, n: usize) Rect {
+        const s: i32 = c.theme.scale;
+        const w = @min(420 * s, area.w);
+        const h = @min((@as(i32, @intCast(n)) * line_h + 2 * edge) * s, area.h);
+        return Rect.init(area.x + @divTrunc(area.w - w, 2), area.y + @divTrunc(area.h - h, 2), w, h);
+    }
+
+    pub fn switcher(c: *Chrome, s: zr.Surface, clip: Rect, box: Rect, titles: []const []const u8, at: usize) void {
+        const t = c.theme;
+        const k: i32 = t.scale;
+        const cv = zr.Canvas.init(s).clipped(clip).clipped(box);
+        cv.fill(box, t.card2);
+        square(cv, box, k, zr.color.over(t.rule, t.card2));
+        for (titles, 0..) |title, i| {
+            const r = Rect.init(box.x + edge * k, box.y + (edge + line_h * @as(i32, @intCast(i))) * k, box.w - 2 * edge * k, line_h * k);
+            if (i == at) {
+                cv.fill(r, zr.color.scale(t.accent, 64));
+                square(cv, r, k, t.accent);
+            }
+            _ = c.text(cv, r, 0, title, if (i == at) t.ink else t.ink2);
+        }
     }
 
     /// The close button's ground and its cross, by coverage: how far each pixel's centre is

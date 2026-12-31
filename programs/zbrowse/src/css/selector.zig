@@ -875,7 +875,7 @@ pub const Matcher = struct {
             .root => return n.parent == dom.Document.root,
             .scope => return if (m.scope == dom.none) n.parent == dom.Document.root else id == m.scope,
             .hover => return m.around(m.doc.hover, id),
-            .active => return m.around(m.doc.active, id),
+            .active => return m.around(m.doc.active, id) or m.doc.active_too.id != dom.none and m.doc.deref(m.doc.active_too) == id,
             .focus => {
                 if (m.doc.focus.id == id) return m.doc.deref(m.doc.focus) == id;
                 // The elements whose shadow trees it is in have it too.

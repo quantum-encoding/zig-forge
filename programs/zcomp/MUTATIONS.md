@@ -4,7 +4,7 @@ Each mutation breaks one rule in a copy of the source, runs the suite and record
 red (at most three tests are named). Reproduce with:
 
 ```sh
-python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>
+python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
 Recorded 24 Dec 2026 with Zig 0.16.0: 127 mutations, 127 red. A mutant
@@ -27,6 +27,11 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 On 31 Dec 2026, with Zig 0.17.0, the 11 that are new or changed were run: all red. `child-no-focus`
 survived at first: nobody named a child without the keyboard and had it back in time.
 
+On the same day all 173 were run with the windows' arranging in. Of those, four needed a stronger test: `hidden-covers`,
+`list-area` and `list-area-end` (the frame before had painted the whole screen, which made up for what the next left
+out), `panel-framed` (the click fell on the new maximise button). `drag-want`, `snap-on-way` and `switch-gone` had none that
+looked. All are red.
+
 | mutation | what breaks | tests that turned red |
 |---|---|---|
 | `peer-uid` | any uid may connect | access: a connection of any other uid is refused, root's included |
@@ -48,22 +53,22 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `size-unasked` | a client may change its size unasked | resize: a client cannot change its size without a configure |
 | `not-configured` | a buffer may come before the first ack | resize: the first configure leaves the size to the client; no buffer before its ack |
 | `ack-serial` | any serial acknowledges | resize: an ack of a serial zcomp did not send, or of one already acknowledged, is refused |
-| `configure-flood` | a configure per pointer motion | resize: one configure is outstanding at a time, and the last size asked for wins |
+| `configure-flood` | a configure per pointer motion | keys: maximised again before the program has drawn its own size, it still has that to go back to; resize: one configure is outstanding at a time, and the last size asked for wins |
 | `anchor` | a resize from the left moves the right edge | resize: configure, ack, and the next commit at that size; the opposite corner stays |
-| `min-size` | the client's minimum size is ignored | windows: a resize stays within the client's minimum and maximum size |
-| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: it is read only when the user pastes, once, and only by whom they paste into; clipboard: the focused client copies and another pastes through a pipe (+21) |
-| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; launch: other windows that open at the same moment, before it, after it or around it, get nothing; launch: the program the user chose in the panel gets the keyboard, once, and no other does (+3) |
+| `min-size` | the client's minimum size is ignored | limits: a window that cannot be as large as its part keeps its title's buttons on the screen; windows: a resize stays within the client's minimum and maximum size |
+| `focus-steal` | a new window takes the focus | activate: a program that was being started does not take the keyboard from it; clipboard: it goes with its owner; clipboard: it is read only when the user pastes, once, and only by whom they paste into (+22) |
+| `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; launch: other windows that open at the same moment, before it, after it or around it, get nothing (+4) |
 | `raise-any` | any client may raise itself | focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-client` | another client's serial counts | clipboard: a background client can neither read nor set it, whatever serial it gives; clipboard: it is read only when the user pastes, once, and only by whom they paste into; focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-age` | an old serial counts for ever | clipboard: it is read only when the user pastes, once, and only by whom they paste into; clipboard: the focused client too needs the serial of a recent key or button of its own; focus: a client may ask to be raised, and only a recent input event of its own counts (+2) |
 | `serial-hover` | moving the pointer in is a user action | clipboard: the focused client too needs the serial of a recent key or button of its own |
-| `keys-to-hover` | keys go to the window under the pointer | keyboard: keys go to the focused window and to no other; menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
-| `release-leak` | a release goes to a window that never saw the press | keyboard: a key held across a focus change shows the new window nothing of it |
+| `keys-to-hover` | keys go to the window under the pointer | Alt+Tab: the program left does not see Alt let go alone; keyboard: keys go to the focused window and to no other; menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `release-leak` | a release goes to a window that never saw the press | Alt+Tab: the program left does not see Alt let go alone; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it; keyboard: a key held across a focus change shows the new window nothing of it (+2) |
 | `repeat-leak` | a held key goes on repeating into the next window | keyboard: a key held across a focus change shows the new window nothing of it |
 | `grab-lost` | a second button's release ends the pointer grab | pointer: a press holds the pointer for its window until every button is up |
-| `click-through` | a click reaches a covered window | bar: a click beside the menu closes it, and reaches no window; clipboard: it is read only when the user pastes, once, and only by whom they paste into; clipboard: the focused client too needs the serial of a recent key or button of its own (+11) |
+| `click-through` | a click reaches a covered window | activate: a program that was being started does not take the keyboard from it; bar: a click beside the menu closes it, and reaches no window; clipboard: it is read only when the user pastes, once, and only by whom they paste into (+13) |
 | `close-anyone` | any client may answer another's close | close: an answer nobody asked for, or given twice, is refused; close: one client can neither close another's window nor answer for it |
-| `close-kills` | one click ends the client | close: a client that answered is never ended for staying open; close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again (+7) |
+| `close-kills` | one click ends the client | close: a client that answered is never ended for staying open; close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again (+9) |
 | `close-timer-kills` | a client that does not answer is ended by the timer | close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again |
 | `close-no-timer` | a client that does not answer is never marked | close: a client that does not answer is marked, and the next click ends it alone; close: a late answer clears the mark, and the next click asks again |
 | `close-late` | a late answer does not clear the mark | close: a late answer clears the mark, and the next click asks again |
@@ -72,8 +77,8 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `close-slide` | releasing off the button closes | close: only a press and a release on the button count |
 | `close-hold` | holding the button never ends the client | close: holding the button ends even a client that answers, after a warning |
 | `close-hold-slide` | time off the button counts as held | close: holding the button ends even a client that answers, after a warning |
-| `close-hold-gone` | a held button outlives its window | close: a window that goes while its button is held leaves nothing behind |
-| `close-hover-damage` | the button stays lit after the pointer leaves | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; property: damage-only frames on two buffers show every window composed from scratch; the script does what the goldens show |
+| `close-hold-gone` | a held button outlives its window | close: a window that goes while its button is held leaves nothing behind; close: holding the button ends even a client that answers, after a warning |
+| `close-hover-damage` | the button stays lit after the pointer leaves | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; hostile: keys, drags and clicks at random; no picture is stale and no window is lost; property: damage-only frames on two buffers show every window composed from scratch (+1) |
 | `clip-read` | a client may read the clipboard without the focus | clipboard: a background client can neither read nor set it, whatever serial it gives; clipboard: it is read only when the user pastes, once, and only by whom they paste into |
 | `clip-any-key` | any key lets a client read the clipboard | clipboard: it is read only when the user pastes, once, and only by whom they paste into |
 | `clip-any-serial` | a paste may be claimed with another serial | clipboard: it is read only when the user pastes, once, and only by whom they paste into |
@@ -86,7 +91,7 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `kiosk-bar` | the login screen has a title bar to drag and close | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; kiosk: one client, one window, in the middle, with nothing to move, resize or close |
 | `kiosk-clients` | a second program may connect to the login screen's compositor | kiosk: one client, one window, in the middle, with nothing to move, resize or close |
 | `kiosk-windows` | a second window may cover the login screen | kiosk: one client, one window, in the middle, with nothing to move, resize or close |
-| `login-keeps` | the password stays in the field after it is sent | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `login-keeps` | the password stays in the field after it is sent | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; the form for repairing asks for one password, says one thing of a wrong one, and lets one go back |
 | `login-shows` | the password is shown as typed | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `login-tells` | a refusal says which part was wrong | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `limit-bytes` | mapped bytes are not limited | limits: destroying a buffer that is still shown does not free its allowance; limits: mapped bytes are counted in whole pages, per client, and given back |
@@ -94,9 +99,9 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `limit-rate` | the message rate is not limited | limits: the message rate disconnects a flood and leaves a steady client alone |
 | `limit-queue` | a client that does not read is queued for without end | limits: a client that does not read is queued for, motion merged, then disconnected |
 | `limit-turn` | one client may hold the loop | limits: one client's messages are handled a turn at a time |
-| `age` | a two-frame-old buffer gets only the newest damage | close: a client that does not answer is marked, and the next click ends it alone; damage: a small change repaints and presents only itself, plus the frame before's; frames: nothing pending shows before the commit, and then all of it does (+5) |
-| `move-damage` | a moved window leaves its old place on screen | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize; the script does what the goldens show |
-| `focus-damage` | a window losing the focus keeps its bright border | close: a client that does not answer is marked, and the next click ends it alone; frames: nothing pending shows before the commit, and then all of it does; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+3) |
+| `age` | a two-frame-old buffer gets only the newest damage | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen; buttons: they work when let go on them, and not beside them; close: a client that does not answer is marked, and the next click ends it alone (+11) |
+| `move-damage` | a moved window leaves its old place on screen | dragging: a size that comes on the way does not take the window off the pointer; dragging: to an edge and let go, it takes that part; dragged away, it has its own size; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+3) |
+| `focus-damage` | a window losing the focus keeps its bright border | buttons: they work when let go on them, and not beside them; close: a client that does not answer is marked, and the next click ends it alone; frames: nothing pending shows before the commit, and then all of it does (+5) |
 | `occlusion` | a see-through window hides what is below | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; property: damage-only frames on two buffers show every window composed from scratch |
 | `pace` | frames are not paced | frames: commits are paced, and one that changes nothing is paced too |
 | `busy-drop` | damage is dropped when the device is busy | gpu: the host shows every window composed from scratch, from damage-only presents, across a display resize |
@@ -111,18 +116,18 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `caps-digits` | Caps Lock shifts digits | anchor: every key agrees with libxkbcommon's us layout |
 | `ctrl-text` | Control does not change the text | anchor: every key agrees with libxkbcommon's us layout |
 | `panel-anyone-docks` | any client may take the panel's place | panel: where there is none, nobody can make themselves it |
-| `panel-anyone-activates` | any client may bring another's window forward | panel: anybody else who asks for its place or names another's window is refused |
+| `panel-anyone-activates` | any client may bring another's window forward | launch: a child that is not one, or not any more, or named wrongly, gets nothing; panel: anybody else who asks for its place or names another's window is refused |
 | `panel-no-click` | the panel brings windows forward with no click behind it | panel: a click on it leaves the keyboard where it is, and brings forward what it names |
 | `panel-two` | a second panel is taken in | panel: one at a time, none in a kiosk, and one window |
 | `panel-kiosk` | the login screen has a panel | panel: one at a time, none in a kiosk, and one window |
 | `panel-second-window` | the panel docks a second window | panel: one at a time, none in a kiosk, and one window |
-| `panel-covered` | a raised window goes over the panel | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; launch: other windows that open at the same moment, before it, after it or around it, get nothing (+5) |
+| `panel-covered` | a raised window goes over the panel | activate: a window by its number, but no panel and none that shows nothing; bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+7) |
 | `panel-steals-focus` | a click on the panel takes the keyboard | panel: a click on it leaves the keyboard where it is, and brings forward what it names |
 | `panel-menu-no-keys` | an open menu has no keyboard | bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 (+4) |
 | `panel-keeps-keys` | the keyboard stays with the panel when its menu closes | bar: a click beside the menu closes it, and reaches no window; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; launch: other windows that open at the same moment, before it, after it or around it, get nothing (+5) |
 | `panel-newcomer-hides` | a window that opens under a menu gets the keyboard after it | launch: other windows that open at the same moment, before it, after it or around it, get nothing; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile; panel: with a menu open it has the keyboard, and gives it back |
 | `panel-newcomer-keys` | a new window of the program in use closes the menu's hold on the keyboard | launch: other windows that open at the same moment, before it, after it or around it, get nothing; launch: with the menu still open the keyboard goes to the new program as it closes; panel: what a menu borrowed goes back to its owner, however many windows come and go meanwhile |
-| `panel-no-reserve` | windows go under the panel out of reach | panel: along the bottom, as wide as the output, over the others, with no frame |
+| `panel-no-reserve` | windows go under the panel out of reach | panel: along the bottom, as wide as the output, over the others, with no frame; the screen changes: what is maximised or in a half changes with it |
 | `panel-framed` | a click at its edge resizes the panel | panel: along the bottom, as wide as the output, over the others, with no frame |
 | `panel-lists-itself` | the panel is told of its own window | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; panel: hundreds of windows that come and go do not drown one that is slow to read (+1) |
 | `panel-unpaced` | every change of a title is told at once | panel: a program that does nothing but change its title is told of a few times a second |
@@ -133,29 +138,12 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `launch-anyone` | any client may name a process for the keyboard | launch: only the panel can say so, and only for what the user did in it just now |
 | `launch-no-click` | the panel may do so with nothing the user did | launch: only the panel can say so, and only for what the user did in it just now |
 | `launch-late-word` | what the user pressed since the choice is not looked at | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
-| `launch-anybody` | any program's window takes the permission | launch: other windows that open at the same moment, before it, after it or around it, get nothing; launch: the program the user chose in the panel gets the keyboard, once, and no other does; launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-anybody` | any program's window takes the permission | launch: a child of the window in use gets the keyboard, for its first window alone; launch: a child that is not one, or not any more, or named wrongly, gets nothing; launch: other windows that open at the same moment, before it, after it or around it, get nothing (+2) |
 | `launch-unknown` | a process that is not known may be named | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
-| `launch-again` | the permission is not used up | launch: the program the user chose in the panel gets the keyboard, once, and no other does |
-| `launch-forever` | it never runs out | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
-| `launch-typed` | typing or clicking elsewhere does not end it | launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-again` | the permission is not used up | launch: a child that is not one, or not any more, or named wrongly, gets nothing; launch: the program the user chose in the panel gets the keyboard, once, and no other does |
+| `launch-forever` | it never runs out | launch: a child that is not one, or not any more, or named wrongly, gets nothing; launch: whatever the user presses first ends it, wherever; moving the pointer does not |
+| `launch-typed` | typing or clicking elsewhere does not end it | launch: a child that is not one, or not any more, or named wrongly, gets nothing; launch: whatever the user presses first ends it, wherever; moving the pointer does not |
 | `launch-clicked` | clicking elsewhere does not end it | launch: whatever the user presses first ends it, wherever; moving the pointer does not; menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
-| `menu-key-leaks` | windows see the menu's key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
-| `menu-key-combo` | the menu opens after Super with another key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
-| `menu-key-drag` | the menu opens in the middle of a drag | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
-| `bar-key-only-opens` | the key does not close the menu | bar: the key opens the menu, closes it, and leaves a question alone |
-| `bar-key-question` | the key opens the menu over a question | bar: the key opens the menu, closes it, and leaves a question alone |
-| `bar-ring` | the menu's button looks focused without the keyboard | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
-| `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |
-| `bar-no-question` | logging out never asks | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-default-out` | Enter logs out when asked | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `bar-power-unasked` | shutting down with nothing open is not asked | bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone |
-| `bar-power-mixed` | the answer is taken for another question | bar: logging out asks when something is open; restarting and shutting down always do |
-| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone (+1) |
-| `bar-clock-room` | the clock's room is fixed | bar: the clock has the room it needs, and takes it from the windows |
-| `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |
-| `login-no-random` | a password is taken before there are random numbers | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `login-stays-shut` | the login screen does not open when they come | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `child-stranger` | a process that is no child of the client's may be named | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
 | `child-second-window` | a child's later window gets the keyboard too | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
 | `child-lost` | a client that lost the keyboard passes it on | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
@@ -164,3 +152,58 @@ survived at first: nobody named a child without the keyboard and had it back in 
 | `child-no-focus` | a client without the keyboard may name one | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
 | `child-of-unknown` | a client that is not known may name one | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
 | `child-dangling` | what a client named outlives it | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `menu-key-leaks` | windows see the menu's key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `menu-key-combo` | the menu opens after Super with another key | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `menu-key-drag` | the menu opens in the middle of a drag | menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier |
+| `bar-key-only-opens` | the key does not close the menu | bar: the key opens the menu, closes it, and leaves a question alone |
+| `bar-key-question` | the key opens the menu over a question | bar: the key opens the menu, closes it, and leaves a question alone |
+| `bar-ring` | the menu's button looks focused without the keyboard | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `login-no-random` | a password is taken before there are random numbers | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `login-stays-shut` | the login screen does not open when they come | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
+| `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |
+| `bar-no-question` | logging out never asks | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-default-out` | Enter logs out when asked | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `bar-power-unasked` | shutting down with nothing open is not asked | bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone |
+| `bar-power-mixed` | the answer is taken for another question | bar: logging out asks when something is open; restarting and shutting down always do |
+| `bar-stays-open` | the panel keeps the whole screen after its menu closes | bar: a click beside the menu closes it, and reaches no window; bar: logging out asks when something is open; restarting and shutting down always do; bar: the key opens the menu, closes it, and leaves a question alone (+1) |
+| `bar-clock-room` | the clock's room is fixed | bar: the clock has the room it needs, and takes it from the windows |
+| `half-gap` | the halves leave a pixel between them | halves: they fill the area, whatever its width, and leave nothing between |
+| `switch-shifts` | a window that goes moves the choice | switch: it goes round both ways, and a window that goes does not move the choice to another |
+| `hidden-hit` | a minimised window is clicked on | buttons: they work when let go on them, and not beside them; minimised: brought back under the pointer, it has the pointer at once |
+| `hidden-painted` | a minimised window is painted | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen; hostile: keys, drags and clicks at random; no picture is stale and no window is lost |
+| `hidden-covers` | a minimised window hides what is below it | minimised: what draws under the place it had is seen |
+| `hidden-focus` | the keyboard goes to a minimised window | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen |
+| `bring-hidden` | a minimised window that is chosen stays away | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen; minimised: brought back under the pointer, it has the pointer at once; minimised: chosen by its number, it is on the screen again (+1) |
+| `bring-pointer` | a window brought back under the pointer does not know of it | minimised: brought back under the pointer, it has the pointer at once |
+| `minimise-order` | what was minimised last comes last | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen |
+| `activate-hidden` | a minimised window named by its number has the keyboard and stays away | minimised: chosen by its number, it is on the screen again |
+| `raise-hidden` | a program gives the keyboard to its minimised window, which stays away | minimised: its program asks for it, and it is on the screen before it has the keyboard |
+| `drag-want` | a size that is still to be asked for moves the window that is dragged | dragging: a size that waits for the one before it does not take the window off the pointer |
+| `drag-sent` | a size that was asked for moves the window that is dragged | dragging: a maximised window taken by its lower border has its title under the pointer; dragging: a size that comes on the way does not take the window off the pointer |
+| `drag-acked` | a size the program is drawing moves the window that is dragged | dragging: a size that comes on the way does not take the window off the pointer |
+| `tile-forgets` | a maximised window put in a half forgets the size it had | buttons: they work when let go on them, and not beside them; dragging: a size that comes on the way does not take the window off the pointer; edges: a half is pulled at its inner one alone, and one that is only touched changes nothing (+3) |
+| `tile-way-back` | maximised again too soon, a window forgets the size it had | keys: maximised again before the program has drawn its own size, it still has that to go back to |
+| `tile-limits` | a window that is too wide for its half runs off the screen | limits: a window that cannot be as large as its part keeps its title's buttons on the screen |
+| `tile-narrow` | a narrow window in the right half stands at the middle | limits: a window that cannot be as large as its part keeps its title's buttons on the screen |
+| `tile-centre` | a narrow maximised window stands in the corner | limits: a window that cannot be as large as its part keeps its title's buttons on the screen |
+| `half-outer` | a half is pulled at the edge of the screen | edges: a half is pulled at its inner one alone, and one that is only touched changes nothing |
+| `edge-touched` | touching an edge undoes a size on its way | edges: a half is pulled at its inner one alone, and one that is only touched changes nothing |
+| `drag-below` | a window taken by its lower border is far from the pointer | dragging: a maximised window taken by its lower border has its title under the pointer |
+| `list-area` | the list stays where it was when the panel comes | the panel comes while the list is there: the list is drawn where it belongs now, and nowhere else |
+| `tile-resize` | what is maximised keeps its size when the panel comes | the screen changes: what is maximised or in a half changes with it |
+| `tile-edge` | the top pixel of a maximised window resizes it | dragging: to an edge and let go, it takes that part; dragged away, it has its own size; hostile: keys, drags and clicks at random; no picture is stale and no window is lost |
+| `snap-on-way` | a window dragged to an edge has the size back that it had there | dragging: to an edge and let go, it takes that part; dragged away, it has its own size |
+| `snap-damage` | the preview stays on the screen | hostile: keys, drags and clicks at random; no picture is stale and no window is lost |
+| `double-slow` | two slow clicks are a double click | title: a double click fills the screen and gives the place back; two slow ones do not |
+| `double-far` | two clicks far apart are a double click | dragging: to an edge and let go, it takes that part; dragged away, it has its own size |
+| `tool-slide` | letting go beside a button works it | buttons: they work when let go on them, and not beside them |
+| `tool-hover-damage` | a button stays lit after the pointer leaves | hostile: keys, drags and clicks at random; no picture is stale and no window is lost |
+| `keys-leak` | a window sees the desktop's keys | Alt+Tab: the program left does not see Alt let go alone; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it; keys: Super with an arrow fills the screen or a half; Down gives the place back, and then minimises (+1) |
+| `keys-held` | with a button held a window sees the desktop's keys | keys: with a button held the desktop's keys do nothing, and no window sees them |
+| `switch-click` | a click on the list is one on what is below it | Alt+Tab: a click while the list is there ends it, and is for no window |
+| `switch-alt` | the program left sees Alt pressed and let go | Alt+Tab: the program left does not see Alt let go alone |
+| `switch-escape` | Escape takes the choice | Alt+Tab: the program left does not see Alt let go alone; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it |
+| `list-area-end` | the list stays where it was when the panel goes | the panel comes while the list is there: the list is drawn where it belongs now, and nowhere else |
+| `switch-gone` | a window that goes stays in the list | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen |
+| `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |
