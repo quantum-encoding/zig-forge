@@ -230,6 +230,14 @@ pub const Verdict = struct {
     islands: usize = 0,
 };
 
+/// What a field says. Of one that holds a secret only the placeholder: pages also keep what is typed
+/// in the attribute.
+pub fn fieldText(d: *const dom.Document, id: dom.NodeId) []const u8 {
+    const hint = d.attr(id, "placeholder") orelse "";
+    if (d.isSecret(id)) return hint;
+    return d.liveValue(id) orelse d.attr(id, "value") orelse hint;
+}
+
 pub fn judge(p: *const Page) Verdict {
     var v: Verdict = .{};
     var pictures: usize = 0;
@@ -300,4 +308,41 @@ test "page text cannot leave its quotes or hide anything" {
     try std.testing.expectEqualStrings("«\\u{1b}[31mred»", try quoted(a, "\x1b[31mred", 100));
     try std.testing.expectEqualStrings("«abc…»", try quoted(a, "abcdef", 3));
     try std.testing.expectEqualStrings("«\u{FFFD}x»", try quoted(a, "\xffx", 9));
+}
+
+test "a field tells what is in it, unless it is a secret or was one" {
+    const t = std.testing;
+    var arena = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var d = try dom.Document.init(arena.allocator());
+    d.heap = arena.allocator();
+    const Field = struct {
+        fn make(doc: *dom.Document, kind: []const u8, fills: []const u8) !dom.NodeId {
+            const id = try doc.createElement(.html, "input");
+            for ([_][2][]const u8{ .{ "value", "typed" }, .{ "placeholder", "hint" }, .{ "type", kind }, .{ "autocomplete", fills } }) |x| if (x[1].len > 0) try doc.setAttr(id, .none, x[0], x[1]);
+            return id;
+        }
+    };
+    for ([_][3][]const u8{
+        .{ "", "", "typed" },
+        .{ "email", "username", "typed" },
+        .{ "PassWord", "", "hint" },
+        .{ "hidden", "", "hint" },
+        .{ "text", "one-time-code", "hint" },
+        .{ "", "section-a Current-Password webauthn", "hint" },
+        .{ "", "new-password", "hint" },
+        .{ "tel", "billing cc-number", "hint" },
+    }) |x| {
+        const id = try Field.make(&d, x[0], x[1]);
+        try t.expectEqualStrings(x[2], fieldText(&d, id));
+        try d.setControlValue(id, "typed");
+        try t.expectEqualStrings(x[2], fieldText(&d, id));
+    }
+    // An eye that shows the password makes it a text.
+    for ([_][2][]const u8{ .{ "password", "" }, .{ "", "one-time-code" } }) |x| for ([_]bool{ false, true }) |gone| {
+        const id = try Field.make(&d, x[0], x[1]);
+        const name = if (x[0].len > 0) "type" else "autocomplete";
+        if (gone) _ = try d.removeAttr(id, .none, name) else try d.setAttr(id, .none, name, "text");
+        try t.expectEqualStrings("hint", fieldText(&d, id));
+    };
 }

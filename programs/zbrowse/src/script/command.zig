@@ -109,11 +109,17 @@ pub const Live = struct {
         l.steps = l.steps[1..];
         if (try l.do(text)) |why| {
             const a = l.arena.allocator();
-            try l.lines.append(a, .{ .level = .@"error", .line = 0, .text = try std.fmt.allocPrint(a, "Step \"{s}\" not done: {s}", .{ text, why }) });
+            try l.lines.append(a, .{ .level = .@"error", .line = 0, .text = try std.fmt.allocPrint(a, "Step \"{s}\" not done: {s}", .{ named(text), why }) });
             l.steps = &.{};
         }
         l.ahead_limit = l.ahead + l.ahead_ms;
         return true;
+    }
+
+    /// A step for an error line. What is typed may be a password, also after a misspelt `type`.
+    fn named(step: []const u8) []const u8 {
+        for ([_][]const u8{ "click ", "press ", "pick " }) |x| if (std.mem.startsWith(u8, step, x)) return step;
+        return step[0 .. std.mem.indexOfScalar(u8, step, ' ') orelse step.len];
     }
 
     /// Null when done, else why not.
@@ -291,4 +297,8 @@ pub fn reportJson(j: *std.json.Stringify, a: Allocator, live: ?*const Live) !voi
         try j.endObject();
     };
     try j.endArray();
+}
+
+test "a step is named without what it types" {
+    for ([_][2][]const u8{ .{ "click #a b", "click #a b" }, .{ "type hunter2 x", "type" }, .{ "typ hunter2", "typ" }, .{ "back", "back" } }) |x| try std.testing.expectEqualStrings(x[1], Live.named(x[0]));
 }
