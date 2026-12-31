@@ -1528,10 +1528,15 @@ pub const Iterator = struct {
 
     /// The next value, or null at the end. A throw means the iterator itself failed.
     pub fn next(it: *Iterator, rt: *Runtime) Error!?Value {
+        const r = try it.step(rt) orelse return null;
+        return try r.get(rt, rt.key(.value));
+    }
+
+    /// The next result, its value not read, or null at the end.
+    pub fn step(it: *Iterator, rt: *Runtime) Error!?*Object {
         const r = try rt.call(it.next_method, .{ .object = it.object }, &.{});
         if (r != .object) return rt.throwType("Iterator result {f} is not an object", .{rt.fmtValue(r)});
-        if (rt.toBoolean(try r.object.get(rt, rt.key(.done)))) return null;
-        return try r.object.get(rt, rt.key(.value));
+        return if (rt.toBoolean(try r.object.get(rt, rt.key(.done)))) null else r.object;
     }
 
     /// Drop temporary roots made since the iterator was opened; call once per iteration.

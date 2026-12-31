@@ -252,14 +252,15 @@ fn withResolvers(rt: *Runtime, c: *const Call) Error!Value {
 
 fn tryFn(rt: *Runtime, c: *const Call) Error!Value {
     if (c.this != .object) return rt.throwType("Promise.try called on non-object", .{});
-    const cap = try newCapability(rt, c.this);
-    if (rt.call(c.arg(0), .undefined, if (c.args.len > 1) c.args[1..] else &.{})) |x| {
-        _ = try rt.call(cap.resolve, .undefined, &.{x});
-    } else |e| {
+    const x = rt.call(c.arg(0), .undefined, if (c.args.len > 1) c.args[1..] else &.{}) catch |e| {
         if (e != error.Throw) return e;
-        _ = try rt.call(cap.reject, .undefined, &.{try rt.catchValue()});
-    }
-    return cap.promise;
+        const why = try rt.catchValue();
+        try rt.rootValue(why);
+        const cap = try newCapability(rt, c.this);
+        _ = try rt.call(cap.reject, .undefined, &.{why});
+        return cap.promise;
+    };
+    return promiseResolve(rt, c.this.object, x);
 }
 
 const Combinator = enum(u32) { all, all_settled, any, race };

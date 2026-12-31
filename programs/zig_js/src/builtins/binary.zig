@@ -777,7 +777,7 @@ fn outside(rt: *Runtime) Error {
 fn viewGetter(rt: *Runtime, c: *const Call) Error!Value {
     const d = try thisView(rt, c);
     if (c.native().magic == 0) return .{ .object = d.buffer };
-    const n = typed.viewLength(d) orelse return outside(rt);
+    const n = typed.viewLength(d) orelse return .zero;
     return .num(if (c.native().magic == 1) n else d.offset);
 }
 

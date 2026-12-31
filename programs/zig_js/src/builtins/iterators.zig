@@ -106,6 +106,7 @@ fn lazy(rt: *Runtime, c: *const Call) Error!Value {
         .take, .drop => {
             const n = rt.toNumber(c.arg(0)) catch |e| return refuse(rt, o, e);
             h.remaining = if (n != n) -1 else @trunc(n);
+            if (std.math.isFinite(n) and n > std.math.maxInt(u53)) return refuse(rt, o, rt.throwRange("{f} is too large", .{rt.fmtValue(c.arg(0))}));
             if (h.remaining < 0) return refuse(rt, o, rt.throwRange("{f} must be positive", .{rt.fmtValue(c.arg(0))}));
         },
         else => h.func = try callback(rt, c, o),
@@ -153,13 +154,14 @@ fn advance(rt: *Runtime, h: *Helper) Error!?Value {
             h.inner_next = .undefined;
             it.release(rt);
         }
-        const x = try it.next(rt) orelse return null;
         if (h.kind == .drop) {
-            if (h.remaining == 0) return x;
+            if (h.remaining == 0) return it.next(rt);
+            _ = try it.step(rt) orelse return null;
             h.remaining -= 1;
             it.release(rt);
             continue;
         }
+        const x = try it.next(rt) orelse return null;
         const r = rt.call(h.func, .undefined, &.{ x, .{ .number = h.counter } }) catch |e| return it.fail(rt, e);
         h.counter += 1;
         switch (h.kind) {
