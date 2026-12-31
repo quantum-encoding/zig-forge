@@ -38,6 +38,8 @@ MUTATIONS = [
      "replace": "    return color.premultiply(ch[0], ch[1], ch[2], @intFromFloat(@floor(a * 255)));"},
     {"id": "theme-scale-zero", "what": "a theme may set scale 0", "file": "src/theme.zig",
      "find": "            if (d.get(\"scale\")) |v| t.scale = try intIn(v, 1, 8);", "replace": "            if (d.get(\"scale\")) |v| t.scale = try intIn(v, 0, 8);"},
+    {"id": "late-unattached", "what": "a widget that comes into the tree after init never draws its changes", "file": "src/ui.zig",
+     "find": "        self.attach(self.root);\n", "replace": ""},
     {"id": "focus-back-forward", "what": "Shift+Tab moves forward", "file": "src/ui.zig",
      "find": "            (if (backwards) (i + n - 1) % n else (i + 1) % n)", "replace": "            (if (backwards) (i + 1) % n else (i + 1) % n)"},
     {"id": "focus-old-not-damaged", "what": "losing focus does not repaint the widget", "file": "src/ui.zig",

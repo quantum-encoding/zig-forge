@@ -78,8 +78,11 @@ pub const Ui = struct {
         self.relayout();
     }
 
-    /// Lay everything out again and damage the whole window.
+    /// Lay everything out again and damage the whole window. A widget that came into the tree after `init` belongs to
+    /// the window from here on: until then no change of its own is drawn.
     pub fn relayout(self: *Ui) void {
+        self.attach(self.root);
+        for (self.overlays[0..self.n_overlays]) |o| self.attach(o);
         self.root.layout(self, self.bounds());
         for (self.overlays[0..self.n_overlays]) |o| o.layout(self, o.node().bounds);
         self.damage(self.bounds());

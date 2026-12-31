@@ -102,6 +102,39 @@ test "question: it takes nothing before it begins, one password at a time, and a
     try expect(asked.submits == 2 and asked.cancels == 1);
 }
 
+test "question: what is typed and what comes of it are drawn, not only known" {
+    var asked: Asked = .{};
+    var q: Question = undefined;
+    try q.init(testing.allocator, zone, &asked, Asked.submit, Asked.cancel);
+    defer q.deinit();
+    q.ui.resize(Question.width, Question.height);
+    var s: [3]zr.Surface = undefined;
+    for (&s, 0..) |*x, i| {
+        errdefer for (s[0..i]) |*y| y.deinit(testing.allocator);
+        x.* = try zr.Surface.init(testing.allocator, Question.width, Question.height);
+    }
+    defer for (&s) |*x| x.deinit(testing.allocator);
+    const window, const full, const before = .{ s[0], s[1], s[2] };
+    _ = q.ui.paint(window);
+    q.begin();
+    for (0..5) |step| {
+        _ = q.ui.paint(window);
+        q.ui.paintAll(before);
+        switch (step) {
+            0 => type_(&q, "pw"),
+            1 => type_(&q, "\r"),
+            2 => q.refused(),
+            3 => q.wait(30),
+            else => type_(&q, "\t"),
+        }
+        _ = q.ui.paint(window);
+        q.ui.paintAll(full);
+        errdefer std.debug.print("step {d}\n", .{step});
+        // Only what changed was painted into the window, and something did.
+        try expect(window.eql(full) and !window.eql(before));
+    }
+}
+
 test "question: by the button for no" {
     var asked: Asked = .{};
     var q: Question = undefined;

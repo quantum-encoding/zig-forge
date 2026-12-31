@@ -153,6 +153,24 @@ test "property: damage-driven repaint equals full repaint under random input (sc
     try checkFrames(2, 12, 60);
 }
 
+test "a widget that comes into the tree after init draws its own changes" {
+    var first: w.Label = .{ .text = "Password" };
+    var late: w.Label = .{ .text = "" };
+    var both = [_]Widget{ first.widget(), late.widget() };
+    var root: w.Box = .{ .kids = both[0..1] };
+    var ui: zui.Ui = undefined;
+    try ui.init(testing.allocator, try zui.Theme.zinc(testing.allocator), root.widget());
+    defer ui.deinit();
+    root.kids = &both;
+    ui.resize(200, 80);
+    var s = try zr.Surface.init(testing.allocator, 200, 80);
+    defer s.deinit(testing.allocator);
+    _ = ui.paint(s);
+    try testing.expect(ui.dirty.isEmpty());
+    late.setText("Incorrect password.");
+    try testing.expect(!ui.dirty.isEmpty());
+}
+
 // ---- crispness --------------------------------------------------------------------------
 
 test "at scale 2 a 1-px border covers exactly two device columns" {
