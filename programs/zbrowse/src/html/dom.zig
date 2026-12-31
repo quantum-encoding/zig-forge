@@ -281,6 +281,8 @@ pub const Control = struct {
     checked: ?bool = null,
     /// `checked` was set by the user or a script, so the attribute counts no more.
     dirty: bool = false,
+    /// It was a password's or a like field once. A page that shows what is typed turns its type.
+    secret: bool = false,
     indeterminate: bool = false,
     /// A dialog opened with `showModal`.
     modal: bool = false,
@@ -560,8 +562,32 @@ pub const Document = struct {
         return @constCast(n.attrs);
     }
 
+    /// Whether a field holds what is only for the user and the page's server.
+    pub fn isSecret(d: *const Document, id: NodeId) bool {
+        if (!d.isHtml(id, .input) and !d.isHtml(id, .textarea)) return false;
+        if (d.controls.get(id)) |c| if (c.secret) return true;
+        const kind = d.attr(id, "type") orelse "";
+        return std.ascii.eqlIgnoreCase(kind, "hidden") or d.asksSecret(id);
+    }
+
+    fn asksSecret(d: *const Document, id: NodeId) bool {
+        if (std.ascii.eqlIgnoreCase(d.attr(id, "type") orelse "", "password")) return true;
+        var it = std.mem.tokenizeAny(u8, d.attr(id, "autocomplete") orelse "", " \t\n\r\x0c");
+        while (it.next()) |t| for ([_][]const u8{ "current-password", "new-password", "one-time-code", "cc-number", "cc-csc" }) |x| {
+            if (std.ascii.eqlIgnoreCase(t, x)) return true;
+        };
+        return false;
+    }
+
+    /// An attribute that says what a field is for changes: what was secret stays so.
+    fn keepSecret(d: *Document, id: NodeId, ns: AttrNs, name: []const u8) Error!void {
+        if (ns != .none or !std.mem.eql(u8, name, "type") and !std.mem.eql(u8, name, "autocomplete")) return;
+        if ((d.isHtml(id, .input) or d.isHtml(id, .textarea)) and d.asksSecret(id)) (try d.control(id)).secret = true;
+    }
+
     pub fn setAttr(d: *Document, id: NodeId, ns: AttrNs, name: []const u8, value: []const u8) Error!void {
         const h = d.heap.?;
+        try d.keepSecret(id, ns, name);
         if (ns == .none and std.mem.eql(u8, name, "autofocus")) d.has_autofocus = true;
         const v = try h.dupe(u8, value);
         errdefer h.free(v);
@@ -600,6 +626,7 @@ pub const Document = struct {
         const at = for (n.attrs, 0..) |a, i| {
             if (a.ns == ns and std.mem.eql(u8, a.name, name)) break i;
         } else return false;
+        try d.keepSecret(id, ns, name);
         const list = try h.alloc(Attr, n.attrs.len - 1);
         @memcpy(list[0..at], n.attrs[0..at]);
         @memcpy(list[at..], n.attrs[at + 1 ..]);

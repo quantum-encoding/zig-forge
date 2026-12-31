@@ -36,7 +36,8 @@ zbrowse check dist                                        # 5. until exit 0
 - Keep the picture from before a change: `diff` takes a PNG on either side. Two folders or two
   addresses also get a list of the elements that changed.
 - Something looks wrong: `zbrowse tree dist --element ".card"` gives boxes and computed styles
-  for a few hundred characters instead of a picture.
+  for a few hundred characters instead of a picture. What is in a password field, or one for a
+  one-time code or a card number, is left out.
 - Go by the exit code: 0 fine, 1 found something, 2 wrong use, 3 did not load, **4 cannot be
   judged**. 4 is never a pass: the page is built by JavaScript or blank, and pictures of it carry a
   red stamp. Try again with `--scripts`; if it is still 4, use a real browser.
