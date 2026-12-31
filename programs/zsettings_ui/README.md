@@ -19,7 +19,9 @@ python3 -I tools/mutate.py <zig> <empty dir>   # MUTATIONS.md
 ## Pages
 
 - **Date and time**: the date, the time and the zone, and the clock in 24 or 12 hours.
+- **Display**: how large everything is drawn: as it suits the screen, or 100, 200 or 300 percent.
 - **Sound**: whether a device that is plugged in or pulled out is heard.
+- **Network**: each card's address, or that it is not connected; the gateway and the DNS server.
 - **Disks**: each one that is mounted, how much is free, and a bar that is red from nine tenths on.
 - **About**: version, architecture, processor, memory, uptime.
 
@@ -34,3 +36,6 @@ it, for other programs of the desktop too. A line it does not know stays as it i
 |---|---|
 | `clock` | `24h`, `12h` |
 | `plug-sounds` | `yes`, `no` |
+| `display-scale` | `auto`, `1`, `2`, `3`; anything else is `auto` |
+
+`prefs.fitting` is the scale to use on a screen: the wanted one, or the largest below it that leaves 640 by 400.

@@ -17,6 +17,9 @@ pub const System = struct {
         .meminfo = "MemTotal:       16000000 kB\nMemAvailable:   12000000 kB\n",
         .uptime = "12345.67 0.00\n",
         .mounts = "/dev/sda2 / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/sdb1 /media/old\\040disk vfat rw 0 0\n",
+        .cards = &.{ .{ .name = "eth0", .linked = true, .address = .{ 192, 168, 1, 20 }, .mask = .{ 255, 255, 255, 0 } }, .{ .name = "eth1", .linked = false } },
+        .routes = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+        .name_servers = "nameserver 192.168.1.1\n",
         // 31 December 2026, 21:05:09 UTC.
         .unix = 1798751109,
         .ahead = 3600,
@@ -40,6 +43,7 @@ pub const System = struct {
         // Its own copy each time, as from a file: one that is kept too long is found out.
         f.prefs = if (d.unread) null else a.dupe(u8, d.file[0..d.len]) catch null;
         f.mounts = a.dupe(u8, f.mounts) catch "";
+        f.cards = a.dupe(s.window.Card, f.cards) catch &.{};
         return f;
     }
     fn room(_: *anyopaque, folder: []const u8) ?s.window.Room {
@@ -80,7 +84,16 @@ test "pages: by keys and by clicks, and what each says" {
     try eq("22:05", d.value("Time"));
     try eq("UTC+01:00", d.value("Time zone"));
     d.key(sym.down);
+    try expect(d.win.page == .display);
+    try eq("100%", d.value("Current scale"));
+    d.key(sym.down);
     try expect(d.win.page == .sound and d.win.sheet.lines.len == 0);
+    d.key(sym.down);
+    try expect(d.win.page == .network);
+    try eq("192.168.1.20/24", d.value("eth0"));
+    try eq("Not connected", d.value("eth1"));
+    try eq("192.168.1.1", d.value("Gateway"));
+    try eq("192.168.1.1", d.value("DNS server"));
     d.key(sym.down);
     try expect(d.win.page == .disks);
     try eq("380 GB free of 500 GB, ext4", d.value("/"));
@@ -88,7 +101,7 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.sheet.lines.len == 2);
     try testing.expectEqual(@as(?u16, 240), d.win.sheet.lines[0].share);
     const b = d.win.pages.node.bounds;
-    d.click(b.x + 20, b.y + 10 + 3 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
+    d.click(b.x + 20, b.y + 10 + 5 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
     try expect(d.win.page == .about);
     try eq("0.10.0", d.value("Zigix version"));
     try eq("x86_64", d.value("Architecture"));
@@ -120,6 +133,67 @@ test "device sounds: on unless the file says otherwise, and the clock's line sta
     try expect(d.win.sounds.at == 1);
     d.key(sym.left);
     try eq("clock = 12h\nplug-sounds = yes\n", d.file[0..d.len]);
+}
+
+test "network: what is not known is said, or left out" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.facts.routes = "";
+    d.facts.name_servers = "";
+    d.win.tick();
+    d.win.open(.network);
+    try expect(d.win.sheet.lines.len == 2);
+    const a: s.info.Address = .{ 10, 0, 2, 15 };
+    const Case = struct { s.window.Card, []const u8 };
+    for ([_]Case{
+        .{ .{ .name = "a" }, "Unavailable" },
+        .{ .{ .name = "a", .linked = true }, "No address" },
+        .{ .{ .name = "a", .address = a }, "10.0.2.15" },
+        .{ .{ .name = "a", .address = a, .mask = .{ 255, 0, 255, 0 } }, "10.0.2.15" },
+        .{ .{ .name = "a", .linked = true, .address = a, .mask = .{ 255, 255, 240, 0 } }, "10.0.2.15/20" },
+        .{ .{ .name = "a", .linked = false, .address = a }, "Not connected" },
+    }) |c| {
+        d.facts.cards = &.{c[0]};
+        d.win.tick();
+        try eq(c[1], d.value("a"));
+    }
+    d.facts.cards = &.{};
+    d.win.tick();
+    try eq("Unavailable", d.value("Network cards"));
+}
+
+test "device sounds: no control where nothing makes them" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.facts.sounds = false;
+    d.win.tick();
+    d.win.open(.sound);
+    try eq("Not installed", d.value("Device sounds"));
+    try expect(d.win.body.kids.len == 2);
+}
+
+test "display scale: in the user's file, and by the file" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.win.open(.display);
+    try expect(d.win.scale.at == 0);
+    for ([_]struct { usize, []const u8 }{ .{ 3, "3" }, .{ 1, "1" }, .{ 2, "2" }, .{ 0, "auto" } }) |c| {
+        const r = d.win.scale.place(&d.win.ui, c[0]);
+        d.click(r.x + 4, r.y + 4);
+        var b: [40]u8 = undefined;
+        try eq(try std.fmt.bufPrint(&b, "display-scale = {s}\n", .{c[1]}), d.file[0..d.len]);
+        try expect(d.win.scale.at == c[0]);
+        // All of it is on the page.
+        try expect(r.right() <= d.win.body.node.bounds.right());
+    }
+    for ([_][]const u8{ "0", "4", "2x", "", "-1", "200%" }) |v| {
+        d.len = (try std.fmt.bufPrint(&d.file, "display-scale = {s}\n", .{v})).len;
+        d.win.tick();
+        try expect(d.win.scale.at == 0);
+    }
 }
 
 test "time: another day by the zone, west of Greenwich, and a clock that was never set" {
@@ -213,14 +287,14 @@ test "hostile: keys, clicks and odd facts at random; every picture is whole" {
     d.win.ui.paintAll(part);
     const keys = [_]u32{ sym.up, sym.down, sym.left, sym.right, sym.tab, sym.@"return", sym.escape };
     var junk: [300]u8 = undefined;
-    for (0..600) |i| {
+    for (0..3000) |i| {
         switch (r.uintLessThan(u8, 5)) {
             0, 1 => d.key(keys[r.uintLessThan(usize, keys.len)]),
             2 => d.click(r.uintLessThan(u16, 680), r.uintLessThan(u16, 440)),
             3 => {
                 const n = r.uintLessThan(usize, junk.len);
                 for (junk[0..n]) |*c| c.* = "/dev/ \n\\0479\x1b\xff:=("[r.uintLessThan(usize, 18)];
-                inline for (.{ "version", "cpuinfo", "meminfo", "uptime", "mounts" }) |name| if (r.boolean()) {
+                inline for (.{ "version", "cpuinfo", "meminfo", "uptime", "mounts", "routes", "name_servers" }) |name| if (r.boolean()) {
                     @field(d.facts, name) = junk[0..n];
                 };
                 d.facts.unix = r.int(i40);
@@ -241,5 +315,5 @@ test "hostile: keys, clicks and odd facts at random; every picture is whole" {
             };
         }
     }
-    try expect(d.saved > 0);
+    try expect(d.saved > 3);
 }

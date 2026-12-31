@@ -77,3 +77,46 @@ fn unescape(buf: []u8, s: []const u8) ?[]const u8 {
     }
     return buf[0..n];
 }
+
+pub const Address = [4]u8;
+
+/// Where what is for no network of its own goes, by the text of /proc/net/route. Its numbers are those of the
+/// addresses' bytes read as this machine's own, which is little-endian.
+pub fn gateway(routes: []const u8) ?Address {
+    var lines = std.mem.tokenizeScalar(u8, routes, '\n');
+    while (lines.next()) |l| {
+        var it = std.mem.tokenizeAny(u8, l, " \t");
+        _ = it.next() orelse continue;
+        const to = hex(it.next()) orelse continue;
+        const by = hex(it.next()) orelse continue;
+        const flags = std.fmt.parseInt(u16, it.next() orelse continue, 16) catch continue;
+        // RTF_UP and RTF_GATEWAY.
+        if (to != 0 or flags & 3 != 3) continue;
+        var a: Address = undefined;
+        std.mem.writeInt(u32, &a, by, .little);
+        return a;
+    }
+    return null;
+}
+
+fn hex(text: ?[]const u8) ?u32 {
+    const t = text orelse return null;
+    return if (t.len == 8) std.fmt.parseInt(u32, t, 16) catch null else null;
+}
+
+/// The first name server in a text as resolv.conf(5) has it.
+pub fn nameServer(text: []const u8) ?[]const u8 {
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        var it = std.mem.tokenizeAny(u8, l, " \t\r");
+        if (std.mem.eql(u8, it.next() orelse continue, "nameserver")) return it.next() orelse continue;
+    }
+    return null;
+}
+
+/// How many bits of the mask are the network's; null if they are not the first ones.
+pub fn prefix(mask: Address) ?u6 {
+    const m = std.mem.readInt(u32, &mask, .big);
+    const n = @clz(~m);
+    return if (@popCount(m) == n) n else null;
+}

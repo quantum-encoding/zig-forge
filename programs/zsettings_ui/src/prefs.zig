@@ -11,6 +11,7 @@ pub const max = 16 << 10;
 pub const Name = enum {
     clock,
     @"plug-sounds",
+    @"display-scale",
 };
 
 pub const Clock = enum { h24, h12 };
@@ -23,6 +24,19 @@ pub fn clock(text: []const u8) Clock {
 /// Whether a device that comes or goes is heard. Yes without the line; anything but a plain yes is no.
 pub fn plugSounds(text: []const u8) bool {
     return std.mem.eql(u8, get(text, .@"plug-sounds") orelse return true, "yes");
+}
+
+/// How many times larger everything is drawn: 1, 2 or 3. Null: as it suits the screen.
+pub fn scale(text: []const u8) ?u8 {
+    const v = get(text, .@"display-scale") orelse return null;
+    return if (v.len == 1 and v[0] >= '1' and v[0] <= '3') v[0] - '0' else null;
+}
+
+/// `wanted`, or the largest below it that leaves room on a screen of this size to undo it in.
+pub fn fitting(wanted: u8, width: u32, height: u32) u8 {
+    var s = wanted;
+    while (s > 1 and (width / s < 640 or height / s < 400)) s -= 1;
+    return s;
 }
 
 /// The value in the last line that has the name; null without one.

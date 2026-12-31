@@ -7,7 +7,7 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 16 mutations, 16 red.
+Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -16,7 +16,7 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 16 mutations, 16 red.
 | `mount-spelled` | a folder's name stays spelled | goldens: each page, and a setting that was not saved; mounts: disks alone, each once, with the folder's name as it is; pages: by keys and by clicks, and what each says |
 | `version-any` | any text is taken for a version | version: number and machine, and nothing from another text |
 | `prefs-lost` | what else is in the file is lost | a settings file that could not be read, or would be too long to be read again, stays as it is; device sounds: on unless the file says otherwise, and the clock's line stays; settings: read, and set without touching what else is there (+1) |
-| `prefs-twice` | a setting is added, not replaced | a settings file that could not be read, or would be too long to be read again, stays as it is; device sounds: on unless the file says otherwise, and the clock's line stays; settings: read, and set without touching what else is there (+1) |
+| `prefs-twice` | a setting is added, not replaced | a settings file that could not be read, or would be too long to be read again, stays as it is; device sounds: on unless the file says otherwise, and the clock's line stays; display scale: in the user's file, and by the file (+2) |
 | `noon-am` | noon is in the morning | the time of day, in 24 hours and in 12 |
 | `midnight-0` | midnight is 0:00 AM | the time of day, in 24 hours and in 12 |
 | `full-calm` | a full disk looks as any | goldens: each page, and a setting that was not saved |
@@ -25,5 +25,14 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 16 mutations, 16 red.
 | `unsaved-silent` | a setting that was not saved is not told of | a settings file that could not be read, or would be too long to be read again, stays as it is; goldens: each page, and a setting that was not saved; the clock's format: kept in the user's file, beside what else is there, and shown at once |
 | `unread-lost` | one setting is written over a file that could not be read | a settings file that could not be read, or would be too long to be read again, stays as it is |
 | `too-long` | the file grows until it cannot be read | a settings file that could not be read, or would be too long to be read again, stays as it is |
+| `gate-down` | a route that is not in use is the gateway | network: the gateway, the name server and the mask, as Linux writes them |
+| `gate-net` | a network's own route is the gateway | network: the gateway, the name server and the mask, as Linux writes them |
+| `gate-turned` | the gateway's numbers are the other way round | goldens: each page, and a setting that was not saved; network: the gateway, the name server and the mask, as Linux writes them; pages: by keys and by clicks, and what each says |
+| `mask-holes` | any mask is a length | network: the gateway, the name server and the mask, as Linux writes them; network: what is not known is said, or left out |
+| `cable-out` | a card with no cable looks connected | goldens: each page, and a setting that was not saved; network: what is not known is said, or left out; pages: by keys and by clicks, and what each says |
+| `sound-none` | a switch for sounds that nothing makes | device sounds: no control where nothing makes them |
+| `scale-any` | any number is a scale | display scale: in the user's file, and by the file |
+| `scale-narrow` | a scale leaves no room across | a scale leaves room on the screen, whatever is asked for |
+| `scale-low` | a scale leaves no room from top to bottom | a scale leaves room on the screen, whatever is asked for |
 | `zone-west` | west of Greenwich is east | time: another day by the zone, west of Greenwich, and a clock that was never set |
 | `used-free` | the bar shows what is free | goldens: each page, and a setting that was not saved; pages: by keys and by clicks, and what each says |

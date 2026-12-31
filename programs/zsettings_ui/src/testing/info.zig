@@ -100,3 +100,22 @@ test "the time of day, in 24 hours and in 12" {
         try eq(c[2], s.prefs.time(&b, .h12, c[0]));
     }
 }
+
+test "a scale leaves room on the screen, whatever is asked for" {
+    const Case = struct { u8, u32, u32, u8 };
+    for ([_]Case{
+        .{ 3, 3840, 2160, 3 }, .{ 3, 1920, 1200, 3 }, .{ 3, 1920, 1080, 2 }, .{ 3, 1280, 800, 2 }, .{ 2, 1279, 800, 1 },
+        .{ 2, 1280, 799, 1 },  .{ 1, 320, 200, 1 },   .{ 3, 0, 0, 1 },
+    }) |c| try testing.expectEqual(c[3], s.prefs.fitting(c[0], c[1], c[2]));
+}
+
+test "network: the gateway, the name server and the mask, as Linux writes them" {
+    const head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    // 10.0.2.2, after the network's own row, which has no gateway.
+    try testing.expectEqual(s.info.Address{ 10, 0, 2, 2 }, s.info.gateway(head ++ "eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\neth0\t00000000\t0202000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n").?);
+    for ([_][]const u8{ "", head, "eth0\t00000000\t00000000\t0001\n", "eth0\t00000000\t0202000A\t0002\n", "eth0\t0000A8C0\t0202000A\t0003\n", "eth0\t00000000\t2\t0003\n", "eth0\t00000000\n" }) |t| try testing.expectEqual(null, s.info.gateway(t));
+    try eq("9.9.9.9", s.info.nameServer("# nameserver 1.1.1.1\nsearch x\nnameserver\nnameserver\t9.9.9.9\nnameserver 8.8.8.8\n").?);
+    for ([_][]const u8{ "", "nameserver", "nameservers 1.1.1.1" }) |t| try testing.expectEqual(null, s.info.nameServer(t));
+    try expect(s.info.prefix(.{ 255, 255, 255, 0 }) == 24 and s.info.prefix(.{ 0, 0, 0, 0 }) == 0 and s.info.prefix(.{ 255, 255, 255, 255 }) == 32);
+    try expect(s.info.prefix(.{ 255, 0, 255, 0 }) == null and s.info.prefix(.{ 0, 255, 0, 0 }) == null);
+}
