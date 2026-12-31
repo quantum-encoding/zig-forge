@@ -4,8 +4,8 @@ Run on 25 Dec 2026, on Linux (x86_64) with the forge's Zig 0.17.0-p2:
 
 | Run | Result | Judged by |
 |---|---|---|
-| `zig build test` | 187 of 187 on Linux (26 Dec), from a fresh cache; elsewhere the 8 about `/dev/trial` and `/proc` are skipped | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 64 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, full disks, configuration that is due, power cuts, 400 random lives of a machine, 20,000 fuzz rounds; and an auditor's |
-| `tools/tuf-conformance.sh WORKDIR` | 119 of 119 | theupdateframework/tuf-conformance v2.5.0 |
+| `zig build test` | 206 of 206 on Linux (31 Dec), from a fresh cache; elsewhere the 8 about `/dev/trial` and `/proc` are skipped | RFC 8032 section 7.1 vectors; OpenSSL's signature over CPython's canonical JSON; a GNU tar 1.35 archive; 64 hostile archives by CPython; semver.org's precedence examples; ext2 and ext4 images by e2fsprogs. The rest are zpkg's own tests: client, edge cases, single rules, full disks, configuration that is due, power cuts, 400 random lives of a machine, 20,000 fuzz rounds; and an auditor's |
+| `tools/tuf-conformance.sh WORKDIR` | 119 of 119 (31 Dec) | theupdateframework/tuf-conformance v2.5.0 |
 | `tools/end-to-end.py WORKDIR OPENSSL GNU_TAR` | 78 of 78 as a user, 77 of 77 as root (26 Dec) | OpenSSL verifies the signatures, GNU tar reads and rewrites the packages; over HTTP on the loopback; a tmpfs without blocks or without inodes |
 | `zig build fuzz -- 120` | 2,151,000 rounds, clean | No panic, no leak, nothing written outside: archives, manifests, root metadata, JSON, keys, versions, dates, link targets, state slots, disk images |
 | `tools/lives.py`, an auditor's | 80,145 lives, and 121,201 of one configuration file, clean (26 Dec, `199fd7b6`) | A disk of blocks that writes out of order, and a second implementation of what may be deleted |
