@@ -25,6 +25,8 @@ pub const System = struct {
     devices: usize = 0,
     /// Or these processors, and no more.
     cores: []const m.sample.Core = &.{},
+    /// Or one disk and one card of this name.
+    device: []const u8 = "",
     at: u64 = 1,
     x: std.Random.DefaultPrng = .init(1),
 
@@ -46,6 +48,13 @@ pub const System = struct {
             out.at = s.at;
             out.vitals_at = s.at;
             out.cores = out.arena.allocator().dupe(m.sample.Core, s.cores) catch return;
+        }
+        if (s.device.len > 0) {
+            out.at = s.at;
+            out.vitals_at = s.at;
+            const b = out.arena.allocator();
+            out.disks = b.dupe(m.proc.Disk, &.{.{ .name = s.device, .reads = 1, .read = 1, .writes = 1, .written = 1, .busy = 1 }}) catch return;
+            out.cards = b.dupe(m.proc.Card, &.{.{ .name = s.device, .received = 1, .frames_in = 1, .sent = 1, .frames_out = 1, .errors = 0, .dropped = 0 }}) catch return;
         }
         if (s.devices == 0) return;
         const a = out.arena.allocator();
@@ -256,6 +265,66 @@ test "describe: the list is told as it is drawn: a name with what would not show
     try expect(std.mem.indexOf(u8, &memory, "Reserved") != null);
 }
 
+/// Which thing has the name that is tried.
+const Named = enum { program, owner, device };
+
+/// The window's `page` with one thing called `name`, drawn and told.
+fn named(what: Named, page: m.tabs.Page, name: []const u8, out: *zr.Surface, memory: *align(8) [zui.elements.size]u8) !void {
+    var s: System = undefined;
+    var list = programs[0..4].*;
+    switch (what) {
+        .program => list[2].name = name,
+        .owner => list[2].owner = name,
+        .device => {},
+    }
+    try s.init(testing.allocator, 1000, &list, null);
+    defer s.win.deinit();
+    if (what == .device) s.device = name;
+    s.win.open(page);
+    for (0..3) |_| {
+        s.at += std.time.ns_per_s;
+        s.win.tick();
+    }
+    s.win.ui.paintAll(out.*);
+    @memset(memory, 0);
+    zui.describe.window(&s.win.ui, memory);
+}
+
+test "names of programs, owners and devices: what does not show is spelled out, drawn and told" {
+    const a = testing.allocator;
+    const Row = struct { Named, m.tabs.Page, bool };
+    for ([_]Row{
+        .{ .program, .programs, true }, .{ .owner, .programs, true },    .{ .device, .disks, true },
+        .{ .device, .network, true },   .{ .program, .overview, false },
+    }) |row| {
+        errdefer std.debug.print("{t} on {t}\n", .{ row[0], row[1] });
+        var memory: [zui.elements.size]u8 align(8) = undefined;
+        var one = try zr.Surface.init(a, 720, 480);
+        defer one.deinit(a);
+        var other = try zr.Surface.init(a, 720, 480);
+        defer other.deinit(a);
+        // Two that look the same unless they are spelled out.
+        try named(row[0], row[1], "a\x16b", &one, &memory);
+        try expect((std.mem.indexOf(u8, &memory, "a\\x16b") != null) == row[2]);
+        try expect(std.mem.indexOf(u8, &memory, "a\x16b") == null);
+        try named(row[0], row[1], "a\x19b", &other, &memory);
+        try expect(!one.eql(other));
+    }
+}
+
+test "the line below: a program and an owner by names that are safe" {
+    var s: System = undefined;
+    var list = programs;
+    list[6].owner = "b\x1b[2Job";
+    try s.init(testing.allocator, 1000, &list, null);
+    defer s.win.deinit();
+    for (s.win.list.rows, 0..) |p, i| {
+        s.win.list.select(i);
+        if (p.pid == 60) try eq("a\\x1B[31mb, number 60", s.win.status.text);
+        if (p.pid == 70) try eq("Only b\\x1B[2Job can end this.", s.win.status.text);
+    }
+}
+
 test "sorting by a click on a head, and the selection stays with its program" {
     var s: System = undefined;
     try s.init(testing.allocator, 1000, &programs, null);
@@ -354,7 +423,7 @@ test "pages by key and by click; nothing is ended where no program is seen" {
     s.win.list.select(0);
     for (0..5) |i| {
         s.key('1' + @as(u32, @intCast(i)));
-        try testing.expectEqual(i, @intFromEnum(s.win.tabs.page));
+        try testing.expectEqual(i, @backingInt(s.win.tabs.page));
         s.key(sym.delete);
         try expect(!s.asks());
     }

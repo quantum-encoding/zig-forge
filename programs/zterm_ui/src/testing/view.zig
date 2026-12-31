@@ -335,6 +335,15 @@ test "a folder the shell could not begin in is told of, and its name does nothin
     }
 }
 
+test "the folder a shell begins in instead is told of, and its name does nothing" {
+    var t: T = undefined;
+    try t.init(100, 6);
+    defer t.deinit();
+    t.win.notOpened("/x", "not there", "/a/\x1b[2J");
+    const line = "zterm: cannot open /x: not there. Using /a/\\x1B[2J";
+    for (0..100) |col| try testing.expectEqual(if (col < line.len) @as(u21, line[col]) else ' ', t.win.view.term.grid.getCellConst(0, @intCast(col)).char);
+}
+
 test "a title is told once, clean" {
     var t: T = undefined;
     try t.init(80, 24);
