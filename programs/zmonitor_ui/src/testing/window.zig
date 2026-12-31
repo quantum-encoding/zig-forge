@@ -245,6 +245,17 @@ test "shares: of the time between two samples, of one processor; what is not cou
     try expect(!s.win.list.has_cpu and s.win.past.all.last() == null);
 }
 
+test "describe: the list is told as it is drawn: a name with what would not show spelled out, and memory that is only reserved" {
+    var s: System = undefined;
+    try s.init(testing.allocator, 1000, &programs, null);
+    defer s.win.deinit();
+    var memory: [zui.elements.size]u8 align(8) = undefined;
+    zui.describe.window(&s.win.ui, &memory);
+    try expect(std.mem.indexOf(u8, &memory, "a\\x1B[31mb") != null);
+    try expect(std.mem.indexOf(u8, &memory, "\x1b[31m") == null);
+    try expect(std.mem.indexOf(u8, &memory, "Reserved") != null);
+}
+
 test "sorting by a click on a head, and the selection stays with its program" {
     var s: System = undefined;
     try s.init(testing.allocator, 1000, &programs, null);
