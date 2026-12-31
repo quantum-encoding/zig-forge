@@ -302,4 +302,11 @@ python3 -I tools/bench/bench.py --runs 5 --octane <octane dir> zig-out/bin/zig-j
 
 `src/unicode_tables.zig` and `src/unicode.bin` are generated from the Unicode Character
 Database 17.0.0 by `tools/gen_unicode.py`, which refuses input whose sha256 differs from the
-list it carries. Unicode data is under the licence in `UNICODE-LICENSE.txt`.
+list it carries.
+
+The names, symbols and patterns in `src/intl` were typed by hand, not generated from a CLDR file,
+and then corrected against what ICU answers, so they say what CLDR's English says.
+`src/intl/anchors.txt` is the output of ICU 79 with CLDR 49 data, taken through Node.
+
+All of this counts as Unicode data here, under the licence in `UNICODE-LICENSE.txt`.
+`src/intl/zones.txt` comes from the IANA time zone database, which is in the public domain.
