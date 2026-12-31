@@ -51,10 +51,14 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
 - A window's first `configure` is 0×0: the client picks its size. After that the size changes
   only through a configure, one outstanding at a time; the edge opposite the dragged one stays.
 - A click focuses and raises. A new window takes the focus and the top only from nobody or from
-  its own client; otherwise it opens under the focused window. It is placed where it covers least.
+  its own client; otherwise it opens under the focused window. It is placed where it covers least. One
+  that is larger than the display is told a size that fits, and its title's buttons are on the display.
 - Clipboard and raise requests need the focus and the serial of a key or button event the client
   received in the last 5 seconds. Pointer enter and leave do not count. One without is ignored,
   not an error: focus may have moved while it was on its way.
+- The display and the inputs can be given to another program of the seat: `pause` tells the clients that every
+  key and button is up, `Gpu.letGo` gives the buffers back, and until `goOn` nothing is drawn, typed or told.
+  A key that is held at `goOn` is nobody's until it was let go.
 - A release goes only to the window that saw the press. `focus_out` means every key is up.
 - Double click on a title, its button, Super+Up or dragging to the top edge maximises a window;
   Super+Left, Super+Right or dragging to a side puts it in that half. Super+Down, or dragging it

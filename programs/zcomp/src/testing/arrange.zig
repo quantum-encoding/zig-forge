@@ -640,6 +640,50 @@ test "the screen changes: what is maximised or in a half changes with it" {
     try expectEqual(zr.Rect.init(320, 0, 320, 448), t.outer(2));
 }
 
+test "a new window that is larger than the display is made to fit, and its close button can be reached" {
+    const Case = struct { w: u32, h: u32, min: u32, fits_w: u32, fits_h: u32 };
+    // The display is 640 by 480; a window has a border of 1 and a title bar of 28.
+    for ([_]Case{
+        .{ .w = 900, .h = 700, .min = 0, .fits_w = 638, .fits_h = 450 },
+        .{ .w = 900, .h = 100, .min = 0, .fits_w = 638, .fits_h = 100 },
+        .{ .w = 100, .h = 700, .min = 0, .fits_w = 100, .fits_h = 450 },
+        .{ .w = 639, .h = 100, .min = 0, .fits_w = 638, .fits_h = 100 },
+        // It cannot be as small.
+        .{ .w = 900, .h = 100, .min = 700, .fits_w = 700, .fits_h = 100 },
+    }) |x| {
+        var w: world.World = undefined;
+        try w.init(.{});
+        defer w.deinit();
+        const a = try w.peer();
+        try a.send(0, .{ .window_create = .{ .new_id = 1 } });
+        if (x.min != 0) try a.send(1, .{ .set_min_size = .{ .width = x.min, .height = 50 } });
+        _ = try a.createBuffer(101, x.w, x.h, .xrgb8888);
+        try a.ack(1);
+        try a.show(1, 101, .{ .x = 0, .y = 0, .width = @intCast(x.w), .height = @intCast(x.h) });
+        try w.step();
+        const told = try a.last(.configure);
+        try testing.expect(told.width == x.fits_w and told.height == x.fits_h);
+        try a.ackCommit(1, told.width, told.height);
+        for (0..2) |_| try w.step();
+        const all = w.comp.chrome.outer(a.win(1).content());
+        try testing.expect(all.right() <= 640 and all.y >= 0 and (all.x >= 0 or x.min != 0) and all.bottom() <= 480);
+        try w.expectWhole();
+        w.clearLogs();
+        const close = w.comp.chrome.closeButton(a.win(1).content());
+        try w.click(close.x + 14, close.y + 14);
+        try testing.expect(a.count(.close) == 1 or a.win(1).unresponsive);
+    }
+    // One that fits is left as it is.
+    var w: world.World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const a = try w.peer();
+    _ = try a.window(1, 638, 450, 0xff112233);
+    const n = a.count(.configure);
+    try w.step();
+    try testing.expectEqual(n, a.count(.configure));
+}
+
 test "hostile: keys, drags and clicks at random; no picture is stale and no window is lost" {
     var prng = std.Random.DefaultPrng.init(11);
     const r = prng.random();

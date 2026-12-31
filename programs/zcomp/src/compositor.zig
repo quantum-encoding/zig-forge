@@ -324,6 +324,10 @@ pub const Compositor = struct {
     frames: u64 = 0,
     /// The backend is gone; the process should exit.
     lost: bool = false,
+    /// Between `pause` and `goOn`.
+    paused: bool = false,
+    /// What was held down at `goOn`: nobody's until it has been let go.
+    ignored: input_mod.KeySet = .{},
 
     pub fn init(allocator: std.mem.Allocator, platform: Platform, backend: Backend, opts: Options) !Compositor {
         var c = Compositor{
@@ -361,6 +365,7 @@ pub const Compositor = struct {
     /// The window with this `number`, above the others and with the keyboard: for the process that runs
     /// this. A client has no way to ask for it. False: there is no such window, or it shows nothing.
     pub fn activate(c: *Compositor, number: u32) bool {
+        if (c.paused) return false;
         for (c.stack.items) |w| if (w.number == number and w.dock == null and w.mapped() and !w.client.doomed) {
             // A program that is still starting does not take it away again.
             c.launch = null;
@@ -376,12 +381,68 @@ pub const Compositor = struct {
     /// version that cannot tell. A window over it, or the panel, is not taken into account, nor does
     /// the client know of it: whoever asks has to leave out what is covered.
     pub fn describe(c: *Compositor, number: u32, fd: zwp.Fd) bool {
-        for (c.stack.items) |w| if (w.number == number and w.shown() and !w.client.doomed and w.tells()) {
+        if (!c.paused) for (c.stack.items) |w| if (w.number == number and w.shown() and !w.client.doomed and w.tells()) {
             c.sendFd(w.client, w.id, .describe, fd);
             return true;
         };
         c.platform.close(fd);
         return false;
+    }
+
+    /// The display and the inputs are somebody else's until `goOn`: another program of the seat asks something.
+    /// The clients are told that every key and button is up, and run on; what they draw is kept for later. Until
+    /// then the backend is not called, but for its size.
+    pub fn pause(c: *Compositor, now: u64) void {
+        defer c.sweep();
+        if (c.paused) return;
+        _ = c.endSwitch(false);
+        switch (c.grab) {
+            .client => |w| {
+                // Let go far outside of it: over a button of the client's it would be a click.
+                const away = -(1 << 24);
+                c.send(w.client, w.id, .{ .pointer_motion = .{ .x = away, .y = away } });
+                for (0..input_mod.key_count) |code| if (c.buttons.isSet(@intCast(code))) {
+                    const serial = c.nextSerial();
+                    remember(w.client, serial, now);
+                    c.send(w.client, w.id, .{ .pointer_button = .{ .serial = serial, .button = @intCast(code), .state = .released } });
+                };
+            },
+            .resize => c.dragResize(false),
+            .move, .close, .tool, .none => {},
+        }
+        c.grab = .none;
+        c.setHover(null);
+        c.setCloseHover(null);
+        c.setToolHover(null, .minimise);
+        if (c.focused) |f| c.send(f.client, f.id, .focus_out);
+        c.endKeys();
+        for (0..input_mod.key_count) |code| if (c.keys_down.isSet(@intCast(code))) c.keys.update(@intCast(code), false);
+        c.keys_down = .{};
+        c.buttons = .{};
+        c.menu_key = false;
+        c.paste = 0;
+        c.title_click = .{};
+        // The frame on its way is never reported; whoever waits for it gets the first one after.
+        c.flip_at = null;
+        for (c.stack.items) |w| if (w.frame_flying) {
+            w.frame_flying = false;
+            w.frame_due = true;
+        };
+        c.paused = true;
+    }
+
+    /// The display is back, with new buffers and maybe another size. `held`: every key and button that is down
+    /// now. Whoever pressed it meant another program.
+    pub fn goOn(c: *Compositor, held: *const input_mod.KeySet, now: u64) void {
+        if (!c.paused) return;
+        c.paused = false;
+        c.ignored = held.*;
+        c.outputResized();
+        c.cursor_set_due = true;
+        c.next_frame_at = now;
+        const f = c.focused orelse return;
+        c.send(f.client, f.id, .focus_in);
+        c.sendSelection(f.client);
     }
 
     /// Another keyboard layout from the next key on; null: "us".
@@ -1042,6 +1103,16 @@ pub const Compositor = struct {
         w.x = best.x + m.border;
         w.y = best.y + m.border + m.title;
         w.placed = true;
+        if (size.w > scr.w or size.h > scr.h) {
+            // It cannot know how large the display is: it is told to be no larger, as far as it can be smaller. Its
+            // right end is on the display in any case, for there are the title's buttons.
+            const least_size = 64 * @as(u32, c.opts.theme.scale);
+            const fits_w = limit(@min(w.w, scr.w - 2 * m.border), w.min.width, w.max.width, least_size);
+            const fits_h = limit(@min(w.h, scr.h - 2 * m.border - m.title), w.min.height, w.max.height, least_size);
+            w.want = .{ .w = fits_w, .h = fits_h };
+            w.x = @min(w.x, scr.w - m.border - @as(i32, @intCast(fits_w)));
+            w.y = @min(w.y, scr.h - m.border - @as(i32, @intCast(fits_h)));
+        }
         c.keepReachable(w);
     }
 
@@ -1506,14 +1577,16 @@ pub const Compositor = struct {
         if (c.focused == w) return;
         const old_client = if (c.focused) |o| o.client else null;
         if (c.focused) |o| {
-            if (alive(o)) c.send(o.client, o.id, .focus_out);
+            if (alive(o) and !c.paused) c.send(o.client, o.id, .focus_out);
             if (o.shown()) c.addDamage(c.outer(o));
         }
         c.endKeys();
         c.focused = w;
         if (w) |n| {
-            c.send(n.client, n.id, .focus_in);
-            if (n.client != old_client) c.sendSelection(n.client);
+            if (!c.paused) {
+                c.send(n.client, n.id, .focus_in);
+                if (n.client != old_client) c.sendSelection(n.client);
+            }
             c.addDamage(c.outer(n));
         }
     }
@@ -1530,12 +1603,13 @@ pub const Compositor = struct {
     fn clearClipboard(c: *Compositor) void {
         c.clip_owner = null;
         c.clip_n = 0;
-        if (c.focused) |f| c.sendSelection(f.client);
+        if (!c.paused) if (c.focused) |f| c.sendSelection(f.client);
     }
 
     // ---- input ------------------------------------------------------------------------
 
     pub fn input(c: *Compositor, ev: input_mod.Event, now: u64) void {
+        if (c.paused) return;
         defer c.sweep();
         const s = c.screen();
         switch (ev) {
@@ -1547,7 +1621,9 @@ pub const Compositor = struct {
                 if (m.vertical != 0) c.send(h.client, h.id, .{ .pointer_axis = .{ .axis = .vertical, .value = 0 -| m.vertical *| click } });
                 if (m.horizontal != 0) c.send(h.client, h.id, .{ .pointer_axis = .{ .axis = .horizontal, .value = m.horizontal *| click } });
             },
-            .key => |k| if (keymap.isButton(k.code)) c.button(k.code, k.pressed, now) else c.keyChange(k.code, k.pressed, now),
+            .key => |k| if (k.code < input_mod.key_count and c.ignored.isSet(k.code)) {
+                c.ignored.set(k.code, k.pressed);
+            } else if (keymap.isButton(k.code)) c.button(k.code, k.pressed, now) else c.keyChange(k.code, k.pressed, now),
         }
     }
 
@@ -1820,6 +1896,7 @@ pub const Compositor = struct {
 
     /// Find the window under the pointer again, unless one holds it.
     fn repick(c: *Compositor) void {
+        if (c.paused) return;
         c.pointer_stale = false;
         if (c.grab != .none) return;
         const hit = c.hitTest();
@@ -1895,9 +1972,9 @@ pub const Compositor = struct {
     /// When `tick` has something to do if nothing else happens first; null: never.
     pub fn deadline(c: *const Compositor) ?u64 {
         var at: ?u64 = null;
-        const work = !c.damage.isEmpty() or c.anyDue();
+        const work = !c.paused and (!c.damage.isEmpty() or c.anyDue());
         if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else c.next_frame_at;
-        if (c.cursor_set_due or c.cursor_move_due) at = @min(at orelse c.next_frame_at, c.next_frame_at);
+        if (!c.paused and (c.cursor_set_due or c.cursor_move_due)) at = @min(at orelse c.next_frame_at, c.next_frame_at);
         if (c.repeat) |r| at = @min(at orelse r.at, r.at);
         if (c.panelReady() != null and c.anyListDue()) at = @min(at orelse c.next_list_at, c.next_list_at);
         for (c.stack.items) |w| if (w.close_serial != 0 and !w.unresponsive) {
@@ -1921,6 +1998,7 @@ pub const Compositor = struct {
         };
         c.closeTick(now);
         c.listTick(now);
+        if (c.paused) return;
         if (c.cursor_move_due) c.cursor_move_due = !c.backend.moveCursor(c.px >> 8, c.py >> 8);
         if (c.cursor_set_due) c.cursor_set_due = !c.backend.setCursor(if (c.cursor_hidden) null else &c.cursor_image);
         if (c.cursor_move_due or c.cursor_set_due) c.next_frame_at = @max(c.next_frame_at, now + ms);

@@ -285,3 +285,54 @@ test "gpu: a failed resize keeps the buffers there were" {
     g.deinit();
     try f.deinit();
 }
+
+test "gpu: given away and taken back: no memory is kept meanwhile, and a try without memory changes nothing" {
+    var f = Fake{ .w = 320, .h = 240 };
+    var g = try gpu.Gpu.init(f.device(), 0);
+    var w: world.World = undefined;
+    try w.init(.{ .w = 320, .h = 240, .backend = g.backend() });
+    const a = try w.peer();
+    _ = try a.window(1, 90, 70, zr.color.rgb(0x884422));
+    try w.step();
+    for ([_][2]u32{ .{ 320, 240 }, .{ 280, 260 } }) |size| {
+        w.comp.pause(w.now);
+        g.letGo();
+        g.letGo();
+        try testing.expectEqual(0, f.buffers.count());
+        for (f.mems.items) |m| try testing.expectEqual(0, m.len);
+        // Nothing reaches the device, whoever has it now, and it is not taken for lost.
+        const n = f.presents;
+        f.revoked = true;
+        f.cursor = null;
+        var all: zr.Region = .{};
+        all.add(zr.Rect.init(0, 0, 9, 9));
+        const b = g.backend();
+        try testing.expectError(error.Busy, b.present(&all));
+        try testing.expect(!b.setCursor(null) and !b.moveCursor(1, 1));
+        for (0..5) |_| try w.step();
+        try testing.expect(!try g.refresh());
+        f.revoked = false;
+        f.w = size[0];
+        f.h = size[1];
+        for ([_]u32{ 0, 1, 3 }) |k| {
+            f.imports_left = k;
+            try testing.expect(if (g.takeBack()) |_| false else |_| true);
+            try testing.expectEqual(0, f.buffers.count());
+        }
+        f.refused = 0;
+        f.imports_left = 1000;
+        try testing.expect(f.presents == n and !g.lost and !w.comp.lost);
+        try g.takeBack();
+        try g.takeBack();
+        w.comp.goOn(&.{}, w.now);
+        try w.step();
+        try w.step();
+        try testing.expect(f.presents > n);
+        try testing.expectEqual(zcomp.backend.arrow(1).pixels, f.cursor.?);
+        try f.expectShows(&w);
+    }
+    g.letGo();
+    w.deinit();
+    g.deinit();
+    try f.deinit();
+}

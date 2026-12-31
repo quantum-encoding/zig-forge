@@ -84,6 +84,8 @@ pub const Gpu = struct {
     cursor_next: u1 = 0,
     size: Size,
     lost: bool = false,
+    /// Between `letGo` and `takeBack`: there are no buffers.
+    away: bool = false,
 
     pub fn init(dev: Device, scanout: u32) InitError!Gpu {
         var info: abi.Info = .{};
@@ -102,7 +104,21 @@ pub const Gpu = struct {
         };
     }
 
+    /// Give all the memory back: another program has the display now. The size stays the one that was.
+    pub fn letGo(g: *Gpu) void {
+        if (g.away) return;
+        g.deinit();
+        g.away = true;
+    }
+
+    /// Start anew on the device, which the caller has opened again. On an error nothing has changed, and it can be
+    /// tried again.
+    pub fn takeBack(g: *Gpu) InitError!void {
+        if (g.away) g.* = try init(g.dev, g.scanout);
+    }
+
     pub fn deinit(g: *Gpu) void {
+        if (g.away) return;
         for (g.buffers) |b| drop(g.dev, b);
         for (g.cursors) |b| drop(g.dev, b);
     }
@@ -140,6 +156,7 @@ pub const Gpu = struct {
     /// True when it differs; the buffers are then new, of age 0. A display that went away
     /// keeps the old size.
     pub fn refresh(g: *Gpu) InitError!bool {
+        if (g.away) return false;
         const size = (try displaySize(g.dev, g.scanout)) orelse return false;
         if (size.w == g.size.w and size.h == g.size.h) return false;
         const fresh = try pair(g.dev, size, abi.format_xrgb);
@@ -177,6 +194,7 @@ pub const Gpu = struct {
 
     fn present(p: *anyopaque, region: *const zr.Region) PresentError!void {
         const g = cast(p);
+        if (g.away) return error.Busy;
         var rects: [abi.max_rects]abi.Rect = undefined;
         comptime std.debug.assert(zr.Region.capacity <= abi.max_rects);
         const screen = g.buffers[g.back].surface.bounds();
@@ -206,6 +224,7 @@ pub const Gpu = struct {
 
     fn setCursor(p: *anyopaque, image: ?*const CursorImage) bool {
         const g = cast(p);
+        if (g.away) return false;
         var arg: abi.Cursor = .{ .scanout = g.scanout, .handle = 0 };
         if (image) |i| {
             const b = &g.cursors[g.cursor_next];
@@ -231,6 +250,7 @@ pub const Gpu = struct {
 
     fn moveCursor(p: *anyopaque, x: i32, y: i32) bool {
         const g = cast(p);
+        if (g.away) return false;
         var arg: abi.CursorPos = .{ .scanout = g.scanout, .x = x, .y = y };
         return g.cursorIoctl(abi.cursor_move, &arg);
     }

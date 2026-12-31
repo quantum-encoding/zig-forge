@@ -10,6 +10,10 @@ python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 Recorded 24 Dec 2026 with Zig 0.16.0: 127 mutations, 127 red. A mutant
 that does not compile is reported as invalid, never as caught.
 
+The `pause-`, `back-`, `away-` and `large-` rows are of 31 Dec 2026 with Zig 0.17.0: 26 mutations, 26 red. Four of them
+survived their first run, and the tests were made to look: at a frame on its way, a cursor still to be moved, a window
+that loses the keyboard meanwhile, and the display code asked while it has no buffers.
+
 Of the panel's, three survived their first run: `panel-anyone-docks` (nobody asked for the
 place where there was no panel), `panel-framed` and `bar-half-character`.
 
@@ -208,3 +212,29 @@ looked. All are red.
 | `switch-gone` | a window that goes stays in the list | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen |
 | `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |
 | `describe-hidden` | a minimised window tells what it would show | describe: only a client whose version has it, and a window that shows something |
+| `pause-click` | a button that is held at a pause is let go where it is | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-button` | a client's button stays down through a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-focus` | a client is not told of a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-mods` | Shift stays down through a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-keys` | a key stays down through a pause | pause: at any moment of any use, no picture is stale after it and no key is left down; pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-switch` | the list of windows outlives a pause | pause: whatever the pointer had hold of, it does nothing |
+| `pause-frame` | who waits for a frame at a pause waits for ever | pause: who waits for a frame that was on its way is told of the first one after |
+| `pause-typed` | what is typed for another program reaches a client | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-drawn` | frames are drawn on another program's display | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-busy` | it does not sleep in a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-cursor` | a cursor that has to wait keeps it awake in a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-raised` | a window is raised in a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-told` | a window tells what it shows in a pause | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted |
+| `pause-early` | a window has the keyboard in a pause | pause: windows that come and go meanwhile, and a smaller display after |
+| `back-held` | the key that ended the question is typed into a window | pause: a key that is held at the end is nobody's until it was let go |
+| `back-forever` | a key that was held is nobody's for good | pause: a key that is held at the end is nobody's until it was let go |
+| `back-old` | after a pause only what changed is painted | gpu: given away and taken back: no memory is kept meanwhile, and a try without memory changes nothing; pause: windows that come and go meanwhile, and a smaller display after |
+| `back-cursor` | after a pause there is no cursor | gpu: given away and taken back: no memory is kept meanwhile, and a try without memory changes nothing |
+| `back-focus` | after a pause no window has the keyboard | pause: the clients hear that everything was let go, nothing is shown or asked for, and then all of it is painted; pause: windows that come and go meanwhile, and a smaller display after |
+| `back-twice` | a second end of a pause does something | pause: windows that come and go meanwhile, and a smaller display after |
+| `away-kept` | the display's memory is kept while another has it | gpu: given away and taken back: no memory is kept meanwhile, and a try without memory changes nothing |
+| `away-lost` | a display that was given away is lost | gpu: given away and taken back: no memory is kept meanwhile, and a try without memory changes nothing |
+| `large-new` | a new window may be larger than the display | a new window that is larger than the display is made to fit, and its close button can be reached |
+| `large-off` | its close button is beyond the edge | a new window that is larger than the display is made to fit, and its close button can be reached |
+| `large-low` | its lower end is beyond the edge | a new window that is larger than the display is made to fit, and its close button can be reached |
+| `large-min` | it is told a size it cannot have | a new window that is larger than the display is made to fit, and its close button can be reached |
