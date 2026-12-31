@@ -230,6 +230,7 @@ pub const HFTSystem = struct {
 
         // Store tick in pool for efficiency
         const tick_ptr = try self.tick_pool.create();
+        defer self.tick_pool.destroy(tick_ptr);
         tick_ptr.* = tick;
 
         // Update metrics

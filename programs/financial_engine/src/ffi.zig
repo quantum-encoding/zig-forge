@@ -462,3 +462,24 @@ test "a spread under min_edge gives no signal, one over it does" {
     try std.testing.expectEqual(HFT_Error.SUCCESS, hft_get_stats(engine, &stats));
     try std.testing.expectEqual(@as(u64, 1), stats.signals_generated);
 }
+
+test "an engine takes more ticks than its buffer holds" {
+    const config = testConfig();
+    const engine = hft_engine_create(&config, null) orelse return error.NotCreated;
+    defer hft_engine_destroy(engine);
+
+    const symbol = "AAPL";
+    for (0..config.tick_buffer_size + 1) |i| {
+        const tick = HFT_MarketTick{
+            .symbol_ptr = symbol,
+            .symbol_len = symbol.len,
+            .bid_value = 100_000_000_000,
+            .ask_value = 100_010_000_000,
+            .bid_size_value = 1_000_000_000,
+            .ask_size_value = 1_000_000_000,
+            .timestamp = 0,
+            .sequence = i,
+        };
+        try std.testing.expectEqual(HFT_Error.SUCCESS, hft_process_tick(engine, &tick));
+    }
+}
