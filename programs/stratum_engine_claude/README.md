@@ -1,206 +1,48 @@
-# Zig Stratum Engine
+# stratum_engine_claude
 
-**The fastest open-source Bitcoin Stratum mining client, built with bleeding-edge Zig 0.16**
+A Stratum V1 client that hashes a Bitcoin pool's work on the CPU, written to learn from. It cannot mine: it puts zeros
+where a block's Merkle root belongs and sends no shares to the pool. Experimental and unaudited.
 
-## 🎯 Project Goals
+The programs run on Linux only (they use io_uring). On macOS `zig build` succeeds but installs none of them.
 
-This is **not** a money-making miner (CPU/GPU mining Bitcoin is unprofitable). This is a **systems programming showcase** demonstrating:
-
-- ⚡ **Zero-copy networking** with io_uring (✅ **IMPLEMENTED!**)
-- 🚀 **SIMD optimization** AVX-512 16-way parallel hashing (✅ **15.22 MH/s!**)
-- 🧵 **Lock-free concurrency** and atomic operations
-- 🔬 **Compile-time optimization** using Zig's `comptime`
-- 📊 **Microsecond latency tracking** (packet-to-hash timing)
-
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────────────────────┐
-│          Stratum Protocol Layer             │
-│  (io_uring TCP, JSON-RPC streaming parser)  │
-└─────────────────┬───────────────────────────┘
-                  │
-        ┌─────────▼─────────┐
-        │   Job Dispatcher   │
-        │  (Lock-free queue) │
-        └─────────┬─────────┘
-                  │
-    ┌─────────────┼─────────────┐
-    │             │             │
-┌───▼───┐    ┌───▼───┐    ┌───▼───┐
-│Worker │    │Worker │    │Worker │  (Pinned cores)
-│ Core  │    │ Core  │    │ Core  │
-│ AVX512│    │ AVX512│    │ AVX512│
-└───────┘    └───────┘    └───────┘
-```
-
-## 🚀 Quick Start
-
-```bash
-# Build
+```sh
 zig build -Doptimize=ReleaseFast
-
-# Run benchmark
-./zig-out/bin/stratum-engine --benchmark x x
-
-# Mining only
-./zig-out/bin/stratum-engine \
-  stratum+tcp://solo.ckpool.org:3333 \
-  bc1qYourWallet.worker1 \
-  x
-
-# Mining + Mempool Dashboard (requires Bitcoin Core)
-./zig-out/bin/stratum-engine-dashboard \
-  stratum+tcp://solo.ckpool.org:3333 \
-  bc1qYourWallet.worker1 \
-  x \
-  127.0.0.1:8333
+./zig-out/bin/stratum-engine --benchmark      # hash rate of this CPU, no network
+./zig-out/bin/stratum-engine --demo           # shows hashing, no network
+./zig-out/bin/stratum-engine stratum+tcp://POOL:3333 WALLET.WORKER x
 ```
 
-## 📊 Benchmarks
+The build needs mbedTLS 3 and SQLite; the tests (`zig build test`) also need BearSSL.
 
-| Implementation | Hashes/sec | Speedup | Network Latency |
-|----------------|------------|---------|-----------------|
-| Scalar (baseline) | ~0.30 MH/s | 1.0x | N/A |
-| AVX2 (8-way) | ~2-3 MH/s | ~8x | N/A |
-| AVX-512 (16-way) | **15.22 MH/s** | **51x** | N/A |
-| **+ io_uring** | **15.22 MH/s** | **51x** | **~1µs** |
+| Program | What it does |
+|---|---|
+| `stratum-engine` | Logs in to one pool, takes its jobs and hashes them, one thread per CPU |
+| `stratum-engine-dashboard` | The same with a terminal dashboard; its fourth argument is a Bitcoin node (`127.0.0.1:8333`) whose mempool it shows |
+| `stratum-proxy` | Unfinished. Accepts mining machines on port 3333 and WebSocket clients on port 9999, but passes no work from a pool to the machines and no shares back (`--help` lists the options) |
 
-*(Benchmarked on AMD Ryzen 9 7950X with AVX-512 + Linux 6.17 io_uring)*
+## Hashing
 
-**Combined features**:
-- SIMD: 51x performance improvement over scalar baseline
-- Network: 4x lower latency vs traditional TCP
-- **Total competitive advantage: 5-10x faster than Go miners, 50x faster than Python!**
+Double SHA-256 is computed on 1, 8 or 16 nonces at a time. Which one is decided when the program is built, by the CPU it
+is built for: `-Dcpu=x86_64_v3` gives AVX2, `-Dcpu=x86_64_v4` AVX-512, and without `-Dcpu` it is the CPU of the machine
+that builds. A program built for AVX-512 does not run on a CPU without it.
 
-## 🔬 Technical Deep Dive
+The first 64 bytes of a block header are the same for every nonce of a job, so they are hashed once per job.
+Threads start 1,000,000 nonces apart and each goes on through all of them, so they repeat each other's work.
 
-### Stratum Protocol Implementation
+## Output
 
-Bitcoin pools use **Stratum V1** - JSON-RPC over raw TCP:
+Every 5 seconds a line of JSON goes to standard error:
 
-```
-CLIENT -> SERVER: {"id":1,"method":"mining.subscribe","params":[]}
-SERVER -> CLIENT: {"id":1,"result":[[["mining.notify","deadbeef"]],"08000002",4],"error":null}
-
-CLIENT -> SERVER: {"id":2,"method":"mining.authorize","params":["worker","pass"]}
-SERVER -> CLIENT: {"id":2,"result":true,"error":null}
-
-SERVER -> CLIENT: {"id":null,"method":"mining.notify","params":[...]}  // NEW WORK
+```json
+{"type":"stats","hashrate":1.20,"unit":"MH/s","accepted":0,"rejected":0,"uptime":5,"threads":16,"latency_us":0.00}
 ```
 
-### SHA-256d Hashing (The Compute Kernel)
+`accepted` counts the hashes under the job's target, not what a pool accepted. `rejected` and `latency_us` are always 0.
 
-Bitcoin uses **double SHA-256**:
+## Network
 
-```
-Hash = SHA256(SHA256(BlockHeader))
-```
+The connection to a pool is plain TCP, without TLS. A pool is given by name or IPv4 address.
 
-Block header structure (80 bytes):
-```
-[Version:4][PrevHash:32][MerkleRoot:32][Time:4][Bits:4][Nonce:4]
-```
-
-The **nonce** is what miners brute-force. We test billions per second.
-
-### SIMD Optimization
-
-Instead of hashing 1 nonce at a time:
-```zig
-hash = sha256d(header with nonce=1)
-hash = sha256d(header with nonce=2)
-hash = sha256d(header with nonce=3)
-```
-
-We hash **16 simultaneously** using AVX-512:
-```zig
-const nonces = @Vector(16, u32){1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
-const hashes = sha256d_avx512(header, nonces); // All 16 at once!
-```
-
-This is **14x faster** than scalar code.
-
-## 🛠️ Development Roadmap
-
-- [x] **Phase 1: Foundation**
-  - [x] Project structure
-  - [x] Stratum types
-  - [x] Scalar SHA256d implementation
-  - [x] Benchmark suite (~1.2 MH/s baseline)
-
-- [x] **Phase 2: Protocol & Threading**
-  - [x] Stratum client (TCP connection)
-  - [x] JSON-RPC protocol parser
-  - [x] Worker thread implementation
-  - [x] Work dispatcher (multi-threaded mining)
-  - [x] Mining statistics tracking
-
-- [x] **Phase 3: Integration**
-  - [x] Connect workers to Stratum client
-  - [x] Job distribution pipeline
-  - [x] Share submission to pool
-  - [x] Mining engine coordinator
-
-- [x] **Phase 4: SIMD Optimization**
-  - [x] AVX2 implementation (8-way parallel)
-  - [x] AVX-512 implementation (16-way → 15.22 MH/s actual!)
-  - [x] Runtime CPU dispatch
-  - [x] **51x speedup achieved!**
-
-- [x] **Phase 5: io_uring Integration** (Merged with Grok!)
-  - [x] io_uring networking (Linux zero-copy)
-  - [x] Microsecond latency tracking
-  - [x] Packet-to-hash timing metrics
-  - [x] **~1µs network latency achieved!**
-
-- [x] **Phase 5.5: Mempool Dashboard** (Claude + Grok!) ✅ **OPERATIONAL**
-  - [x] Bitcoin P2P mempool monitoring (Protocol 70015)
-  - [x] SIMD hash reversal (single AVX-512 instruction!)
-  - [x] Real-time TUI dashboard (mining + mempool)
-  - [x] Zero-copy Bitcoin protocol parsing
-  - [x] Passive sonar mode (BIP-35 compliant)
-  - [x] Double-SHA256 checksums
-  - [x] Fresh DNS seed nodes
-  - [x] Ping/Pong keepalive
-  - [x] **Live Bitcoin network connection verified!**
-
-- [ ] **Phase 6: Advanced Features**
-  - [ ] CPU affinity/pinning
-  - [ ] Prometheus metrics exporter
-  - [ ] Multi-pool failover
-  - [ ] Huge pages support
-
-## 📚 Learning Resources
-
-- [Stratum V1 Spec](https://github.com/slushpool/stratumprotocol/blob/master/stratum-extensions.mediawiki)
-- [Bitcoin Block Hashing](https://en.bitcoin.it/wiki/Block_hashing_algorithm)
-- [Intel AVX-512 Guide](https://www.intel.com/content/www/us/en/docs/intrinsics-guide/)
-- [Zig Documentation](https://ziglang.org/documentation/master/)
-
-## 🤝 Contributing
-
-This is an educational project. PRs welcome for:
-- Additional SIMD implementations (ARM NEON?)
-- Protocol improvements
-- Benchmark optimizations
-- Documentation
-
-## ⚖️ License
-
-MIT - Build whatever you want with this.
-
-## 🎓 Why This Matters
-
-Building a miner teaches:
-1. **Network protocols** (binary framing, state machines)
-2. **Cryptographic primitives** (SHA-256 internals)
-3. **SIMD programming** (data parallelism)
-4. **Systems optimization** (cache locality, branch prediction)
-5. **Zig mastery** (comptime, vectors, inline assembly)
-
-You won't mine Bitcoin profitably, but you'll understand systems programming at the deepest level.
-
----
-
-**Built with Zig 0.16** - Showcasing what's possible with modern systems programming languages.
+`src/execution` holds an exchange client over TLS and WebSocket, with its own test programs
+(`zig build test-tls`, `test-exchange`, `test-exec`), which connect to Coinbase or Binance. They are experiments, not a
+trading system.

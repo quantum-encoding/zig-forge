@@ -24,7 +24,7 @@ _ = inflate.reader.streamRemaining(out) catch |e| return inflate.err orelse e;
 - **Raw deflate** has no checksum. A ZIP reader compares the CRC-32 in the directory itself.
 - **Headers** are judged as zlib judges them. A zlib stream that needs a preset dictionary is `InvalidStream`.
 - **Bounds:** `max` bounds the output and the memory, not the time: input that decodes to nothing (empty blocks, empty members, a long name in a gzip header) is read for as long as it comes. For a stream from the network set a deadline or a limit on its bytes.
-- **Data after the stream** is `TrailingData` with `.reject`, and left unread with `.leave`, for a container that goes on (a git pack).
+- **Data after the stream** is `TrailingData` with `.reject`, and left unread with `.leave`, for a container that goes on (a git pack). With gzip, `.leave` waits for one more byte of the input, to see whether another member follows: on a connection that stays open, give it only the bytes of the stream.
 - `zig_inflate.testing` is a loopback server with a good, a bit-flipped and two truncated responses, for the tests of programs that read HTTP.
 
 Import it by path: `b.createModule(.{ .root_source_file = b.path("../zig_inflate/src/lib.zig") })`.

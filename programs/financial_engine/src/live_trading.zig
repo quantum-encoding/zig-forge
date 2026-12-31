@@ -91,7 +91,7 @@ pub const LiveTradingSystem = struct {
     
     /// Start the live trading system
     pub fn start(self: *Self) !void {
-        std.debug.print("\n🚀 Starting Live Trading System...\n\n", .{});
+        std.debug.print("\nStarting the demonstration...\n\n", .{});
         
         // Connect to market data
         std.debug.print("📡 Connecting to market data feed...\n", .{});
@@ -115,7 +115,7 @@ pub const LiveTradingSystem = struct {
         try self.hft.addStrategy(hft_system.Strategy.init("LiveMarketMaker", strategy_params));
         
         self.is_running.store(true, .release);
-        std.debug.print("✅ System is now LIVE!\n\n", .{});
+        std.debug.print("Started.\n\n", .{});
     }
     
     /// Main processing loop
@@ -241,8 +241,7 @@ pub fn main() !void {
     const allocator = std.heap.c_allocator;
     
     std.debug.print("\n╔════════════════════════════════════════════════╗\n", .{});
-    std.debug.print("║     LIVE HIGH-FREQUENCY TRADING SYSTEM        ║\n", .{});
-    std.debug.print("║          The Great Synapse Activated          ║\n", .{});
+    std.debug.print("║  Trading demonstration: simulated market data  ║\n", .{});
     std.debug.print("╚════════════════════════════════════════════════╝\n", .{});
     
     // Initialize the complete system
@@ -262,7 +261,7 @@ pub fn main() !void {
     system.setTradingEnabled(true);
     
     // Simulate processing for demonstration
-    std.debug.print("\n📈 Simulating live market data processing...\n\n", .{});
+    std.debug.print("\n📈 Processing simulated market data...\n\n", .{});
     
     // Simulate receiving market data
     for (0..100) |i| {
@@ -293,16 +292,4 @@ pub fn main() !void {
     
     // Stop the system
     system.stop();
-    
-    std.debug.print("\n╔════════════════════════════════════════════════╗\n", .{});
-    std.debug.print("║            THE GREAT SYNAPSE                  ║\n", .{});
-    std.debug.print("║                                                ║\n", .{});
-    std.debug.print("║  ✓ Network Layer:      WebSocket Ready        ║\n", .{});
-    std.debug.print("║  ✓ FIX Protocol:       Order Routing Ready    ║\n", .{});
-    std.debug.print("║  ✓ HFT Engine:         Sub-microsecond Core   ║\n", .{});
-    std.debug.print("║  ✓ Memory Pools:       Zero-GC Operation      ║\n", .{});
-    std.debug.print("║  ✓ Lock-Free Queues:   Contention-Free Flow   ║\n", .{});
-    std.debug.print("║                                                ║\n", .{});
-    std.debug.print("║     Ready for Live Market Connection!         ║\n", .{});
-    std.debug.print("╚════════════════════════════════════════════════╝\n", .{});
 }

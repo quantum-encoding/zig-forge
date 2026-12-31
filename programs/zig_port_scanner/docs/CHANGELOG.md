@@ -28,8 +28,7 @@ No CLI flags changed; existing invocations behave the same or better.
   the compile-time `.filters` option and pass cleanly.
 - **Native connect-timeout**: confirmed Zig 0.16.0 ships connect-with-timeout in
   `std.Io` (`ConnectOptions.timeout`), so the vendored `stdlib-timeout-patch.zig`
-  / `patches/` are obsolete and no longer a build dependency (retained only as
-  historical reference).
+  / `patches/` are obsolete and no longer a build dependency.
 
 ## V2.0.0 - Sovereign Forge Edition (2025-10-08)
 

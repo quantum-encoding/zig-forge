@@ -6,6 +6,7 @@ const zui = @import("zui");
 const zr = @import("zraster");
 const f = @import("zfiles_ui");
 const jobs = f.jobs;
+const names = f.names;
 const Window = f.Window;
 const Listing = f.window.Listing;
 const testing = std.testing;
@@ -25,6 +26,8 @@ pub const Disk = struct {
     job: std.ArrayList(u8) = .empty,
     started: usize = 0,
     stopped: usize = 0,
+    /// Where terminals were opened, each in its brackets.
+    terminals: std.ArrayList(u8) = .empty,
     refuses: ?jobs.Fault = null,
     text: []const u8 = "hello\n",
 
@@ -34,7 +37,7 @@ pub const Disk = struct {
     pub fn initIn(d: *Disk, gpa: std.mem.Allocator, home_dir: []const u8, trash: []const u8, entries: []const []const u8) !void {
         d.* = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         for (entries) |e| try d.files.append(d.arena.allocator(), e);
-        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .now = now } }, home_dir, trash);
+        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .terminal = terminal, .now = now } }, home_dir, trash);
         d.win.ui.resize(720, 480);
     }
     pub fn deinit(d: *Disk) void {
@@ -84,6 +87,11 @@ pub const Disk = struct {
         d.stopped += 1;
         d.win.finished(true);
     }
+    fn terminal(ctx: *anyopaque, path: []const u8) jobs.Fault!void {
+        const d = of(ctx);
+        if (d.refuses) |r| return r;
+        try d.terminals.print(d.arena.allocator(), "[{s}]", .{path});
+    }
     fn now(ctx: *anyopaque) u64 {
         return of(ctx).ms;
     }
@@ -122,7 +130,13 @@ pub const Disk = struct {
         return out.items;
     }
     pub fn choose(d: *Disk, label: []const u8) !void {
-        d.click(0, .{}, zui.event.button_right);
+        return d.chooseOn(0, label);
+    }
+    fn chooseOn(d: *Disk, row: usize, label: []const u8) !void {
+        d.click(row, .{}, zui.event.button_right);
+        try d.pick(label);
+    }
+    fn pick(d: *Disk, label: []const u8) !void {
         if (!d.win.ui.isOpen(d.win.menu.widget())) return error.NoMenu;
         const i = for (d.win.menu.items, 0..) |m, i| {
             if (std.mem.startsWith(u8, m.label, label)) break i;
@@ -383,6 +397,305 @@ test "a click on a button leaves the keys with the files, and what goes leaves t
     }
 }
 
+test "a terminal: in the folder it was asked for on, else in the one that is shown" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    const t = "Open in Terminal";
+    const said = struct {
+        fn f(x: *Disk, want: []const u8) !void {
+            try eq(want, x.terminals.items);
+            x.terminals.clearRetainingCapacity();
+        }
+    }.f;
+    // A folder, and a link to one.
+    try d.chooseOn(1, t);
+    try said(&d, "[/home/u/Zeta]");
+    try d.chooseOn(4, t);
+    try said(&d, "[/home/u/dev]");
+    // Below the last: nothing is selected then, and it is this folder.
+    try d.chooseOn(12, t);
+    try said(&d, "[/home/u]");
+    try testing.expectEqual(@as(usize, 0), d.win.list.count());
+    // By the button and by the keys too, whatever is selected.
+    d.press(sym.home);
+    const b = d.win.actions.node.bounds;
+    for ([_]bool{ true, false }) |down| d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(b.x + 5), .y = @floatFromInt(b.y + 5), .pressed = down } });
+    try d.pick(t);
+    try said(&d, "[/home/u]");
+    d.key('t', .{ .ctrl = true, .alt = true }, "");
+    try said(&d, "[/home/u]");
+    // Neither Ctrl+T nor Alt+T is that.
+    d.key('t', .{ .ctrl = true }, "");
+    d.key('t', .{ .alt = true }, "");
+    try said(&d, "");
+    // Not on a file, nor on several.
+    try testing.expectError(error.NoSuchChoice, d.chooseOn(3, t));
+    d.press(sym.escape);
+    d.ctrl('a');
+    try testing.expectError(error.NoSuchChoice, d.chooseOn(0, t));
+    d.press(sym.escape);
+    // While a job runs it opens all the same.
+    d.press(sym.home);
+    d.press(sym.delete);
+    try d.chooseOn(0, t);
+    try said(&d, "[/home/u/pics]");
+    d.win.finished(false);
+    // One that does not open is told of.
+    d.refuses = error.NoTools;
+    d.key('t', .{ .ctrl = true, .alt = true }, "");
+    try expect(d.asks());
+    try eq("Terminal did not open", d.win.dialog.title);
+    try eq("/home/u\nThe terminal program is missing.", d.win.dialog.message);
+}
+
+test "a terminal gets the folder's name as it is, whatever is in it; the trash has none" {
+    const hostile = [_][]const u8{ "two words", "it's \"quoted\" $(x) `x` ;", "line\nbreak", "-rf", "--dir", "\x1b[2J", "\xff\xfe", " ", "~", "*" };
+    for (hostile) |name| {
+        var d: Disk = undefined;
+        var line: [64]u8 = undefined;
+        try d.init(&.{ "/home/u|d", try std.fmt.bufPrint(&line, "/home/u/{s}|d", .{name}) });
+        defer d.deinit();
+        var want: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&want, "[/home/u/{s}]", .{name});
+        try d.choose("Open in Terminal");
+        try eq(path, d.terminals.items);
+        // Inside it, too.
+        d.terminals.clearRetainingCapacity();
+        d.press(sym.@"return");
+        d.key('t', .{ .ctrl = true, .alt = true }, "");
+        try eq(path, d.terminals.items);
+    }
+    var d: Disk = undefined;
+    try d.init(&(home ++ [_][]const u8{ trash_of_u ++ "|d", trash_of_u ++ "/x|d" }));
+    defer d.deinit();
+    try d.choose("Trash");
+    for (0..2) |_| {
+        try testing.expectError(error.NoSuchChoice, d.choose("Open in Terminal"));
+        d.press(sym.escape);
+        d.key('t', .{ .ctrl = true, .alt = true }, "");
+        d.press(sym.@"return");
+    }
+    try eq("", d.terminals.items);
+}
+
+fn clickAt(d: *Disk, x: i32, y: i32) void {
+    for ([_]bool{ true, false }) |down| d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .pressed = down } });
+}
+
+/// Click the button of the address that says `label`.
+fn goBy(d: *Disk, label: []const u8) !void {
+    var it = d.win.address.buttons(&d.win.ui);
+    while (it.next()) |b| if (std.mem.eql(u8, b.name, label)) return clickAt(d, b.r.x + 3, b.r.y + 3);
+    return error.NoSuchFolder;
+}
+
+fn addressShown(d: *Disk) []const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var it = d.win.address.buttons(&d.win.ui);
+    while (it.next()) |b| out.print(d.arena.allocator(), "[{s}]", .{b.name}) catch @panic("OOM");
+    return out.items;
+}
+
+const deep = "/home/u/first folder/second folder/third folder/fourth folder";
+
+test "the address: each folder is a button, and what does not fit is in the first" {
+    var d: Disk = undefined;
+    try d.init(&(home ++ [_][]const u8{ "/home/u/first folder|d", "/home/u/first folder/second folder|d", "/home/u/first folder/second folder/third folder|d", deep ++ "|d", trash_of_u ++ "|d", trash_of_u ++ "/kept|d", "/|d" }));
+    defer d.deinit();
+    try eq("[/][home][u]", addressShown(&d));
+    d.win.enter(deep, null);
+    try eq("[/][home][u][first folder][second folder][third folder][fourth folder]", addressShown(&d));
+    // One goes there, with the keys on the folder one was in.
+    try goBy(&d, "second folder");
+    try d.at("/home/u/first folder/second folder");
+    try eq("*third folder ", d.shown());
+    d.press(sym.@"return");
+    try d.at("/home/u/first folder/second folder/third folder");
+    try goBy(&d, "/");
+    try d.at("/");
+    // Whatever the width, the last is there, and all of it is inside.
+    d.win.enter(deep, null);
+    var w: u32 = 720;
+    while (w >= 240) : (w -= 7) {
+        d.win.ui.resize(w, 300);
+        var it = d.win.address.buttons(&d.win.ui);
+        var last: []const u8 = "";
+        while (it.next()) |b| {
+            last = b.name;
+            try expect(b.r.x > d.win.address.node.bounds.x and b.r.right() < d.win.address.node.bounds.right() - 20);
+        }
+        try eq("fourth folder", last);
+    }
+    d.win.ui.resize(420, 300);
+    const n = d.win.address.folded(&d.win.ui);
+    try expect(n >= 3 and n < 6);
+    try goBy(&d, "\u{2026}");
+    try expect(d.win.ui.isOpen(d.win.folds.widget()) and d.win.folds.items.len == n);
+    try eq("/", d.win.folds.items[0].label);
+    try eq("u", d.win.folds.items[2].label);
+    while (d.win.folds.highlight.? != 2) d.press(sym.down);
+    d.press(sym.@"return");
+    try d.at("/home/u");
+    // Pressed on one and let go on another is neither.
+    d.win.ui.resize(720, 480);
+    var it = d.win.address.buttons(&d.win.ui);
+    const a = it.next().?.r;
+    const b = it.next().?.r;
+    d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(a.x + 3), .y = @floatFromInt(a.y + 3), .pressed = true } });
+    d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(b.x + 3), .y = @floatFromInt(b.y + 3), .pressed = false } });
+    try d.at("/home/u");
+    // The trash is one place, not the folders it is kept in.
+    d.win.enter(trash_of_u ++ "/kept", null);
+    try eq("[Trash][kept]", addressShown(&d));
+    try goBy(&d, "Trash");
+    try d.at(trash_of_u);
+}
+
+test "the address: of a text that is open, too; its folder closes it" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    d.typed("b");
+    d.press(sym.@"return");
+    try expect(d.win.reading);
+    try eq("[/][home][u][b.txt]", addressShown(&d));
+    try goBy(&d, "b.txt");
+    try expect(d.win.reading);
+    try goBy(&d, "u");
+    try expect(!d.win.reading);
+    try d.at("/home/u");
+    try eq("pics Zeta A.txt *b.txt dev old\x1b[2J pipe ", d.shown());
+}
+
+test "the address, typed: Enter goes there, Escape leaves, and what is wrong stays to be put right" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    d.ctrl('l');
+    try expect(d.win.typing_address);
+    try eq("/home/u", d.win.address_field.text());
+    // All of it is selected.
+    d.typed("/home/u/pics");
+    try eq("/home/u/pics", d.win.address_field.text());
+    d.press(sym.@"return");
+    try d.at("/home/u/pics");
+    try expect(!d.win.typing_address);
+    // The keys are with the files again.
+    d.press(sym.end);
+    try eq("new Zeta b.txt *cat.png ", d.shown());
+    // By a click behind the last one.
+    const b = d.win.address.node.bounds;
+    clickAt(&d, @as(i32, @intCast(b.right())) - 6, b.y + 8);
+    try expect(d.win.typing_address);
+    d.typed("x");
+    d.press(sym.escape);
+    try expect(!d.win.typing_address);
+    try d.at("/home/u/pics");
+    for ([_][2][]const u8{ .{ "..", "/home/u" }, .{ "pics//new/", "/home/u/pics/new" }, .{ "~", "/home/u" }, .{ "~/pics/./new/..", "/home/u/pics" }, .{ "/../..", "/" }, .{ "  /home", "/home" } }) |go| {
+        d.ctrl('l');
+        d.typed(go[0]);
+        d.press(sym.@"return");
+        try d.at(go[1]);
+    }
+    d.ctrl('l');
+    d.typed("/nowhere");
+    d.press(sym.@"return");
+    try expect(d.asks());
+    d.press(sym.@"return");
+    try expect(d.win.typing_address and !d.asks());
+    try eq("/nowhere", d.win.address_field.text());
+    try d.at("/home");
+    // Neither Delete nor a letter gets to the files.
+    d.press(sym.delete);
+    d.ctrl('a');
+    d.press(sym.tab);
+    try expect(d.win.typing_address and d.started == 0);
+    // A click on the files does what it does, and the field is gone.
+    d.click(0, .{}, zui.event.button_left);
+    try expect(!d.win.typing_address);
+    d.press(sym.@"return");
+    try d.at("/home/u");
+}
+
+test "the address, copied and pasted: hostile names come back as they are" {
+    for ([_][]const u8{ "/two words", "/ends in one ", "/a'b\"c", "/-rf", "/li\nne", "/a\\b", "/a\\x0Ab", "/\x1b[2J", "/\xff\xfe\u{202e}", "/~" }) |p| {
+        var d: Disk = undefined;
+        var line: [64]u8 = undefined;
+        try d.init(&(home ++ [_][]const u8{try std.fmt.bufPrint(&line, "{s}|d", .{p})}));
+        defer d.deinit();
+        d.win.enter(p, null);
+        // As it is shown, Enter goes to the same.
+        d.ctrl('l');
+        d.ctrl('c');
+        try expect(d.win.did_copy and d.win.held.items.len == 0);
+        d.press(sym.@"return");
+        try expect(!d.asks());
+        try d.at(p);
+        try expect(names.plain(d.win.copied.items));
+        // Copied from here, and copied as it is by another program, with the end of its line.
+        const raw = try std.fmt.allocPrint(d.arena.allocator(), "{s}\n", .{p});
+        for ([_][]const u8{ d.win.copied.items, raw }) |text| {
+            // Those very letters are what is shown for a line's end.
+            if (text.ptr == raw.ptr and std.mem.eql(u8, p, "/a\\x0Ab")) continue;
+            d.win.enter("/home/u", null);
+            d.ctrl('l');
+            d.ctrl('v');
+            try expect(d.win.want_paste);
+            d.win.want_paste = false;
+            d.win.pasted(text);
+            d.press(sym.@"return");
+            try expect(!d.asks());
+            try d.at(p);
+        }
+    }
+    // What comes when no field is there any more goes nowhere.
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    d.win.pasted("/home");
+    d.press(sym.@"return");
+    try d.at("/home/u/pics");
+    d.ctrl('n');
+    d.key(0xff63, .{ .shift = true }, "");
+    try expect(d.win.want_paste);
+    d.win.pasted("letters");
+    d.press(sym.@"return");
+    try eq("make_dir >/home/u/pics/letters", d.job.items);
+}
+
+test "an address: what is typed means, and what is too long" {
+    const Case = struct { []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ "/", "/" },
+        .{ "//a///b/", "/a/b" },
+        .{ "a", "/here/a" },
+        .{ "./a/../b", "/here/b" },
+        .{ "../../../..", "/" },
+        .{ "~", "/home/u" },
+        .{ "~/a", "/home/u/a" },
+        .{ "~a", "/here/~a" },
+        .{ "./~", "/here/~" },
+        .{ " a", "/here/ a" },
+        .{ "/a ", "/a " },
+        .{ "...", "/here/..." },
+        .{ "", null },
+        .{ "  ", null },
+        .{ "/a\\x00", null },
+    }) |c| {
+        var b: [f.address.max]u8 = undefined;
+        const got = f.address.resolve(&b, c[0], "/here", "/home/u");
+        if (c[1]) |want| try eq(want, got.?) else try expect(got == null);
+    }
+    var b: [f.address.max]u8 = undefined;
+    const most: [f.address.max]u8 = @splat('/');
+    var full = most;
+    for (0..16) |i| @memset(full[i * 256 + 1 ..][0..255], 'x');
+    try expect(f.address.resolve(&b, full[0 .. f.address.max - 1], "/", "/").?.len == f.address.max - 1);
+    try expect(f.address.resolve(&b, &full, "/", "/") == null);
+    try expect(f.address.resolve(&b, full[1 .. f.address.max - 1], "/here", "/") == null);
+}
+
 test "names: a new folder, another name, and names that will not do" {
     var d: Disk = undefined;
     try d.init(&home);
@@ -529,7 +842,11 @@ test "hostile: keys, clicks and names at random; nothing is done for good unaske
                 yes = erasing and k == sym.@"return" and d.win.dialog.focused_button == 0;
                 d.key(k, .{ .shift = r.uintLessThan(u8, 4) == 0 }, if (k == sym.@"return") "\r" else "");
             },
-            5 => d.ctrl("acxvhn"[r.uintLessThan(usize, 6)]),
+            5 => {
+                d.ctrl("acxvhnl"[r.uintLessThan(usize, 7)]);
+                if (d.win.want_paste) d.win.pasted(if (r.boolean()) "/home/u/pics\n" else "\x1b\xff");
+                d.win.want_paste = false;
+            },
             6 => d.typed("abpz/."[r.uintLessThan(usize, 6)..][0..1]),
             7, 8 => {
                 const x: f32 = @floatFromInt(r.uintLessThan(u32, 720));

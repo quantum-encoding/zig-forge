@@ -9,6 +9,8 @@
     --out FILE      write every result line there
     --update        rewrite the list of known failures; refused if the list would grow
     --budget SEC    start no more work after SEC seconds; the result says it is incomplete
+    --intl          the tests of ECMA-402 (intl402/) in place of the others; what fails is in
+                    test262/intl402.txt, each with its reason
     --report FILE   write the per-directory table as Markdown
 
 A file counts once: it fails if any of its modes fails. Known failures live in
@@ -29,6 +31,7 @@ ap.add_argument("--timeout", type=float, default=30)
 ap.add_argument("--budget", type=float, default=0)
 ap.add_argument("--out")
 ap.add_argument("--update", action="store_true")
+ap.add_argument("--intl", action="store_true")
 ap.add_argument("--report")
 a = ap.parse_args()
 a.root = os.path.abspath(a.root)
@@ -38,8 +41,11 @@ for d, _, names in os.walk(os.path.join(a.root, "test")):
     for n in names:
         if n.endswith(".js") and "_FIXTURE" not in n:
             files.append(os.path.relpath(os.path.join(d, n), os.path.join(a.root, "test")))
-# intl402 is ECMA-402; staging holds tests not yet reviewed into the suite.
-files = sorted(f for f in files if not f.startswith(("intl402/", "staging/")))
+# staging holds tests not yet reviewed into the suite.
+if a.intl:
+    files = sorted(f for f in files if f.startswith("intl402/") and not f.startswith(("intl402/Temporal/", "intl402/DurationFormat/")))
+else:
+    files = sorted(f for f in files if not f.startswith(("intl402/", "staging/")))
 if a.prefix:
     files = [f for f in files if f.startswith(tuple(a.prefix))]
 files = files[:: a.sample]
@@ -136,8 +142,9 @@ print("files %d  pass %d  fail %d  skip %d  in %.0fs" % (len(files), total["PASS
 if len(status) != len(files):
     print("MISSING results for %d files" % (len(files) - len(status)))
 
-known_path = os.path.join(here, "test262", "failures.txt")
-known = set(l.strip() for l in open(known_path)) if os.path.exists(known_path) else None
+known_path = os.path.join(here, "test262", "intl402.txt" if a.intl else "failures.txt")
+reasons = dict((l.rstrip("\n").split("\t") + [""])[:2] for l in open(known_path)) if os.path.exists(known_path) else None
+known = None if reasons is None else set(reasons)
 failed = {p for p, k in status.items() if k == "FAIL"}
 if a.update:
     whole = not a.prefix and a.sample == 1 and not a.stress
@@ -145,7 +152,7 @@ if a.update:
         sys.exit("--update needs a complete, unsampled run")
     if known is not None and failed - known:
         sys.exit("refused: %d failures are not on the list, e.g. %s" % (len(failed - known), sorted(failed - known)[:3]))
-    open(known_path, "w").write("".join(p + "\n" for p in sorted(failed)))
+    open(known_path, "w").write("".join(p + ("\t" + reasons[p] if (reasons or {}).get(p) else "") + "\n" for p in sorted(failed)))
 elif known is not None:
     new = sorted(failed - known)
     fixed = sorted(p for p in known if status.get(p) == "PASS")

@@ -17,7 +17,7 @@ const Def = function.Def;
 const day_ms = 86400000.0;
 const nan = std.math.nan(f64);
 
-fn days(y: f64, m: f64) f64 {
+pub fn days(y: f64, m: f64) f64 {
     // Days from the civil calendar, valid far beyond the Date range.
     const yy = if (m <= 1) y - 1 else y;
     const era = @floor(yy / 400);
@@ -47,14 +47,14 @@ fn makeDate(day: f64, time: f64) f64 {
     return if (std.math.isFinite(t)) t else nan;
 }
 
-fn timeClip(t: f64) f64 {
+pub fn timeClip(t: f64) f64 {
     if (!std.math.isFinite(t) or @abs(t) > 8.64e15) return nan;
     return @trunc(t) + 0.0;
 }
 
-const Fields = struct { year: f64, month: f64, day: f64, hour: f64, min: f64, sec: f64, ms: f64, weekday: f64 };
+pub const Fields = struct { year: f64, month: f64, day: f64, hour: f64, min: f64, sec: f64, ms: f64, weekday: f64 };
 
-fn fields(t: f64) Fields {
+pub fn fields(t: f64) Fields {
     const d = @floor(t / day_ms);
     const r = t - d * day_ms;
     const z = d + 719468;
@@ -77,7 +77,7 @@ fn fields(t: f64) Fields {
 }
 
 /// Local offset from UTC in milliseconds.
-fn offset(rt: *Runtime, t: f64, is_local: bool) f64 {
+pub fn offset(rt: *Runtime, t: f64, is_local: bool) f64 {
     const f = rt.host.tz_offset orelse return 0;
     const m = f(rt.host.ctx, t, is_local);
     return if (std.math.isFinite(m) and @abs(m) < 1440) @trunc(m) * 60000 else 0;
@@ -91,7 +91,7 @@ fn toUtc(rt: *Runtime, t: f64) f64 {
     return if (std.math.isFinite(t)) t - offset(rt, t, true) else nan;
 }
 
-fn now(rt: *Runtime) f64 {
+pub fn now(rt: *Runtime) f64 {
     return if (rt.host.now) |f| timeClip(@floor(f(rt.host.ctx))) else 0;
 }
 
@@ -469,6 +469,17 @@ fn timezone(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .number = 0 - offset(rt, t, false) / 60000 };
 }
 
+/// Magic: which parts are asked for.
+fn toLocale(rt: *Runtime, c: *const Call) Error!Value {
+    const intl = @import("../intl/date.zig");
+    const which: intl.Need = @enumFromInt(c.native().magic);
+    return intl.toLocaleString(rt, (try self(rt, c)).data.date, c.arg(0), c.arg(1), which, switch (which) {
+        .date => .date,
+        .time => .time,
+        .any => .all,
+    });
+}
+
 fn print(rt: *Runtime, c: *const Call) Error!Value {
     const style: Style = @enumFromInt(c.native().magic);
     const t = (try self(rt, c)).data.date;
@@ -528,9 +539,9 @@ pub const methods = blk: {
         .{ .name = "toDateString", .f = print, .magic = @intFromEnum(Style.date) },
         .{ .name = "toISOString", .f = print, .magic = @intFromEnum(Style.iso) },
         .{ .name = "toJSON", .f = toJson, .len = 1 },
-        .{ .name = "toLocaleDateString", .f = print, .magic = @intFromEnum(Style.date) },
-        .{ .name = "toLocaleString", .f = print, .magic = @intFromEnum(Style.full) },
-        .{ .name = "toLocaleTimeString", .f = print, .magic = @intFromEnum(Style.time) },
+        .{ .name = "toLocaleDateString", .f = toLocale, .magic = 0 },
+        .{ .name = "toLocaleString", .f = toLocale, .magic = 2 },
+        .{ .name = "toLocaleTimeString", .f = toLocale, .magic = 1 },
         .{ .name = "toString", .f = print, .magic = @intFromEnum(Style.full) },
         .{ .name = "toTimeString", .f = print, .magic = @intFromEnum(Style.time) },
         .{ .name = "toUTCString", .f = print, .magic = @intFromEnum(Style.utc) },

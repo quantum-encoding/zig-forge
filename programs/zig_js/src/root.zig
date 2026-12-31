@@ -50,4 +50,6 @@ test {
     _ = @import("tests.zig");
     _ = @import("hostile_tests.zig");
     _ = @import("host_tests.zig");
+    _ = @import("intl/tests.zig");
+    _ = @import("intl/zone.zig");
 }

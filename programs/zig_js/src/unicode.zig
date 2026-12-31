@@ -66,10 +66,19 @@ pub fn property(name: []const u8, value: ?[]const u8) ?RangeIter {
     return lookupNamed(&t.general_categories, name) orelse lookupNamed(&t.binary_properties, name);
 }
 
-fn inSet(comptime name: []const u8, c: u21) bool {
+/// Whether `c` has the binary property.
+pub fn inSet(comptime name: []const u8, c: u21) bool {
+    return inTable(&t.binary_properties, name, c);
+}
+
+pub fn inCategory(comptime name: []const u8, c: u21) bool {
+    return inTable(&t.general_categories, name, c);
+}
+
+fn inTable(comptime table: []const t.Named, comptime name: []const u8, c: u21) bool {
     const ref = comptime blk: {
         @setEvalBranchQuota(100000);
-        for (t.binary_properties) |e| {
+        for (table) |e| {
             if (std.mem.eql(u8, e.name, name)) break :blk e;
         }
         unreachable;

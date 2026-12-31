@@ -454,7 +454,7 @@ fn join(rt: *Runtime, c: *const Call) Error!Value {
         try rt.tick(1);
         if (i > 0) try b.string(sep);
         const x = try at(rt, o, i);
-        if (x != .undefined) try b.string(try rt.toStr(if (locale) try rt.invoke(x, rt.key(.toLocaleString), &.{}) else x));
+        if (x != .undefined) try b.string(try rt.toStr(if (locale) try rt.invoke(x, rt.key(.toLocaleString), &.{ c.arg(0), c.arg(1) }) else x));
         rt.heap.release(m);
     }
     return .{ .string = try b.finish() };

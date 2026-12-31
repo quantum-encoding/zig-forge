@@ -69,6 +69,10 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
 - The program the panel says it started (`panel_launch`) gets the keyboard as its window opens:
   once, within 10 seconds, and not if the user pressed anything since. It is told by its process
   id, which the caller sets from SO_PEERCRED (`Client.pid`).
+- Any other client may do the same for a child it started (`launch`), while its window has the
+  keyboard: one child for each key or click it got. It counts for the child's first window, if the
+  process that connects is still a child of the client's (`Client.parent`, which the caller reads as
+  it accepts the connection) and the client still has the keyboard.
 - The clipboard is read only when the user pastes: with Ctrl+V, Ctrl+Shift+V or Shift+Insert in that
   client's window, once for each time. No other key or click gives leave.
 - The Super key by itself is the panel's (`panel_menu`), for its menu.

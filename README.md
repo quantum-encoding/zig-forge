@@ -61,7 +61,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zerve](programs/zerve) | HTTP/1.1 server core: one handler function, strict parsing |
 | [zig_reverse_proxy](programs/zig_reverse_proxy) | HTTP/1.1 reverse proxy with load balancing and health checks |
 | [zig_websocket](programs/zig_websocket) | WebSocket frames, handshake and client |
-| [zig_socket](programs/zig_socket) | TCP sockets on every platform, and a WebSocket client |
+| [zig_socket](programs/zig_socket) | TCP sockets on Linux, macOS and BSD, and a WebSocket client |
 | [zig_ssh](programs/zig_ssh) | SSH 2 client and server with SFTP; `zssh`, `zscp`, `zsftp` |
 | [zig_wireguard](programs/zig_wireguard) | WireGuard in userspace; `zwg` for Linux |
 | [zig_noise](programs/zig_noise) | Noise Protocol handshakes NK, XX, IK and IKpsk2 |
@@ -70,17 +70,16 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zig_mdns](programs/zig_mdns) | Multicast DNS and service discovery; `zmdns` |
 | [zig_dhcp](programs/zig_dhcp) | DHCP clients and servers for IPv4 and IPv6 |
 | [zig_ipv6](programs/zig_ipv6) | IPv6 host stack for one Ethernet interface |
-| [zfirewall](programs/zfirewall) | Stateful packet filter with a rule language; `zfw` |
+| [zfirewall](programs/zfirewall) | Stateful packet filter library with a rule language; `zfw` |
 | [zntp](programs/zntp) | NTP client that sets a clock and keeps it right |
 | [zig_mail](programs/zig_mail) | Mail: MIME, DKIM, SPF, DMARC, ARC, SMTP and IMAP; `zmail` |
 | [zig_protobuf](programs/zig_protobuf) | Protocol Buffers, a `.proto` compiler and gRPC |
 | [zats](programs/zats) | NATS server for one machine, with part of JetStream, and a client |
 | [zig_bittorrent](programs/zig_bittorrent) | BitTorrent files and transfers, versions 1 and 2 |
-| [warp_gate](programs/warp_gate) | Peer-to-peer file transfer with NAT traversal |
-| [quantum_curl](programs/quantum_curl) | Runs batches of HTTP requests from CSV, TSV or JSON |
+| [quantum_curl](programs/quantum_curl) | Sends many HTTP requests at once, from a JSON, CSV or TSV file |
 | [gcp_auth](programs/gcp_auth) | Google Cloud access tokens |
 | [zig_port_scanner](programs/zig_port_scanner) | TCP port scanner |
-| [zero_copy_net](programs/zero_copy_net) | TCP server on io_uring, Linux only |
+| [zero_copy_net](programs/zero_copy_net) | TCP server and UDP sockets on io_uring, Linux only |
 | [zig_dpdk](programs/zig_dpdk) | Userspace packet processing: AF_XDP and ixgbe |
 
 ### Cryptography and security
@@ -148,7 +147,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zig-qrcode](programs/zig-qrcode) | QR code generator |
 | [zig_pdf_engine](programs/zig_pdf_engine) | PDF parsing, rendering and editing |
 | [zig_pdf_generator](programs/zig_pdf_generator) | PDF invoices, contracts, reports and presentations |
-| [audio_forge](programs/audio_forge) | Real-time audio processing |
+| [audio_forge](programs/audio_forge) | WAV player for the Linux command line |
 | [graphics_lab](programs/graphics_lab) | Path tracer, fluid, software 3D and slime mould demos |
 
 ### Desktop, windows and games
@@ -158,7 +157,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zwin](programs/zwin) | Opens a window and handles input on macOS |
 | [zui](programs/zui) | Widget toolkit |
 | [zplay](programs/zplay) | Small 3D game engine |
-| [zbrowse](programs/zbrowse) | Small web browser without JavaScript |
+| [zbrowse](programs/zbrowse) | Small web browser; its window shows pages without running their JavaScript |
 | [zedit](programs/zedit) | Terminal text editor |
 | [zig_tui](programs/zig_tui) | Terminal interface framework |
 | [zterm_plex](programs/zterm_plex) | Terminal multiplexer engine |
@@ -174,15 +173,15 @@ The code ranges from audited libraries to experiments, so read a program's READM
 
 | Program | What it does |
 |---|---|
-| [zig_ai](programs/zig_ai) | Command line and library for text, image, video and music models |
+| [zig_ai](programs/zig_ai) | Command line and library for text, image, video, music and speech models |
 | [zig_agent](programs/zig_agent) | Agent runtime with tools, permissions and a session log |
 | [qai_chat](programs/qai_chat) | Terminal chat client and agent for several providers |
 | [zig_ai_server](programs/zig_ai_server) | AI gateway server |
-| [zig_inference](programs/zig_inference) | Runs LLaMA and Whisper models from GGUF and ggml files |
-| [claude-shepherd](programs/claude-shepherd) | Watches and manages several Claude Code sessions |
-| [cognitive_telemetry_kit](programs/cognitive_telemetry_kit) | Records the state of Claude Code sessions |
-| [duck_agent_scribe](programs/duck_agent_scribe) | Append-only log of what agents did |
-| [duck_cache_scribe](programs/duck_cache_scribe) | Commits file changes to Git as they happen |
+| [zig_inference](programs/zig_inference) | Runs language, speech and picture models on the processor |
+| [claude-shepherd](programs/claude-shepherd) | Lists the Claude Code sessions on a Linux machine |
+| [cognitive_telemetry_kit](programs/cognitive_telemetry_kit) | Records what a coding agent does in a repository |
+| [duck_agent_scribe](programs/duck_agent_scribe) | Keeps a record of the coding agents you start |
+| [duck_cache_scribe](programs/duck_cache_scribe) | Commits what changes in a Git repository by itself, and pushes |
 
 ### Languages and developer tools
 
@@ -206,7 +205,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 |---|---|
 | [zfsck](programs/zfsck) | Makes, checks and repairs ext2, ext3 and ext4 |
 | [zig_acpi](programs/zig_acpi) | ACPI bytecode (AML): a machine's tables and the names in them; `acpi` |
-| [zig_fs_image](programs/zig_fs_image) | FAT12, FAT16, FAT32 and exFAT images |
+| [zig_fs_image](programs/zig_fs_image) | FAT, exFAT, SquashFS and ISO 9660 images; `zfsimg` |
 | [zig_usb](programs/zig_usb) | USB host stack for xHCI controllers |
 | [zig_vmm](programs/zig_vmm) | Virtual machines on KVM and Apple's Hypervisor; `zvmm` |
 | [zpkg](programs/zpkg) | Signed packages and system updates for Zigix |
@@ -238,21 +237,22 @@ The code ranges from audited libraries to experiments, so read a program's READM
 
 | Program | What it does |
 |---|---|
-| [financial_engine](programs/financial_engine) | Trading engine |
+| [financial_engine](programs/financial_engine) | Parts of a trading system; experimental |
 | [market_data_parser](programs/market_data_parser) | Parser for exchange market data |
-| [stratum_engine_claude](programs/stratum_engine_claude) | Bitcoin Stratum mining client |
+| [stratum_engine_claude](programs/stratum_engine_claude) | Stratum client that hashes on the CPU, to learn from; it cannot mine |
 | [stratum_engine_grok](programs/stratum_engine_grok) | Stratum client on io_uring, Linux only |
-| [mempool_sniffer](programs/mempool_sniffer) | Bitcoin mempool monitor |
-| [hydra](programs/hydra) | Brute-force search on a GPU |
-| [variable_tester](programs/variable_tester) | Tests many formulas across worker machines |
+| [mempool_sniffer](programs/mempool_sniffer) | C library that reports the unconfirmed transactions a Bitcoin node announces |
+| [hydra](programs/hydra) | Searches a range of numbers for one with a given hash, on an NVIDIA GPU |
+| [variable_tester](programs/variable_tester) | Tries many inputs against one test function, on one or several machines |
 
 ### Unfinished
 
 | Program | What it does |
 |---|---|
-| [jesternet-server](programs/jesternet-server) | Backend for jesternet |
-| [zigix_chat](programs/zigix_chat) | Chat client for Zigix |
-| [zigix_tsdb](programs/zigix_tsdb) | Time series store for Zigix |
+| [warp_gate](programs/warp_gate) | Peer-to-peer file transfer; sending and receiving are switched off until its key exchange is written |
+| [jesternet-server](programs/jesternet-server) | The server of Jesternet |
+| [zigix_chat](programs/zigix_chat) | Small web server with a chat page for Claude |
+| [zigix_tsdb](programs/zigix_tsdb) | Keeps the last 10,000 chat measurements in memory, for zigix_chat |
 
 ## Core utilities
 
@@ -263,7 +263,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 
 </details>
 
-They are compared case by case with the GNU tools on x86_64 and ARM64 Linux. [status.json](zig_core_utils/status.json) has the result for each one, and the [README](zig_core_utils/README.md) explains how to build them all as static Linux programs.
+136 of them are compared case by case with the GNU tools, or the usual Linux tool of that name, on x86_64 and ARM64 Linux; the other seven are not compared. [status.json](zig_core_utils/status.json) has the result and the known gaps of each one. The [README](zig_core_utils/README.md) says how to build them as static Linux programs, and which old builds can lose files.
 
 ## Zigix
 

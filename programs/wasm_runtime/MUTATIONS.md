@@ -68,3 +68,4 @@ Each row breaks one check in the source; `red` means that `zig build test` then 
 | `src/wasi/wasi.zig` | buffers cost nothing | red |
 | `src/wasi/wasi.zig` | the end of input is an error | red |
 | `src/core/interpreter.zig` | no fuel for instructions | red (does not end) |
+| `src/wasi/wasi.zig` | a read into the first buffer only | red |

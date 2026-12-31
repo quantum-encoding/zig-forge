@@ -32,7 +32,7 @@ use std::path::PathBuf;
 
 fn main() {
     // Path to zero_copy_net library
-    let lib_dir = PathBuf::from("/home/founder/github_public/quantum-zig-forge/programs/zero_copy_net/zig-out/lib");
+    let lib_dir = PathBuf::from("/path/to/zig-forge/programs/zero_copy_net/zig-out/lib");
 
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=static=zero_copy_net");

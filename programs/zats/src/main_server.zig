@@ -15,7 +15,8 @@ const usage =
     \\  --host ADDR   IPv4 address to listen on (default: 0.0.0.0, all)
     \\  --port PORT   Listen port (default: 4222)
     \\  --name NAME   Server name (default: zats)
-    \\  --token TOKEN Auth token
+    \\  --token TOKEN Auth token; other users of the machine can see it
+    \\  --token-file F Auth token: the first line of the file F
     \\  --jetstream   Enable JetStream
     \\  --store-dir D JetStream file store directory
     \\  -h, --help    Show this help
@@ -53,7 +54,7 @@ pub fn main(init: std.process.Init) !void {
             try stdout.flush();
             return;
         }
-        const known = for ([_][]const u8{ "--host", "--port", "--name", "--token", "--store-dir" }) |k| {
+        const known = for ([_][]const u8{ "--host", "--port", "--name", "--token", "--token-file", "--store-dir" }) |k| {
             if (std.mem.eql(u8, arg, k)) break true;
         } else false;
         if (!known) fail("unknown option: {s}", .{arg});
@@ -68,7 +69,15 @@ pub fn main(init: std.process.Init) !void {
             config.server_name = value;
         } else if (std.mem.eql(u8, arg, "--token")) {
             if (value.len == 0) fail("--token is empty", .{});
+            if (config.auth_token != null) fail("more than one token", .{});
             config.auth_token = value;
+        } else if (std.mem.eql(u8, arg, "--token-file")) {
+            if (config.auth_token != null) fail("more than one token", .{});
+            const text = Io.Dir.cwd().readFileAlloc(io, value, arena, .limited(64 * 1024)) catch |e| fail("{s}: {s}", .{ value, @errorName(e) });
+            const end = std.mem.indexOfScalar(u8, text, '\n') orelse text.len;
+            const token = std.mem.trimEnd(u8, text[0..end], "\r");
+            if (token.len == 0) fail("{s}: the first line is empty", .{value});
+            config.auth_token = token;
         } else store_dir = value;
     }
     if (store_dir != null and !enable_jetstream) fail("--store-dir needs --jetstream", .{});

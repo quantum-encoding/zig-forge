@@ -148,6 +148,8 @@ pub const Host = struct {
     now: ?*const fn (ctx: ?*anyopaque) f64 = null,
     /// Offset of local time from UTC in minutes at `ms` (UTC, or local when `is_local`).
     tz_offset: ?*const fn (ctx: ?*anyopaque, ms: f64, is_local: bool) f64 = null,
+    /// The name of the local time zone in the IANA database, for `Intl`; empty if not known.
+    tz_name: ?*const fn (ctx: ?*anyopaque) []const u8 = null,
     /// Uniform random bits, for `Math.random`. Null: a fixed-seed generator.
     random: ?*const fn (ctx: ?*anyopaque) u64 = null,
     /// Called every few thousand instructions; return true to stop the script.

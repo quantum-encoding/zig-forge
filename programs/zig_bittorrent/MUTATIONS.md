@@ -203,3 +203,4 @@ pieces and very short questions to the DHT, showed code that could not matter, w
 | `stall-round`: who reads nothing is chosen again | `src/swarm.zig` | red | 1: a slot is lost by not reading, not by reading slowly, and comes back with reading |
 | `stall-moved`: who reads slowly is taken for one who does not read | `src/swarm.zig` | red | 1: a slot is lost by not reading, not by reading slowly, and comes back with reading |
 | `slot-host`: how many slots a host has does not matter | `src/swarm.zig` | red | 1: a host with many connections leaves a slot to another |
+| `pex-local`: a peer from outside may name private addresses | `src/swarm.zig` | red | 1: a peer from outside names no address of our own network |

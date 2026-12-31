@@ -7,6 +7,7 @@ const client = @import("zcomp_client");
 const View = @import("view.zig").View;
 const view = @import("view.zig");
 const paste = @import("paste.zig");
+const names = @import("names");
 const w = zui.widgets;
 
 pub const Window = struct {
@@ -71,6 +72,19 @@ pub const Window = struct {
         std.crypto.secureZero(u8, self.held);
         self.view.allocator.free(self.held);
         self.held = &.{};
+    }
+
+    /// Say above the shell's first prompt that it could not begin in `folder`, `why` not, and where
+    /// it does. A folder's name is any bytes, and here they would be obeyed: it is made safe.
+    pub fn notOpened(self: *Window, folder: []const u8, why: []const u8, instead: []const u8) void {
+        var b: [4096]u8 = undefined;
+        self.view.feed("zterm: cannot open ");
+        self.view.feed(names.safe(&b, folder));
+        self.view.feed(": ");
+        self.view.feed(why);
+        self.view.feed(". Using ");
+        self.view.feed(names.safe(&b, instead));
+        self.view.feed("\r\n");
     }
 
     /// The title the program in the terminal set, once after each change; null otherwise.

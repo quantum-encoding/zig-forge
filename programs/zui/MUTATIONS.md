@@ -21,6 +21,9 @@ second run; a test added later can only turn more mutants red, so the other rows
   end of the content, where the mutant swallows the wheel and repaints; a test now checks that
   the event passes on and nothing is repainted there.
 
+The 4 `field-` rows at the end were added and run on 31 Dec 2026, all red. `field-click-kerning`
+survived at first: the bundled fonts have no kerning, so its test has a font of its own.
+
 | mutation | file | result | goldens that differ | tests red |
 |---|---|---|---|---|
 | `layout-no-remainder`: the flex remainder is dropped | `src/layout.zig` | red | none | 2: property: children and gaps never exceed the space, and fill it when a child flexes; the flex remainder goes to the first flex children |
@@ -53,5 +56,9 @@ second run; a test added later can only turn more mutants red, so the other rows
 | `box-no-padding`: a box ignores its padding | `src/widgets.zig` | red | dialog@1x, dialog@2x, menu@1x, menu@2x, window@1x, window@2x | 3: at scale 2 a 1-px border covers exactly two device columns; golden: the demo window, an open menu and a dialog at scales 1 and 2; box lays its children out with layout.distribute, inside its padding |
 | `edit-wipe-removed`: text taken out stays in the buffer | `src/edit.zig` | red | none | 1: text taken out leaves no copy in the buffer |
 | `edit-wipe-cleared`: a cleared field keeps its text in the buffer | `src/edit.zig` | red | none | 1: text taken out leaves no copy in the buffer |
+| `field-click-kerning`: a click measures each character alone | `src/widgets.zig` | red | none | 1: text field: a click finds its place in a text whose letters are kerned |
+| `field-long-unseen`: a field draws only the start of a long text | `src/widgets.zig` | red | none | 1: text field: the end of a text longer than the painter draws at once is seen |
+| `field-all-kept`: typing over what is selected adds to it | `src/widgets.zig` | red | none | 1: text field: with all of it selected, what comes next takes its place, and a key that moves lets go |
+| `field-all-stays`: moving the cursor leaves all selected | `src/widgets.zig` | red | none | 1: text field: with all of it selected, what comes next takes its place, and a key that moves lets go |
 
 The last two rows and the two `dialog-` rows on the default button were added and run on 23 Dec 2026.

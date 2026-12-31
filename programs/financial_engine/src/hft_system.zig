@@ -138,7 +138,7 @@ pub const HFTSystem = struct {
     // Configuration
     config: SystemConfig,
 
-    // Risk management
+    /// Held for the caller; no order is checked against it.
     runaway_protection: ?RunawayProtection = null,
     
     pub const SystemConfig = struct {
@@ -230,6 +230,7 @@ pub const HFTSystem = struct {
 
         // Store tick in pool for efficiency
         const tick_ptr = try self.tick_pool.create();
+        defer self.tick_pool.destroy(tick_ptr);
         tick_ptr.* = tick;
 
         // Update metrics
@@ -274,10 +275,11 @@ pub const HFTSystem = struct {
                 signal.target_price,
             );
 
-            _ = exec.sendOrder(order) catch |err| {
+            if (exec.sendOrder(order)) |_| {
+                self.metrics.orders_sent += 1;
+            } else |err| {
                 std.debug.print("⚠️ Failed to send order: {any}\n", .{err});
-            };
-            self.metrics.orders_sent += 1;
+            }
         }
 
         // Also track locally in order book
@@ -287,19 +289,17 @@ pub const HFTSystem = struct {
                 .limit,
                 signal.target_price,
                 signal.quantity,
-                @intCast(self.metrics.orders_sent),
+                @intCast(self.metrics.signals_generated),
             ),
             .sell => try book.addOrder(
                 .sell,
                 .limit,
                 signal.target_price,
                 signal.quantity,
-                @intCast(self.metrics.orders_sent),
+                @intCast(self.metrics.signals_generated),
             ),
             .hold => return,
         };
-
-        self.metrics.orders_sent += 1;
         
         // Update strategy position if filled
         if (order.status == .filled) {
@@ -478,12 +478,53 @@ pub fn main() !void {
     
     // Show performance report
     hft.getPerformanceReport();
-    
-    std.debug.print("\n=== System Capabilities ===\n", .{});
-    std.debug.print("✓ Ultra-low latency tick processing (<100 μs)\n", .{});
-    std.debug.print("✓ Memory pool allocation for zero-GC operation\n", .{});
-    std.debug.print("✓ Multiple concurrent strategies\n", .{});
-    std.debug.print("✓ Real-time risk management\n", .{});
-    std.debug.print("✓ Order book management per symbol\n", .{});
-    std.debug.print("✓ Performance metrics and monitoring\n", .{});
+}
+
+test "orders_sent counts an order once, and only one the executor took" {
+    const Venue = struct {
+        var takes = true;
+        var status: TradeExecutor.ExecutorStatus = undefined;
+
+        fn send(_: *anyopaque, order: Order) TradeExecutor.ExecutorError!execution.ExecutionResult {
+            if (!takes) return error.SendFailed;
+            return .{ .order_id = 1, .success = true, .message = "", .fill_price = order.price, .fill_quantity = Decimal.zero(), .timestamp = 0 };
+        }
+        fn cancel(_: *anyopaque, _: u64) TradeExecutor.ExecutorError!void {}
+        fn getStatus(_: *anyopaque) TradeExecutor.ExecutorStatus {
+            return status;
+        }
+        fn deinit(_: *anyopaque) void {}
+        const vtable = TradeExecutor.VTable{ .sendOrder = send, .cancelOrder = cancel, .getStatus = getStatus, .deinit = deinit };
+    };
+    var nothing: u8 = 0;
+    var system = try HFTSystem.init(std.heap.c_allocator, .{
+        .max_order_rate = 1,
+        .max_message_rate = 1,
+        .latency_threshold_us = 1_000_000,
+        .tick_buffer_size = 16,
+        .enable_logging = false,
+        .strategy_config = .{},
+    }, .{ .ptr = &nothing, .vtable = &Venue.vtable });
+    defer system.deinit();
+    try system.addStrategy(Strategy.init("test", .{
+        .max_position = Decimal.fromInt(1000),
+        .max_spread = Decimal.fromInt(1),
+        .min_edge = Decimal.zero(),
+        .tick_window = 1,
+    }));
+    const tick = MarketTick{
+        .symbol = "AAPL",
+        .bid = Decimal.fromInt(100),
+        .ask = Decimal.fromInt(101),
+        .bid_size = Decimal.fromInt(1),
+        .ask_size = Decimal.fromInt(1),
+        .timestamp = 0,
+        .sequence = 0,
+    };
+    try system.processTick(tick);
+    try std.testing.expectEqual(@as(u64, 1), system.metrics.orders_sent);
+    Venue.takes = false;
+    try system.processTick(tick);
+    try std.testing.expectEqual(@as(u64, 2), system.metrics.signals_generated);
+    try std.testing.expectEqual(@as(u64, 1), system.metrics.orders_sent);
 }

@@ -43,7 +43,7 @@ zig build esp32c3    # cross-build for ESP32-C3 (RISC-V)
 zig build example-blink  # build the STM32F4 blink example
 ```
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.0.
 
 ## Scope
 

@@ -1247,5 +1247,14 @@
   "tests": [
    "server"
   ]
+ },
+ {
+  "file": "src/transport.zig",
+  "what": "IGNORE messages bring no new keys",
+  "old": "if (!exchanging) try t.rekeyWhenDue();",
+  "new": "",
+  "tests": [
+   "transport"
+  ]
  }
 ]

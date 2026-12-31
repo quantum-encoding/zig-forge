@@ -22,8 +22,9 @@ try service.revokeToken(t.refresh_token);
 
 ## What to know before using it
 
-- **Revoked tokens are kept in a Bloom filter in memory.** They are valid again after a restart, and
-  other processes do not know them. A valid token is refused by mistake with a probability of
+- **Revoked tokens are kept in a Bloom filter in memory.** Without `saveRevocations` and
+  `loadRevocations` they are valid again after a restart, and other processes do not know them. What
+  was revoked since the last save is lost with the process. A valid token is refused by mistake with a probability of
   `false_positive_rate` once `expected_revocations` tokens were revoked, and more often after that;
   nothing is ever taken out.
 - **One rate limit holds for everybody**, for issuing and verifying together: 10 a second without

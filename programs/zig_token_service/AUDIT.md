@@ -52,8 +52,8 @@ string, and so does a number that is too large, for `aud`. Both need the secret.
 
 ## Known, and left
 
-What the README names under "What to know before using it": revoked tokens are forgotten at a restart and may
-hit others, and there is one rate limit for everybody.
+What the README names under "What to know before using it": revoked tokens are forgotten at a restart unless
+the caller saves and loads them (since 31 December 2026), and may hit others, and there is one rate limit for everybody.
 
 ## Not looked at
 

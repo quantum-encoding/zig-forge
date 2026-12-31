@@ -639,6 +639,8 @@ test "hostile scripts cost their page its scripts, and nothing else" {
         .{ "for (;;);", "ended:Scripts stopped: they ran for too long\n" },
         .{ "try { for (;;); } finally { for (;;); }", "ended:Scripts stopped: they ran for too long\n" },
         .{ "var a = []; for (;;) a.push(new Array(1000).fill(a));", "ended:Scripts stopped: they used too much memory\n" },
+        // Down to the last bytes: the page is laid out all the same.
+        .{ "var a = []; for (let n = 1e6; n >= 1; n = n / 2 | 0) try { for (;;) a.push(new Uint8Array(n)) } catch {} for (;;) a.push({})", "ended:Scripts stopped: they used too much memory\n" },
         .{ "var s = 'xxxxxxxx'; for (;;) { s += s; document.body.append(s) }", "" },
         .{ "for (;;) document.body.append(document.createElement('p'))", "e1:Uncaught RangeError: The page has too many nodes\n" },
         .{ "(function f() { f() })()", "e1:Uncaught RangeError: Maximum call stack size exceeded\n" },
@@ -1071,11 +1073,11 @@ test "resize and intersection observers" {
 test "what is hidden gives the focus up at the next frame, though nothing else asks for one" {
     const l = try Live.serve("<!doctype html><style>.off { display: none }</style><button id=a>a</button><button id=b>b</button>" ++ to_console ++
         \\<script>const a = $('a'); a.onblur = () => log('blur', document.activeElement.localName); a.focus();
-        \\setTimeout(() => { a.className = 'off'; log(document.activeElement.id) }, 10);</script>
+        \\setTimeout(() => { a.className = 'off'; log(getComputedStyle(a).display, document.activeElement.id) }, 10);</script>
     , &.{});
     defer l.close();
     l.pass(60);
-    try l.expect("a|blur body|");
+    try l.expect("none a|blur body|");
     try testing.expect(!l.engine.wantsFrame());
 }
 

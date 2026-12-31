@@ -13,7 +13,7 @@ the package format, reader and writer; generations, configuration and rollback o
 **Not promoted:** `src/init.zig`, which only tests inside Zigix can judge and this audit only read; signatures other
 than Ed25519 as something to rely on (the conformance suite covers them, no package repository may use them); anything
 under "Not supported" in the README. That a machine keeps its *filesystem* over a power cut is Zigix's to give, not
-zpkg's: see README, "Inside Zigix".
+zpkg's: see docs/TESTING.md, "Inside Zigix".
 
 ## What was there, run again
 
@@ -26,7 +26,7 @@ zpkg's: see README, "Inside Zigix".
 | 84 mutations, 84 red | See MUTATIONS.md for the present list |
 
 **Anchors.** RFC 8032, the specification, semver.org and GNU tar 1.35 were fetched again; all digests are those in
-`tests/vectors/SOURCES.md`. `gnu.tar`, the 63 hostile archives, `glob.txt`, `rfc8032.txt`, `openssl-root.json` and
+`tests/vectors/SOURCES.md`. `gnu.tar`, the 64 hostile archives, `glob.txt`, `rfc8032.txt`, `openssl-root.json` and
 `tests/data.zig` were made again and are the same byte for byte. The two filesystem images differ from a new run in 8 and 4
 bytes, their lists in none. No test is a bare round trip.
 
@@ -165,4 +165,10 @@ The other way round there was nothing.
   machine, unless the kernel's guard for trials notices it: see README, "Not supported".
 - A configuration file's mode is that of the first installation; an upgrade replaces its content only.
 - The loader reads its state only when each slot is one piece on the disk, which is how zpkg writes it.
-- Descriptions and paths may hold the control characters U+0080 to U+009F, which some terminals obey.
+- A description, path or link target has no control character and none that breaks a line or changes the order in which
+  text is read: U+0080 to U+009F, U+061C, U+200E, U+200F, U+2028 to U+202E, U+2066 to U+2069. Others that show nothing,
+  U+200B for example, are taken.
+- One package with a description that is refused stops installs and updates of all packages: the whole list is refused, and
+  zpkg names the package and the field. In the database of what is installed it counts as damage, with the same words.
+- A root is refused if its repository's name is not 1 to 256 characters of printable ASCII, or if a role has a key id that
+  is not, or has a space. A machine that trusts such a root has to be set up anew.

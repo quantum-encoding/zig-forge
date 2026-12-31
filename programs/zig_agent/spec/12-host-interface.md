@@ -399,7 +399,7 @@ v1 keeps the texts for the rows it builds; the host owns the wording of its own 
 - Data paths: `crates/agent-cli/src/lib.rs:793-828`; `crates/agent-store-sqlite/src/lib.rs:195-260`
   (modes); `crates/agent-core/src/qai_auth.rs:36-50`.
 - Chronos: `crates/agent-core/src/chronos.rs:29-64`, `:540-560`; qe-git
-  `chronos/clock.rs:63-73` (outside this repo, `~/work/baton_group/qe-git`).
+  `chronos/clock.rs:63-73` (outside this repo).
 - Publishing: `crates/agent-publish/src/lib.rs:45-46`; `crates/agent-cli/src/lib.rs:1428-1431`,
   `:2888-2898`.
 - Secret firewall and child env: `crates/agent-core/src/redact.rs:335-365`, `:515-563`;

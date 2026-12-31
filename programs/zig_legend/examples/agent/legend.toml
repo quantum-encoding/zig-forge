@@ -39,9 +39,9 @@ type = "string"
 by = "PROJECT"
 [var.map]
 zig-forge = "~/work/zig-forge"
-baton = "~/work/baton_group/baton"
-rust_agent = "~/work/baton_group/rust_agent"
-GuardianShield = "~/work/apple_apps/MetatronSecurity"
+baton = "~/work/baton"
+rust_agent = "~/work/rust_agent"
+GuardianShield = "~/work/GuardianShield"
 
 [[var]]
 name = "GOAL_ID"

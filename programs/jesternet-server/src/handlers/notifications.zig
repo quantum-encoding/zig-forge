@@ -246,8 +246,7 @@ fn invalidRequest(comptime message: []const u8) router.Response {
 // EXTERNAL ANCHOR (zig-forge/CLAUDE.md golden rule §1): the expected
 // bytes below are NOT self-authored. They were produced by running the
 // TypeScript reference's `toItem()` + `JSON.stringify()` from
-// `/Users/director/work/websites/jesternet-astro/src/pages/api/
-// notifications/recent.ts` under Node.js — the exact serializer the
+// `src/pages/api/notifications/recent.ts` under Node.js — the exact serializer the
 // conformance suite asserts against. This pins (a) field order
 // (`id, kind, title, repo, at, seen, data`), (b) `id` as a string, (c)
 // `seen` as a bool, (d) the empty-payload → `{}` fallback, and (e) the

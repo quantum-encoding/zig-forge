@@ -82,5 +82,4 @@ extraction failed and an empty stdout says nothing about the document.
 
 ## Status
 
-Work in progress. This library is not on the zig-forge audited/promoted list and should be
-treated as unaudited for money-touching or hostile-input use (see the repo `CLAUDE.md`).
+Work in progress and unaudited: don't use it on PDFs from strangers without a sandbox.

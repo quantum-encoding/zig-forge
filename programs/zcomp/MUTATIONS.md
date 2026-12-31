@@ -24,6 +24,9 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 
 `launch-again` survived too: the test clicked in between, which ends the permission by itself.
 
+On 31 Dec 2026, with Zig 0.17.0, the 11 that are new or changed were run: all red. `child-no-focus`
+survived at first: nobody named a child without the keyboard and had it back in time.
+
 | mutation | what breaks | tests that turned red |
 |---|---|---|
 | `peer-uid` | any uid may connect | access: a connection of any other uid is refused, root's included |
@@ -48,7 +51,7 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 | `configure-flood` | a configure per pointer motion | resize: one configure is outstanding at a time, and the last size asked for wins |
 | `anchor` | a resize from the left moves the right edge | resize: configure, ack, and the next commit at that size; the opposite corner stays |
 | `min-size` | the client's minimum size is ignored | windows: a resize stays within the client's minimum and maximum size |
-| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: it is read only when the user pastes, once, and only by whom they paste into; clipboard: the focused client copies and another pastes through a pipe (+19) |
+| `focus-steal` | a new window takes the focus | clipboard: it goes with its owner; clipboard: it is read only when the user pastes, once, and only by whom they paste into; clipboard: the focused client copies and another pastes through a pipe (+21) |
 | `cover` | a background client's new window goes on top | focus: a new window takes neither the focus nor the top from another client; launch: other windows that open at the same moment, before it, after it or around it, get nothing; launch: the program the user chose in the panel gets the keyboard, once, and no other does (+3) |
 | `raise-any` | any client may raise itself | focus: a client may ask to be raised, and only a recent input event of its own counts |
 | `serial-client` | another client's serial counts | clipboard: a background client can neither read nor set it, whatever serial it gives; clipboard: it is read only when the user pastes, once, and only by whom they paste into; focus: a client may ask to be raised, and only a recent input event of its own counts |
@@ -153,3 +156,11 @@ came back was over the one in use. There is one rule in one place now (`focusNew
 | `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |
 | `login-no-random` | a password is taken before there are random numbers | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `login-stays-shut` | the login screen does not open when they come | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `child-stranger` | a process that is no child of the client's may be named | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-second-window` | a child's later window gets the keyboard too | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-lost` | a client that lost the keyboard passes it on | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-many` | one press is good for many | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-late-word` | what the user pressed since is not looked at | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-no-focus` | a client without the keyboard may name one | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-of-unknown` | a client that is not known may name one | launch: a child that is not one, or not any more, or named wrongly, gets nothing |
+| `child-dangling` | what a client named outlives it | launch: a child that is not one, or not any more, or named wrongly, gets nothing |

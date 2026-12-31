@@ -14,7 +14,7 @@ id,timestamp,cognitive_state,tool_name,status,pid
 976905,"2025-11-03 12:21:06",".zig | head
        -20)
 ","Bash","Bash(grep -A 3 ""file.write\|File.write""
-      /home/founder/git",12862
+      /home/user/git",12862
 976427,"2025-11-03 12:20:33","Creating","Bash","Bash(zig build 2>&1)
    Running
 

@@ -159,6 +159,26 @@ if (part.len > 200)
     for (path) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
 --->
 
+=== c1-path tar.zig a path may have U+0080 to U+009F
+    if (hasHidden(path)) return false;
+--->
+
+=== c1-link tar.zig a link's target may have U+0080 to U+009F
+    if (hasHidden(target)) return false;
+--->
+
+=== c1-description manifest.zig a description may have U+0080 to U+009F
+        if (tar.hasHidden(i.description)) return error.InvalidManifest;
+--->
+
+=== c1-first tar.zig U+0080 passes
+s[next] >= 0x80
+--->
+s[next] > 0x80
+=== c1-last tar.zig U+00A0 is refused
+s[next] < 0xa0
+--->
+s[next] <= 0xa0
 === link-absolute tar.zig a link may be absolute
 target.len > limits.max_link or target[0] == '/'
 --->
@@ -1463,6 +1483,51 @@ if (running) |r| !c.sameSystem(r, new) else false;
     if (!sameRepository(trusted.repository, root.repository)) return error.OtherRepository;
 --->
 
+=== root-name-plain tuf.zig a repository's name may be any text
+    for (name) |c| if (c < ' ' or c > '~') return error.NotShowable;
+--->
+
+=== hidden-order tar.zig what turns the order round is taken
+            0x808e, 0x808f, 0x80a8...0x80ae, 0x81a6...0x81a9 => return true,
+--->
+            0x808e, 0x808f, 0x80a8, 0x80a9 => return true,
+=== hidden-arabic tar.zig U+061C is taken
+        0xd8 => if (std.mem.startsWith(u8, s[i..], "\u{61c}")) return true,
+--->
+
+=== hidden-end tar.zig the last character of a text is not looked at
+s.len - i >= 3
+--->
+s.len - i > 3
+=== root-name-empty tuf.zig a repository's name may be empty
+if (name.len == 0 or name.len > limits.max_repository)
+--->
+if (name.len > limits.max_repository)
+=== root-name-long tuf.zig a repository's name may be longer by one
+name.len > limits.max_repository
+--->
+name.len > limits.max_repository + 1
+=== role-id tuf.zig a role's key ids may be anything
+        if (!showableId(ids[i])) return error.NotShowable;
+--->
+
+=== role-id-space tuf.zig a key id may have a space
+if (c <= ' ' or c > '~')
+--->
+if (c < ' ' or c > '~')
+=== role-id-long tuf.zig a key id may be longer by one
+id.len > limits.max_key_id
+--->
+id.len > limits.max_key_id + 1
+=== refused-field manifest.zig a wrong dependency is called a wrong description
+if (alone.check()) |_| .depends else |_| .description
+--->
+if (alone.check()) |_| .description else |_| .description
+=== refused-stale client.zig a package once refused is named with later errors
+        c.refused = "";
+        var out: std.ArrayList(resolve.Candidate) = .empty;
+--->
+        var out: std.ArrayList(resolve.Candidate) = .empty;
 === root-name-gone tuf.zig a new root may leave out the repository's name
     return std.mem.eql(u8, a orelse return b == null, b orelse return false);
 --->

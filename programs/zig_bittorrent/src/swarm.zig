@@ -8,6 +8,7 @@ const merkle = @import("merkle.zig");
 const metainfo = @import("metainfo.zig");
 const wire = @import("wire.zig");
 const address = @import("address.zig");
+const dht = @import("dht.zig");
 const limits = @import("limits.zig");
 const Address = address.Address;
 const Allocator = std.mem.Allocator;
@@ -1412,19 +1413,20 @@ pub const Swarm = struct {
                 // Once a minute, and a little grace.
                 if (p.pex_heard_at) |t| if (now - t < pex_interval / 2) return error.ProtocolError;
                 p.pex_heard_at = now;
-                try s.gotPeers(d.getString("added") orelse "", address.v4_length);
-                try s.gotPeers(d.getString("added6") orelse "", address.v6_length);
+                try s.gotPeers(p.address, d.getString("added") orelse "", address.v4_length);
+                try s.gotPeers(p.address, d.getString("added6") orelse "", address.v6_length);
             },
             else => {},
         }
     }
 
-    fn gotPeers(s: *Swarm, bytes: []const u8, comptime size: usize) PeerError!void {
+    fn gotPeers(s: *Swarm, from: ?Address, bytes: []const u8, comptime size: usize) PeerError!void {
         if (bytes.len % size != 0) return error.ProtocolError;
         for (0..@min(bytes.len / size, max_pex)) |i| {
             const b = bytes[i * size ..][0..size];
             const a = if (size == address.v4_length) address.fromV4(b) else address.fromV6(b);
-            if (address.plausible(a)) try s.events.append(s.gpa, .{ .found = a });
+            const may = if (from) |f| dht.mayName(f, a) else !dht.isLocal(a);
+            if (may and address.plausible(a)) try s.events.append(s.gpa, .{ .found = a });
         }
     }
 

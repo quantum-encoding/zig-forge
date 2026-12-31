@@ -1,7 +1,7 @@
 # Async Task Scheduler - Implementation Complete
 
 **Date**: 2025-11-24
-**Project**: `/home/founder/zig_forge/zig-async-scheduler`
+**Project**: `programs/async_scheduler`
 **Status**: ✅ **FULLY IMPLEMENTED**
 
 ---
@@ -279,7 +279,7 @@ Simple thread pool wrapper - threads are started by Scheduler with `workerThread
 
 ### Compile
 ```bash
-cd /home/founder/zig_forge/zig-async-scheduler
+cd programs/async_scheduler
 zig build
 ```
 

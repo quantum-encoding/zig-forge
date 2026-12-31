@@ -290,6 +290,29 @@ test "closing asks while a program runs in it" {
     try expect(t.win.quit);
 }
 
+test "a folder the shell could not begin in is told of, and its name does nothing" {
+    const Row = struct { []const u8, []const u8 };
+    for ([_]Row{
+        .{ "/home/u/two words", "/home/u/two words" },
+        .{ "/a/it's \"q\" $(x)", "/a/it's \"q\" $(x)" },
+        .{ "-rf", "-rf" },
+        .{ "/a/line\nbreak", "/a/line\\x0Abreak" },
+        .{ "/a/\x1b[2J\x1b]0;title\x07", "/a/\\x1B[2J\\x1B]0;title\\x07" },
+        .{ "/a/\xff\u{202e}", "/a/\\xFF\\u{202E}" },
+    }) |row| {
+        var t: T = undefined;
+        try t.init(100, 6);
+        defer t.deinit();
+        t.win.notOpened(row[0], "permission denied", "/home/u");
+        var want: [100]u8 = undefined;
+        const line = try std.fmt.bufPrint(&want, "zterm: cannot open {s}: permission denied. Using /home/u", .{row[1]});
+        for (0..100) |col| try testing.expectEqual(if (col < line.len) @as(u21, line[col]) else ' ', t.win.view.term.grid.getCellConst(0, @intCast(col)).char);
+        // The prompt comes at the start of the next line; nothing went to the shell.
+        try expect(t.win.view.term.cursor.row == 1 and t.win.view.term.cursor.col == 0);
+        try expect(t.win.newTitle() == null and t.sent().len == 0);
+    }
+}
+
 test "a title is told once, clean" {
     var t: T = undefined;
     try t.init(80, 24);

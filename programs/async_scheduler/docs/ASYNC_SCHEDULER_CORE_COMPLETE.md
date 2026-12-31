@@ -148,7 +148,7 @@ as_scheduler_destroy(sched);
 ### Compile Core Library
 
 ```bash
-cd /home/founder/github_public/quantum-zig-forge/programs/async_scheduler
+cd programs/async_scheduler
 zig build core
 ```
 

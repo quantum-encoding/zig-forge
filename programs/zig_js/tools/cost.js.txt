@@ -35,6 +35,12 @@
 /*escape*/ var a = 'x'.repeat(1e6); for(;;) escape(a);
 /*encodeURI*/ var a = 'x'.repeat(1e6); for(;;) encodeURI(a);
 /*localeCompare*/ var a = 'x'.repeat(1e6), b = a + 1; for(;;) a.localeCompare(b);
+/*localeCompare case*/ var a = 'x'.repeat(1e6), b = a.toUpperCase(); for(;;) a.localeCompare(b);
+/*localeCompare digits*/ var a = '7'.repeat(1e6), b = a + 1, f = new Intl.Collator('en', {numeric: true}); for(;;) f.compare(a, b);
+/*localeCompare short*/ var a = 'x'.repeat(1e6); for(;;) a.localeCompare('x');
+/*localeCompare accents*/ var a = '\u00e9'.repeat(1e6), b = a + 1; for(;;) a.localeCompare(b);
+/*localeCompare hangul*/ var a = '\uac01'.repeat(1e6), b = a + 1; for(;;) a.localeCompare(b);
+/*localeCompare signs*/ var a = '~'.repeat(1e6), b = a + 1; for(;;) a.localeCompare(b);
 /*json parse ws*/ var a = ' '.repeat(1e6) + '1'; for(;;) JSON.parse(a);
 /*json parse str*/ var a = '"' + 'x'.repeat(1e6) + '"'; for(;;) JSON.parse(a);
 /*json parse num*/ var a = '1'.repeat(1e6); for(;;) JSON.parse(a);
@@ -116,3 +122,23 @@
 /*churn shapes*/ for (var i = 0; ; i++) { var o = {}; o['k' + i] = 1; }
 /*bound chain*/ var f = () => 1; for (var i = 0; i < 1e3; i++) f = f.bind(null); for(;;) f();
 /*bound realm*/ var f = function () {}; for (var i = 0; i < 1e5; i++) f = f.bind(null); for(;;) Reflect.construct(Object, [], f);
+/*Intl date string*/ var d = new Date(0); for(;;) d.toLocaleString();
+/*Intl date zone*/ var f = new Intl.DateTimeFormat('en-GB', {timeZone: 'Europe/London', dateStyle: 'full', timeStyle: 'full'}); for(;;) f.format(1e12);
+/*Intl date range*/ var f = new Intl.DateTimeFormat('en', {dateStyle: 'full', timeStyle: 'long'}); for(;;) f.formatRangeToParts(0, 1e12);
+/*Intl date new*/ for(;;) new Intl.DateTimeFormat('en', {timeZone: 'America/New_York', year: 'numeric', month: 'long'});
+/*Intl number string*/ for(;;) (1234567.891).toLocaleString();
+/*Intl number digits*/ var f = new Intl.NumberFormat('en', {minimumFractionDigits: 100}); for(;;) f.format(1e300);
+/*Intl number range*/ var f = new Intl.NumberFormat('en', {style: 'currency', currency: 'EUR'}); for(;;) f.formatRangeToParts(1, 1e20);
+/*Intl number new*/ for(;;) new Intl.NumberFormat('en', {style: 'unit', unit: 'kilometer-per-hour', notation: 'compact'});
+/*Intl bigint*/ var n = 10n ** 100000n; for(;;) n.toLocaleString();
+/*Intl number text*/ var s = '9'.repeat(1e6), f = new Intl.NumberFormat; for(;;) try { f.format(s) } catch {}
+/*Intl plural*/ var f = new Intl.PluralRules('en', {type: 'ordinal'}); for(;;) f.select(1e15);
+/*Intl list*/ var a = Array(1e5).fill('x'), f = new Intl.ListFormat; for(;;) f.format(a);
+/*Intl names*/ var f = new Intl.DisplayNames('en', {type: 'language'}); for(;;) f.of('zh-Hant-TW');
+/*Intl locale*/ for(;;) new Intl.Locale('en-latn-us-u-ca-gregory-hc-h23-kn-nu-latn').maximize();
+/*Intl canonical*/ var a = 'en-' + 'abcde-'.repeat(80) + 'x-y'; for(;;) try { Intl.getCanonicalLocales(a) } catch {}
+/*Intl zones*/ for(;;) Intl.supportedValuesOf('timeZone');
+/*Intl zone name*/ for(;;) try { new Intl.DateTimeFormat('en', {timeZone: 'Zulu/Nowhere'}) } catch {}
+/*Intl words*/ var g = new Intl.Segmenter('en', {granularity: 'word'}).segment('ab '.repeat(3e5)); for(;;) for (var x of g);
+/*Intl sentences*/ var g = new Intl.Segmenter('en', {granularity: 'sentence'}).segment('a'.repeat(1e6)); for(;;) g.containing(1);
+/*Intl marks*/ var g = new Intl.Segmenter().segment('a' + '\u0301'.repeat(1e6)); for(;;) g.containing(1);

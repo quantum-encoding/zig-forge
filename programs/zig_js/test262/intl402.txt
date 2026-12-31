@@ -1,0 +1,124 @@
+intl402/BigInt/prototype/toLocaleString/de-DE.js	the data is English only
+intl402/Collator/prototype/resolvedOptions/ignorePunctuation-default.js	the data is English only
+intl402/Collator/prototype/resolvedOptions/resolved-collation-unicode-extensions-and-options.js	the data is English only
+intl402/Collator/usage-de.js	the data is English only
+intl402/DateTimeFormat/canonicalize-calendar.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/canonicalize-timezone.js	other names of UTC come back as UTC
+intl402/DateTimeFormat/canonicalize-utc-timezone.js	other names of UTC come back as UTC
+intl402/DateTimeFormat/intl-legacy-constructed-symbol-on-unwrap.js	the symbol for objects made without `new` is optional in the standard
+intl402/DateTimeFormat/intl-legacy-constructed-symbol-property.js	the symbol for objects made without `new` is optional in the standard
+intl402/DateTimeFormat/intl-legacy-constructed-symbol.js	the symbol for objects made without `new` is optional in the standard
+intl402/DateTimeFormat/prototype/format/german-weekday-no-year.js	the data is English only
+intl402/DateTimeFormat/prototype/format/numbering-system.js	digits are 0 to 9 only
+intl402/DateTimeFormat/prototype/format/related-year-zh.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatRangeToParts/chinese-calendar-dates.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatRangeToParts/dangi-calendar-dates.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatRangeToParts/pattern-on-calendar.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatToParts/chinese-calendar-dates.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatToParts/pattern-on-calendar.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatToParts/related-year-zh.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/formatToParts/related-year.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-default.js	the data is English only
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle-timeStyle.js	the data is English only
+intl402/DateTimeFormat/prototype/resolvedOptions/hourCycle.js	the data is English only
+intl402/DateTimeFormat/prototype/resolvedOptions/resolved-calendar-unicode-extensions-and-options.js	the calendar is the Gregorian only
+intl402/DateTimeFormat/prototype/resolvedOptions/resolved-numbering-system-unicode-extensions-and-options.js	digits are 0 to 9 only
+intl402/DateTimeFormat/timezone-case-insensitive.js	other names of UTC come back as UTC
+intl402/DisplayNames/ctor-custom-get-prototype-poison-throws.js	the options are read before the prototype
+intl402/FallbackSymbol/description.js	the symbol for objects made without `new` is optional in the standard
+intl402/FallbackSymbol/per-realm.js	the symbol for objects made without `new` is optional in the standard
+intl402/Intl/getCanonicalLocales/canonicalized-tags.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/complex-language-subtag-replacement.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/complex-region-subtag-replacement.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/grandfathered.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/non-iana-canon.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/preferred-grandfathered.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/preferred-variant.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/transformed-ext-canonical.js	the -t- extension is kept as it is given
+intl402/Intl/getCanonicalLocales/transformed-ext-invalid.js	the -t- extension is kept as it is given
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-calendar.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-col-strength.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-measurement-system.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-region.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-subdivision.js	no table of aliases of tags and keyword values
+intl402/Intl/getCanonicalLocales/unicode-ext-canonicalize-timezone.js	other names of UTC come back as UTC
+intl402/Intl/supportedValuesOf/numberingSystems-with-simple-digit-mappings.js	digits are 0 to 9 only
+intl402/ListFormat/constructor/constructor/locales-valid.js	the data is English only
+intl402/ListFormat/prototype/format/es-es-long.js	the data is English only
+intl402/ListFormat/prototype/format/es-es-short.js	the data is English only
+intl402/ListFormat/prototype/formatToParts/es-es-long.js	the data is English only
+intl402/ListFormat/prototype/formatToParts/es-es-short.js	the data is English only
+intl402/Locale/constructor-apply-options-canonicalizes-twice.js	no table of aliases of tags and keyword values
+intl402/Locale/constructor-non-iana-canon.js	no table of aliases of tags and keyword values
+intl402/Locale/constructor-options-canonicalized.js	no table of aliases of tags and keyword values
+intl402/Locale/constructor-options-region-valid.js	no table of aliases of tags and keyword values
+intl402/Locale/constructor-tag.js	extensions stay in the order given
+intl402/Locale/extensions-grandfathered.js	no table of aliases of tags and keyword values
+intl402/Locale/getters-grandfathered.js	no table of aliases of tags and keyword values
+intl402/Locale/likely-subtags-grandfathered.js	no table of aliases of tags and keyword values
+intl402/Locale/likely-subtags.js	likely subtags are there for common languages only
+intl402/Locale/prototype/calendar/canonicalize.js	no table of aliases of tags and keyword values
+intl402/Locale/prototype/minimize/removing-likely-subtags-first-adds-likely-subtags.js	likely subtags are there for common languages only
+intl402/Locale/reject-duplicate-variants-in-tlang.js	the -t- extension is kept as it is given
+intl402/NumberFormat/intl-legacy-constructed-symbol-on-unwrap.js	the symbol for objects made without `new` is optional in the standard
+intl402/NumberFormat/intl-legacy-constructed-symbol-property.js	the symbol for objects made without `new` is optional in the standard
+intl402/NumberFormat/intl-legacy-constructed-symbol.js	the symbol for objects made without `new` is optional in the standard
+intl402/NumberFormat/prototype/format/engineering-scientific-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/engineering-scientific-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/notation-compact-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/notation-compact-ja-JP.js	the data is English only
+intl402/NumberFormat/prototype/format/notation-compact-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/format/notation-compact-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/numbering-systems.js	digits are 0 to 9 only
+intl402/NumberFormat/prototype/format/signDisplay-currency-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-currency-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-currency-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-negative-currency-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-negative-currency-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-negative-currency-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-negative-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/signDisplay-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/unit-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/unit-ja-JP.js	the data is English only
+intl402/NumberFormat/prototype/format/unit-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/format/unit-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/format/useGrouping-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/useGrouping-en-IN.js	the data is English only
+intl402/NumberFormat/prototype/format/useGrouping-extended-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/format/useGrouping-extended-en-IN.js	the data is English only
+intl402/NumberFormat/prototype/formatRange/pt-PT.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/engineering-scientific-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/engineering-scientific-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/notation-compact-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/notation-compact-ja-JP.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/notation-compact-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/notation-compact-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-currency-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-currency-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-currency-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-negative-currency-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-negative-currency-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-negative-currency-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-negative-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/signDisplay-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/unit-de-DE.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/unit-ja-JP.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/unit-ko-KR.js	the data is English only
+intl402/NumberFormat/prototype/formatToParts/unit-zh-TW.js	the data is English only
+intl402/NumberFormat/prototype/resolvedOptions/resolved-numbering-system-unicode-extensions-and-options.js	digits are 0 to 9 only
+intl402/PluralRules/prototype/resolvedOptions/plural-categories-order.js	the data is English only
+intl402/PluralRules/prototype/select/notation.js	the data is English only
+intl402/RelativeTimeFormat/constructor/constructor/locales-valid.js	the data is English only
+intl402/RelativeTimeFormat/prototype/format/pl-pl-style-long.js	the data is English only
+intl402/RelativeTimeFormat/prototype/format/pl-pl-style-narrow.js	the data is English only
+intl402/RelativeTimeFormat/prototype/format/pl-pl-style-short.js	the data is English only
+intl402/RelativeTimeFormat/prototype/formatToParts/pl-pl-style-long.js	the data is English only
+intl402/RelativeTimeFormat/prototype/formatToParts/pl-pl-style-narrow.js	the data is English only
+intl402/RelativeTimeFormat/prototype/formatToParts/pl-pl-style-short.js	the data is English only
+intl402/RelativeTimeFormat/prototype/resolvedOptions/resolved-numbering-system-unicode-extensions-and-options.js	digits are 0 to 9 only
+intl402/Segmenter/constructor/constructor/locales-valid.js	the data is English only
+intl402/Segmenter/constructor/supportedLocalesOf/locales-specific.js	the data is English only
+intl402/String/prototype/toLocaleLowerCase/special_casing_Azeri.js	a dot above is found only next to its letter
+intl402/String/prototype/toLocaleLowerCase/special_casing_Lithuanian.js	the data is English only
+intl402/String/prototype/toLocaleLowerCase/special_casing_Turkish.js	a dot above is found only next to its letter
+intl402/String/prototype/toLocaleUpperCase/special_casing_Lithuanian.js	the data is English only

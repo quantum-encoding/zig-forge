@@ -44,6 +44,8 @@ pub const State = struct {
     settled: bool = false,
     /// The value of the focused field when it got the focus, or after the last `change`. Owned.
     before: ?[]u8 = null,
+    /// `World.version` when `loseFocus` last looked.
+    looked: ?u64 = null,
 
     pub fn deinit(s: *State, w: *World) void {
         if (s.before) |b| w.a.free(b);
@@ -413,6 +415,7 @@ pub fn loseFocus(w: *World) Error!void {
     if (id == none) return;
     const v = w.view orelse return;
     _ = try v.fresh();
+    w.input.looked = w.version;
     if (!isFocusable(w.doc, id) or !isShown(w, v, id)) try focus(w, none);
 }
 
@@ -440,7 +443,8 @@ pub fn hopes(w: *World, id: NodeId) Error!void {
 pub fn wantsFrame(w: *const World) bool {
     const v = w.view orelse return false;
     // What has the focus may be hidden by the last change: see `loseFocus`.
-    if (v.scanned != w.version and w.doc.deref(w.doc.focus) != none) return true;
+    // A script that read a size since then had it laid out already.
+    if ((v.scanned != w.version or w.input.looked != w.version) and w.doc.deref(w.doc.focus) != none) return true;
     return w.input.hopefuls.items.len > 0 and (v.scanned != w.version or v.awaited == 0);
 }
 

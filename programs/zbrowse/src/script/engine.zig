@@ -443,6 +443,8 @@ pub const Engine = struct {
         run(ctx, w, f) catch |x| {
             // Neither leaves anything half done in the document: a change is made or it is not.
             e.ended = if (x == error.OutOfMemory) .memory else .time;
+            // No script runs any more, and the page is still to be laid out.
+            rt.heap.limit += policy.limits.memory_after;
             e.page.has_script = true;
             w.depth = 0;
             w.dispatching = 0;

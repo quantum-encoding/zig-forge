@@ -209,6 +209,7 @@ pub fn install(rt: *Runtime, r: *Realm) Error!void {
     try methods(rt, r.get(.regexp_iterator_prototype), &.{.{ .name = "next", .f = regexp.iteratorNext }});
     try tag(rt, r.get(.regexp_iterator_prototype), "RegExp String Iterator");
     try binaryTypes(rt, r);
+    try @import("../intl/intl.zig").install(rt, r);
     const js = try rt.newObject();
     try methods(rt, js, &json.methods);
     try tag(rt, js, "JSON");

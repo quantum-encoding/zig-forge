@@ -1,12 +1,8 @@
 # Warp Gate
 
-> **Not ready for use.** `warp send` and `warp recv` refuse to run. A password-based key exchange,
-> which both devices need before files can be sent safely with a short code, is still missing. What
-> follows describes what Warp Gate is meant to do.
-
-**Peer-to-peer code transfer without cloud intermediaries.**
-
-Send files directly from laptop to laptop using just a short transfer code.
+`warp` is to send files straight from one computer to another with a short code. **Not ready for use:** `warp send` and
+`warp recv` refuse to run, for the key exchange that would make a short code safe is not written yet. What follows
+describes what is planned.
 
 ```
 $ warp send ./my-project
@@ -21,7 +17,7 @@ Receiving: my-project (12.4 MB)
 
 ## Features
 
-- **No cloud servers** - Direct device-to-device transfer
+- **No storage in between** - Direct device-to-device transfer
 - **NAT traversal** - Works across different networks via STUN/UDP hole punching
 - **Local discovery** - Instant transfer on same LAN via mDNS
 - **Encrypted** - ChaCha20-Poly1305 AEAD encryption

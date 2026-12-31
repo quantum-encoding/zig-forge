@@ -750,3 +750,95 @@ test "a machine keeps its root when it is served the next one of another reposit
     try testing.expect(w.repo.files.swapRemove("2.root.json"));
     try testing.expectEqual(1, (try w.c.refresh(w.repo.fetcher())).root.version);
 }
+
+test "names, link targets and descriptions have no control characters, written in two bytes either" {
+    const tar = zpkg.tar;
+    // U+0080, U+0085, U+009B and U+009F; next to them U+00A0 and U+00C2, which are none.
+    for ([_][]const u8{ "\u{80}", "\u{85}", "\u{9b}", "\u{9f}" }) |c| {
+        var buffer: [8]u8 = undefined;
+        const name = try std.fmt.bufPrint(&buffer, "a{s}b", .{c});
+        try testing.expect(!tar.safePath(name));
+        try testing.expect(!tar.safeLink("l", name));
+        const info: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any", .description = name };
+        try testing.expectError(error.InvalidManifest, info.check());
+    }
+    for ([_][]const u8{ "a\u{a0}b", "a\u{c2}b", "\u{442}\u{435}\u{441}\u{442}", "\u{65e5}\u{672c}" }) |name| {
+        try testing.expect(tar.safePath(name));
+        try testing.expect(tar.safeLink("l", name));
+        try (zpkg.manifest.Info{ .name = "a", .version = "1.0.0", .arch = "any", .description = name }).check();
+    }
+}
+
+test "one package that is refused stops the whole list, and is named with its field" {
+    var w: World = .{ .arena = undefined };
+    try w.start(&.{ lib1, world.hello1 });
+    defer w.end();
+    const a = w.arena.allocator();
+    w.repo.list.items[0].info.description = "a\u{9b}2Jb";
+    try w.repo.publish(&.{});
+    try testing.expectError(error.InvalidManifest, w.install(&.{"hello"}));
+    try testing.expectEqualStrings("libgreet 1.0.0: description", w.c.refused);
+    w.repo.list.items[0].info.description = "";
+    try w.repo.publish(&.{});
+    const at = (try w.install(&.{"hello"})).generation;
+    try testing.expectEqualStrings("", w.c.refused);
+
+    // The same in the database of what is installed.
+    const path = try std.fmt.allocPrint(a, "zpkg/gen/{d}/db.json", .{at});
+    const text = try zpkg.json.canonical(a, try zpkg.json.parse(a, try world.read(&w.c, path)));
+    const none = "\"description\":\"\"";
+    const first = std.mem.indexOf(u8, text, none).?;
+    try replace(&w.c, path, 0o644, try std.mem.concat(a, u8, &.{ text[0..first], "\"description\":\"\\u009b\"", text[first + none.len ..] }));
+    try testing.expectError(error.DatabaseDamaged, w.c.databaseOf(at));
+    try testing.expect(std.mem.endsWith(u8, w.c.refused, " 1.0.0: description"));
+    // The offered list is in order, and nothing is said of it.
+    const u = try w.c.stored();
+    try testing.expectEqual(2, (try w.c.available(&u)).len);
+    try testing.expectEqualStrings("", w.c.refused);
+
+    const good: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any" };
+    for ([_]zpkg.manifest.Info{
+        .{ .name = "A", .version = "1.0.0", .arch = "any" },
+        .{ .name = "a", .version = "1.0.0", .arch = "\x1b" },
+        .{ .name = "a", .version = "\x1b", .arch = "any" },
+        .{ .name = "a", .version = "1.0.0", .arch = "any", .description = "\x1b" },
+        .{ .name = "a", .version = "1.0.0", .arch = "any", .depends = &.{.{ .name = "a", .version = "1.0.0" }} },
+    }, [_][]const u8{ "name", "arch", "version", "description", "depends" }) |bad, field| {
+        try testing.expectError(error.InvalidManifest, bad.check());
+        try testing.expectEqualStrings(field, @tagName(bad.refused()));
+    }
+    try good.check();
+}
+
+test "names, link targets and descriptions have nothing that changes the order in which they are read" {
+    const tar = zpkg.tar;
+    for ([_][]const u8{
+        "\u{61c}",  "\u{200e}", "\u{200f}", "\u{2028}", "\u{2029}", "\u{202a}", "\u{202b}", "\u{202c}",
+        "\u{202d}", "\u{202e}", "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}",
+    }) |c| {
+        for ([_][]const u8{ "", "a" }) |before| for ([_][]const u8{ "", "b" }) |after| {
+            var buffer: [8]u8 = undefined;
+            const name = try std.fmt.bufPrint(&buffer, "{s}{s}{s}", .{ before, c, after });
+            try testing.expect(!tar.safePath(name));
+            try testing.expect(!tar.safeLink("l", name));
+            const info: zpkg.manifest.Info = .{ .name = "a", .version = "1.0.0", .arch = "any", .description = name };
+            try testing.expectError(error.InvalidManifest, info.check());
+        };
+    }
+    // Their neighbours, and letters that are written from right to left without them.
+    for ([_][]const u8{ "\u{61b}", "\u{61d}", "\u{200d}", "\u{2010}", "\u{2027}", "\u{202f}", "\u{2065}", "\u{206a}", "\u{5e9}\u{5dc}" }) |name| {
+        try testing.expect(tar.safePath(name));
+        try testing.expect(tar.safeLink("l", name));
+        try (zpkg.manifest.Info{ .name = "a", .version = "1.0.0", .arch = "any", .description = name }).check();
+    }
+}
+
+test "bytes that are no UTF-8 are no JSON" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{ "\x9b", "a\xc2", "\xe2\x80", "\xc0\x9b", "\xed\xa0\x80", "\\ud800" }) |bytes| {
+        const text = try std.mem.concat(arena.allocator(), u8, &.{ "{\"a\":\"", bytes, "\"}" });
+        try testing.expectError(error.InvalidJson, zpkg.json.parse(arena.allocator(), text));
+    }
+    _ = try zpkg.json.parse(arena.allocator(), "{\"a\":\"\u{9b}\"}");
+}

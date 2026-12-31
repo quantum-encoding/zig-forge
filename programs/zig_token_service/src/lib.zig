@@ -258,6 +258,20 @@ pub const TokenService = struct {
         if (use == .access) self.active_sessions.dec();
     }
 
+    /// The revoked tokens, for `loadRevocations` after a restart or in another process. It names no
+    /// token. The caller owns it, stores it, and keeps strangers from changing it.
+    pub fn saveRevocations(self: *const Self, allocator: std.mem.Allocator) ![]u8 {
+        return self.revocation_filter.encodeAlloc(allocator);
+    }
+
+    /// Adds what `saveRevocations` gave; what was revoked here stays so. `error.IncompatibleFilters`
+    /// unless both were made with the same `expected_revocations` and `false_positive_rate`.
+    pub fn loadRevocations(self: *Self, saved: []const u8) !void {
+        var other = try bloom.BloomFilter([]const u8).decodeAlloc(self.allocator, saved);
+        defer other.deinit();
+        try self.revocation_filter.unionWith(&other);
+    }
+
     /// Get Prometheus-formatted metrics
     pub fn getMetrics(self: *Self, writer: anytype) !void {
         try self.tokens_issued.write(writer);
@@ -602,6 +616,41 @@ test "revoking one session leaves another of the same second" {
     try service.revokeToken(one.access_token);
     try std.testing.expectError(error.TokenRevoked, service.verifyToken(one.access_token));
     (try service.verifyToken(two.access_token)).deinit(std.testing.allocator);
+}
+
+test "revoked tokens stay so after a restart" {
+    const gpa = std.testing.allocator;
+    var before = try TokenService.init(gpa, strict);
+    defer before.deinit();
+    const gone = try before.issueToken("a");
+    defer gone.deinit(gpa);
+    const good = try before.issueToken("a");
+    defer good.deinit(gpa);
+    try before.revokeToken(gone.access_token);
+    const saved = try before.saveRevocations(gpa);
+    defer gpa.free(saved);
+
+    var after = try TokenService.init(gpa, strict);
+    defer after.deinit();
+    const later = try after.issueToken("b");
+    defer later.deinit(gpa);
+    try after.revokeToken(later.access_token);
+    (try after.verifyToken(gone.access_token)).deinit(gpa);
+    // What is no whole state changes nothing.
+    for ([_][]const u8{ "", "x", saved[0 .. saved.len - 1] }) |bad| {
+        if (after.loadRevocations(bad)) |_| return error.TestUnexpectedResult else |_| {}
+    }
+    (try after.verifyToken(gone.access_token)).deinit(gpa);
+    for (0..2) |_| try after.loadRevocations(saved);
+    try std.testing.expectError(error.TokenRevoked, after.verifyToken(gone.access_token));
+    try std.testing.expectError(error.TokenRevoked, after.verifyToken(later.access_token));
+    (try after.verifyToken(good.access_token)).deinit(gpa);
+
+    var smaller = strict;
+    smaller.expected_revocations = strict.expected_revocations / 2;
+    var other = try TokenService.init(gpa, smaller);
+    defer other.deinit();
+    try std.testing.expectError(error.IncompatibleFilters, other.loadRevocations(saved));
 }
 
 test "only tokens of this service get into the filter, and once" {

@@ -63,6 +63,7 @@ Requests (client → zcomp), opcodes from `0x0001`:
 | `0x0012` | `panel_dock` | window | 0 | `reserve u32` (1..16384), `height u32` (0 = the output's, else ≥ `reserve`) (version 3, the panel) |
 | `0x0013` | `panel_activate` | connection | 0 | `window u32`, `serial u32` (version 3, the panel) |
 | `0x0014` | `panel_launch` | connection | 0 | `pid u32`, `serial u32` (version 4, the panel) |
+| `0x0015` | `launch` | connection | 0 | `pid u32`, `serial u32` (version 5) |
 
 Events (zcomp → client), opcodes from `0x8001`:
 
@@ -163,6 +164,8 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
   whose first window may then take the keyboard. A program cannot present it: it names a process,
   and which process a connection is from is the kernel's word. `panel_menu {serial}` is the key for
   the panel's menu.
+- Version 5: `launch {pid, serial}` is the same for a child of the client in use, as a terminal
+  opened from a file browser. When it counts is the server's rule (`programs/zcomp`).
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

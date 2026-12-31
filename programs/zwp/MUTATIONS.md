@@ -26,6 +26,8 @@ three green ones were the empty root `test {}`, the opcode-range test (the opcod
 declaration, not a behaviour), and the too-short test, which the stub's `error.TooShort`
 satisfied by coincidence; `frame-too-short` below shows it red against a real defect.
 
+`launch-in-v4` was added and `opcode-unknown` changed on 31 Dec 2026; both were run: red.
+
 | mutation | file | result | tests red |
 |---|---|---|---|
 | `frame-too-short`: a datagram shorter than the header is read anyway | `src/codec.zig` | red | 2: reject: datagram shorter than a header; property: the decoders never crash on random bytes or mutated messages (120000 datagrams) |
@@ -75,5 +77,6 @@ satisfied by coincidence; `frame-too-short` below shows it red against a real de
 | `launch-in-v3`: a version 3 connection may send version 4's request | `src/protocol.zig` | red | 1: versions: launching and the menu's key are version 4's |
 | `menu-in-v3`: a version 3 client takes version 4's event | `src/protocol.zig` | red | 1: versions: launching and the menu's key are version 4's |
 | `panel-low`: a panel may be lower than its reserve | `src/validate.zig` | red | 1: panel: a dock names a window, the rest the connection, and the sizes are checked |
+| `launch-in-v4`: a version 4 connection may send version 5's request | `src/protocol.zig` | red | 1: versions: a client that is not the panel names what it started from version 5 on |
 
 The two `version-` rows were added and run on 23 Dec 2026, the three `panel-` rows on 24 Dec.

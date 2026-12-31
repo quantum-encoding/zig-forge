@@ -121,6 +121,7 @@ fn randomRequest(rng: std.Random, st: *Store, op: p.RequestOp) p.Request {
         },
         .panel_activate => .{ .panel_activate = .{ .window = rng.int(u32), .serial = rng.int(u32) } },
         .panel_launch => .{ .panel_launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
+        .launch => .{ .launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
     };
 }
 
@@ -165,7 +166,7 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
 }
 
 fn anyRequestOp(rng: std.Random) p.RequestOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_launch)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.launch)));
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {

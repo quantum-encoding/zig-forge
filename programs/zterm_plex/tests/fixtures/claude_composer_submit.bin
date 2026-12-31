@@ -1,13 +1,13 @@
 7[r8[?25h[?25l[?2004h[?1004h[?2031h[<u[>1u[>4;2m[>0q[c]0;✳ Claude Code[?2026h[38;2;255;153;51m╭───[6GClaude[13GCode[18G[38;2;153;153;153mv2.1.214[27G[38;2;255;153;51m─────────────────────────────────────────────────────────────────────────────────────────────╮[39m
 [38;2;255;153;51m│[54G[2m│[56G[22m[1mTips[61Gfor[65Ggetting[73Gstarted[120G[22m│[39m
-[38;2;255;153;51m│[19G[39m[1mWelcome[27Gback[32GRich![54G[22m[2m[38;2;255;153;51m│[56G[39m[22mRun[60G/init[66Gto[69Gcreate[76Ga[78GCLAUDE.md[88Gfile[93Gwith[98Ginstructions[111Gfor[115GCla…[120G[38;2;255;153;51m│[39m
+[38;2;255;153;51m│[19G[39m[1mWelcome[27Gback[32GUser![54G[22m[2m[38;2;255;153;51m│[56G[39m[22mRun[60G/init[66Gto[69Gcreate[76Ga[78GCLAUDE.md[88Gfile[93Gwith[98Ginstructions[111Gfor[115GCla…[120G[38;2;255;153;51m│[39m
 [38;2;255;153;51m│[54G[2m│[56G[22m───────────────────────────────────────────────────────────────[120G│[39m
 [38;2;255;153;51m│[24G[38;2;215;119;87m ▐[48;2;0;0;0m▛███▜[49m▌[54G[2m[38;2;255;153;51m│[56G[22m[1mWhat's[63Gnew[120G[22m│[39m
 [38;2;255;153;51m│[24G[38;2;215;119;87m▝▜[48;2;0;0;0m█████[49m▛▘[54G[2m[38;2;255;153;51m│[56G[39m[22mFixed[62Gsingle-segment[77G`dir/**`[86Gallow[92Grules[98Glike[103G`Edit(src/**)`[118G…[120G[38;2;255;153;51m│[39m
 [38;2;255;153;51m│[24G[38;2;215;119;87m [26G▘▘[29G▝▝[54G[2m[38;2;255;153;51m│[56G[39m[22mFixed[62Ga[64Gpermission-check[81Gbypass[88Gaffecting[98Gcommands[107Grun[111Gin[114GWind…[120G[38;2;255;153;51m│[39m
 [38;2;255;153;51m│[8G[38;2;153;153;153mHaiku[14G4.5[18G·[20GClaude[27GMax[31G·[54G[2m[38;2;255;153;51m│[56G[39m[22mFixed[62GBash[67Gpermission[78Gchecks[85Gto[88Gfail[93Gclosed[100Gon[103Gfile-descriptor…[120G[38;2;255;153;51m│[39m
-[38;2;255;153;51m│[8G[38;2;153;153;153msilentstonesyt@gmail.com's[35GOrganization[54G[2m[38;2;255;153;51m│[56G[22m[38;2;153;153;153m[3m/release-notes[71Gfor[75Gmore[120G[23m[38;2;255;153;51m│[39m
-[38;2;255;153;51m│[4G[38;2;153;153;153m~/…/poly-repo/Appleverse/aiconductor/aiconductor[54G[2m[38;2;255;153;51m│[120G[22m│[39m
+[38;2;255;153;51m│[8G[38;2;153;153;some.person.name@example.com's[35GOrganization[54G[2m[38;2;255;153;51m│[56G[22m[38;2;153;153;153m[3m/release-notes[71Gfor[75Gmore[120G[23m[38;2;255;153;51m│[39m
+[38;2;255;153;51m│[4G[38;2;153;153;153m~/…/some-repo/somefolder/someproject/someproject[54G[2m[38;2;255;153;51m│[120G[22m│[39m
 [38;2;255;153;51m╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯[39m
 
 
@@ -31,7 +31,7 @@
 
 
 
-[2C[4A[?25h[?2026l]777;notify;warp://cli-agent;{"v":1,"agent":"claude","event":"prompt_submit","session_id":"b8a2604a-da72-4506-b379-148fb59d50d4","cwd":"/Users/director/work/poly-repo/Appleverse/aiconductor/aiconductor","project":"aiconductor","query":"hey claude hows it going, reply with just: ok"}[?2026h[?25l[2D[4B[7A[38;2;255;153;51m✢[39m
+[2C[4A[?25h[?2026l]777;notify;warp://cli-agent;{"v":1,"agent":"claude","event":"prompt_submit","session_id":"b8a2604a-da72-4506-b379-148fb59d50d4","cwd":"/Users/somebody/fold/some-repo/somefolder/someproject/someproject","project":"someproject","query":"hey claude hows it going, reply with just: ok"}[?2026h[?25l[2D[4B[7A[38;2;255;153;51m✢[39m
 
 
 
@@ -112,6 +112,6 @@
 
 
 
-[2C[4A[?25h[?2026l]777;notify;warp://cli-agent;{"v":1,"agent":"claude","event":"stop","session_id":"b8a2604a-da72-4506-b379-148fb59d50d4","cwd":"/Users/director/work/poly-repo/Appleverse/aiconductor/aiconductor","project":"aiconductor","query":"","response":"","transcript_path":"/Users/director/.claude/projects/-Users-director-work-poly-repo-Appleverse-aiconductor-aiconductor/b8a2604a-da72-4506-b379-148fb59d50d4.jsonl"}]0;✳ Greeting and status check[?2026h[?25l[2D[4B[7A[38;2;153;153;153m✻[3GCrunched for 3s[39m[K[3B❯ [21C[2B[38;2;153;153;153m? for shortcuts[39m 
+[2C[4A[?25h[?2026l]777;notify;warp://cli-agent;{"v":1,"agent":"claude","event":"stop","session_id":"b8a2604a-da72-4506-b379-148fb59d50d4","cwd":"/Users/somebody/fold/some-repo/somefolder/someproject/someproject","project":"someproject","query":"","response":"","transcript_path":"/Users/somebody/.folder/folderfo/-folde-rfolderf-olde-rfol-derf-olderfolde-rfolderfold-erfolderfol/folderfo-lder-fold-erfo-lderfolderfo.lderf"}]0;✳ Greeting and status check[?2026h[?25l[2D[4B[7A[38;2;153;153;153m✻[3GCrunched for 3s[39m[K[3B❯ [21C[2B[38;2;153;153;153m? for shortcuts[39m 
 
 [2C[4A[?25h[?2026l[?2026h[?25l[2D[4B[2K[G[1A[82C[1A                                 [38;2;51;153;255m/rc[1B[39m[K[2C[3A[?25h[?2026l

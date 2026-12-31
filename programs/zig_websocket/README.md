@@ -10,6 +10,7 @@ Module `zig-websocket`, root `src/lib.zig`. Needs the forge's Zig 0.17.0 (`scrip
 var client = try websocket.Client.init(allocator);
 defer client.deinit();
 client.max_message_size = 1 << 20; // default 16 MiB, over all frames of a message
+client.timeout_ms = 30_000; // default 0, no limit
 try client.connect("wss://example.com/feed");
 try client.sendText("hello");
 while (try client.receive()) |received| {
@@ -19,7 +20,7 @@ while (try client.receive()) |received| {
 }
 ```
 
-`receive` gives whole messages. It answers pings and the server's close itself, and gives that close as the last message. After any error the connection is closed. There are no time limits: it waits as long as the server says nothing. One thread at a time.
+`receive` gives whole messages. It answers pings and the server's close itself, and gives that close as the last message. After any error the connection is closed. `timeout_ms` limits `connect`, each send, and the wait for each message; then it is `error.Timeout`. It is 0 unless set, which waits for ever. One thread at a time.
 
 ## Server
 

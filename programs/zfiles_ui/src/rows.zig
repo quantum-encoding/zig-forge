@@ -41,8 +41,8 @@ pub const Rows = struct {
     pub const Callbacks = struct {
         /// Enter, or a double click.
         open: *const fn (*anyopaque, usize) void,
-        /// The other button, at this place of the window.
-        menu: *const fn (*anyopaque, x: i32, y: i32) void,
+        /// The other button, on this row or on none, at this place of the window.
+        menu: *const fn (*anyopaque, row: ?usize, x: i32, y: i32) void,
         changed: *const fn (*anyopaque) void,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
@@ -97,6 +97,12 @@ pub const Rows = struct {
         self.cursor = @min(i, self.entries.len -| 1);
         self.anchor = self.cursor;
         self.show(self.cursor);
+        self.cb.changed(self.ctx);
+    }
+
+    fn none(self: *Rows) void {
+        for (self.entries) |*e| e.selected = false;
+        self.node.invalidate();
         self.cb.changed(self.ctx);
     }
 
@@ -156,15 +162,15 @@ pub const Rows = struct {
                 if (!b.pressed) return true;
                 const at = self.rowAt(b.y);
                 if (b.button == zui.event.button_right) {
-                    if (at) |i| if (!self.entries[i].selected) self.only(i);
-                    self.cb.menu(self.ctx, @intFromFloat(b.x), @intFromFloat(b.y));
+                    if (at) |i| {
+                        if (!self.entries[i].selected) self.only(i);
+                    } else self.none();
+                    self.cb.menu(self.ctx, at, @intFromFloat(b.x), @intFromFloat(b.y));
                     return true;
                 }
                 if (b.button != zui.event.button_left) return true;
                 const i = at orelse {
-                    for (self.entries) |*x| x.selected = false;
-                    self.node.invalidate();
-                    self.cb.changed(self.ctx);
+                    self.none();
                     return true;
                 };
                 const now = self.cb.now(self.ctx);

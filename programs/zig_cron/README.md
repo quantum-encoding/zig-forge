@@ -47,7 +47,7 @@ Config example:
 
 ## Build
 
-Requires Zig 0.16. Links libc.
+Requires Zig 0.17.0. Links libc.
 
 ```
 zig build            # build the zig-cron executable

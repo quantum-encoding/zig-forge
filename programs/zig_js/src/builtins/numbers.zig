@@ -1,5 +1,6 @@
 //! Number, BigInt, Math, and the numeric globals.
 const std = @import("std");
+const intl = @import("../intl/number.zig");
 const v = @import("../value.zig");
 const obj = @import("../object.zig");
 const string = @import("../string.zig");
@@ -96,7 +97,7 @@ fn toString(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn toLocaleString(rt: *Runtime, c: *const Call) Error!Value {
-    return .{ .string = try rt.numberString(try self(rt, c)) };
+    return intl.toLocaleString(rt, .{ .number = try self(rt, c) }, c.arg(0), c.arg(1));
 }
 
 fn valueOf(rt: *Runtime, c: *const Call) Error!Value {
@@ -182,7 +183,8 @@ fn thisBig(rt: *Runtime, c: *const Call) Error!*bigint.BigInt {
 
 fn bigToString(rt: *Runtime, c: *const Call) Error!Value {
     const b = try thisBig(rt, c);
-    return .{ .string = try bigint.toString(rt, b, if (c.native().magic == 1) 10 else try radixArg(rt, c.arg(0))) };
+    if (c.native().magic == 1) return intl.toLocaleString(rt, .{ .bigint = b }, c.arg(0), c.arg(1));
+    return .{ .string = try bigint.toString(rt, b, try radixArg(rt, c.arg(0))) };
 }
 
 fn bigValueOf(rt: *Runtime, c: *const Call) Error!Value {

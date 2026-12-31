@@ -25,7 +25,7 @@ const net = std.Io.net;
 const http = std.http;
 
 /// WebSocket client for connecting to wss:// or ws:// endpoints. One thread at a time: `receive`
-/// also sends, to answer pings and the server's close. It waits as long as the server is silent.
+/// also sends, to answer pings and the server's close.
 pub const Client = struct {
     allocator: Allocator,
     io_threaded: *Io.Threaded,
@@ -36,6 +36,9 @@ pub const Client = struct {
     /// Upper bound on an incoming message, in however many frames it comes. Refused before
     /// room is made for it.
     max_message_size: usize = 16 * 1024 * 1024,
+    /// For a whole `connect`, a whole send, and each `receive` until it has its message; pings do
+    /// not extend it. Then `error.Timeout`, and the connection is closed. 0 waits for ever.
+    timeout_ms: u64 = 0,
 
     pub fn init(allocator: Allocator) !Client {
         const io_threaded = try allocator.create(Io.Threaded);
@@ -64,6 +67,10 @@ pub const Client = struct {
 
     /// Connect to a WebSocket URL and perform upgrade handshake
     pub fn connect(self: *Client, url: []const u8) !void {
+        return self.within(connectNow, .{ self, url });
+    }
+
+    fn connectNow(self: *Client, url: []const u8) !void {
         if (self.state != .connecting) return error.AlreadyConnected;
         const uri = try httpUri(url);
 
@@ -129,12 +136,12 @@ pub const Client = struct {
     /// Send a text message
     pub fn sendText(self: *Client, message: []const u8) !void {
         if (!std.unicode.utf8ValidateSlice(message)) return error.InvalidUtf8;
-        try self.sendMessage(.text, message);
+        try self.within(sendMessage, .{ self, .text, message });
     }
 
     /// Send a binary message
     pub fn sendBinary(self: *Client, data: []const u8) !void {
-        try self.sendMessage(.binary, data);
+        try self.within(sendMessage, .{ self, .binary, data });
     }
 
     fn sendMessage(self: *Client, opcode: Opcode, payload: []const u8) !void {
@@ -174,6 +181,10 @@ pub const Client = struct {
     /// Null once the connection is closed. After an error the connection is closed, and the
     /// server told why if it broke a rule.
     pub fn receive(self: *Client) !?Message {
+        return self.within(receiveNow, .{self});
+    }
+
+    fn receiveNow(self: *Client) !?Message {
         if (self.state != .open) return null;
         return self.nextMessage() catch |err| {
             if (self.connection != null and err != error.ReadFailed) self.sendClose(@intFromEnum(websocket.closeCodeOf(err))) catch {};
@@ -221,8 +232,55 @@ pub const Client = struct {
 
     /// Says goodbye and closes, without waiting for the server's answer.
     pub fn close(self: *Client) void {
-        if (self.state == .open) self.sendClose(@intFromEnum(websocket.CloseCode.normal_closure)) catch {};
+        if (self.state == .open) self.within(sendClose, .{ self, @intFromEnum(websocket.CloseCode.normal_closure) }) catch {};
         self.drop();
+    }
+
+    fn Within(comptime Result: type) type {
+        const u = @typeInfo(Result).error_union;
+        return (u.error_set || Io.ConcurrentError || Io.Cancelable || error{Timeout})!u.payload;
+    }
+
+    /// Runs `func` for at most `timeout_ms`. It has returned before this does.
+    fn within(self: *Client, comptime func: anytype, args: anytype) Within(@TypeOf(@call(.auto, func, args))) {
+        if (self.timeout_ms == 0) return @call(.auto, func, args);
+        const Result = @TypeOf(@call(.auto, func, args));
+        const Task = union(enum) { work: Result, timer: Io.Cancelable!void };
+        const run = struct {
+            fn work(a: @TypeOf(args)) Result {
+                return @call(.auto, func, a);
+            }
+            fn timer(io: Io, ms: u64) Io.Cancelable!void {
+                return io.sleep(.fromMilliseconds(@intCast(@min(ms, 365 * std.time.ms_per_day))), .awake);
+            }
+        };
+        const io = self.io_threaded.io();
+        var buffer: [2]Task = undefined;
+        var select: Io.Select(Task) = .init(io, &buffer);
+        // The timer first: without a thread for the second nothing has been sent yet.
+        try select.concurrent(.timer, run.timer, .{ io, self.timeout_ms });
+        select.concurrent(.work, run.work, .{args}) catch |err| {
+            while (select.cancel()) |_| {}
+            return err;
+        };
+        const first = select.await();
+        // What was done while the time ran out still counts, and must not be lost.
+        var done: ?Result = null;
+        if (first) |task| switch (task) {
+            .work => |result| done = result,
+            .timer => {},
+        } else |_| {}
+        while (select.cancel()) |task| switch (task) {
+            .work => |result| {
+                if (result) |_| {
+                    done = result;
+                } else |_| {}
+            },
+            .timer => {},
+        };
+        if (done) |result| return result;
+        _ = try first;
+        return error.Timeout;
     }
 
     pub fn isOpen(self: *const Client) bool {
@@ -482,4 +540,49 @@ test "an answer that is not the one to our upgrade" {
         var buf: [64]u8 = undefined;
         try std.testing.expectError(error.HandshakeFailed, client.connect(try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port})));
     }
+}
+
+test "a server that says nothing, or only a part, is given up" {
+    const io = std.testing.io;
+    for ([_][]const u8{ "", "\x81", "\x81\x05Hel", "\x01\x03Hel\x89\x02hi" }) |frames| {
+        const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+        var listener = try address.listen(io, .{ .reuse_address = true });
+        defer listener.deinit(io);
+        // A whole message comes first: the time is each call's own.
+        var both: [32]u8 = undefined;
+        var script: Scripted = .{ .listener = &listener, .frames = try std.fmt.bufPrint(&both, "\x81\x02hi{s}", .{frames}) };
+        const thread = try std.Thread.spawn(.{}, Scripted.serve, .{ &script, io, false });
+        defer thread.join();
+        var client: Client = try .init(std.testing.allocator);
+        defer client.deinit();
+        client.timeout_ms = 5000;
+        var buf: [64]u8 = undefined;
+        try client.connect(try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port}));
+        var hi = (try client.receive()).?;
+        defer hi.deinit();
+        try std.testing.expectEqualStrings("hi", hi.payload);
+        try std.testing.expect(client.isOpen());
+        client.timeout_ms = 200;
+        const start = Io.Timestamp.now(io, .awake);
+        try std.testing.expectError(error.Timeout, client.receive());
+        const waited = start.durationTo(Io.Timestamp.now(io, .awake)).nanoseconds;
+        try std.testing.expect(waited >= 200 * std.time.ns_per_ms and waited < 3 * std.time.ns_per_s);
+        try std.testing.expect(!client.isOpen());
+        try std.testing.expectEqual(null, try client.receive());
+    }
+}
+
+test "a server that does not answer the upgrade is given up" {
+    const io = std.testing.io;
+    const address = try net.IpAddress.parseIp4("127.0.0.1", 0);
+    // The system takes the connection; nobody reads it.
+    var listener = try address.listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    var client: Client = try .init(std.testing.allocator);
+    defer client.deinit();
+    client.timeout_ms = 200;
+    var buf: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buf, "ws://127.0.0.1:{d}/x", .{listener.socket.address.ip4.port});
+    try std.testing.expectError(error.Timeout, client.connect(url));
+    try std.testing.expect(!client.isOpen());
 }

@@ -38,6 +38,12 @@ pub fn build(b: *std.Build) void {
     tool.addImport("zig_tls", tls);
     b.installArtifact(b.addExecutable(.{ .name = "zmail", .root_module = tool }));
 
+    const net_mod = b.createModule(.{ .root_source_file = b.path("tools/net.zig"), .target = target, .optimize = optimize });
+    net_mod.addImport("zig_mail", mod);
+    net_mod.addImport("zig_mail_tls", mod_tls);
+    net_mod.addImport("zig_tls", tls);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = net_mod })).step);
+
     // What the comparisons with other implementations drive; not installed by default.
     const compare = b.step("compare-tools", "Build the helpers of tools/compare*.py");
     for ([_][]const u8{ "shape", "suite", "auth", "smtp", "smtpd", "imap" }) |name| {

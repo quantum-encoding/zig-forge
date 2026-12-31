@@ -33,3 +33,4 @@ wasm_ffi ==> data_len - leading_zeros; ==> data_len;
 wasm_ffi ==> if (diff != 0) { ==> if (false) {
 wasm_ffi ==> if (expected_len != provided_sig.len) { ==> if (false) {
 wasm_ffi ==> fn refuse(code: i32) i32 {\n    g_error_code = code;\n    g_result_len = 0; ==> fn refuse(code: i32) i32 {\n    g_error_code = code;
+lib ==> try self.revocation_filter.unionWith(&other); ==> self.revocation_filter.clear();\n        try self.revocation_filter.unionWith(&other);
