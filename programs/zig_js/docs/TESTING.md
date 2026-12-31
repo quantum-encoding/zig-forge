@@ -16,11 +16,10 @@ python3 -I tools/test262.py <test262 dir> zig-out/safe/bin/test262-worker [--str
 
 A file counts once and passes only if it passes in every mode it applies to (sloppy, strict,
 module). `staging/` is not run. `test262/skip.txt` lists the skipped features with reasons: all
-but tail calls are newer than ES2023, or ECMA-402. `test262/failures.txt` lists the known
+but tail calls are newer than ES2023, or ECMA-402; the README names those that are missing. `test262/failures.txt` lists the known
 failures; the runner rejects any other failure and will not let the list grow.
 
-Recorded 30 Dec 2026 on Apple silicon, macOS 27: 49188 files, 40806 pass, 12 fail, 8370 skip. The 12
-failures use the ES2024 `v` flag without declaring the feature.
+Recorded 31 Dec 2026 on Apple silicon, macOS 27: 49188 files, 42682 pass, none fail, 6506 skip.
 
 `--intl` runs `intl402/` instead, without `Temporal` and `DurationFormat`. Recorded 31 Dec 2026 on
 Apple silicon: 1255 files, 981 pass, 124 fail, 150 skip. `test262/intl402.txt` lists the failures,
@@ -29,18 +28,20 @@ each with its reason; most ask for a language other than English.
 With `--stress`, which collects garbage at every allocation and fills freed memory with a
 pattern that traps, the result was the same on 25 Dec 2026: 40716 pass, 12 fail (run with
 `--timeout 120`: two files that decode a million characters one by one are slow this way). The files on
-modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail.
+modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail. Those on `Iterator`,
+`Promise`, `Map`, `Set`, `Object.groupBy`, `RegExp`, `DataView`, `ArrayBuffer` and `Uint8Array` did on
+31 Dec 2026: 4443 pass, none fail.
 
 <details><summary>Per directory</summary>
 
 | directory | pass | fail | skip |
 |---|---|---|---|
-| annexB/built-ins | 201 | 0 | 28 |
+| annexB/built-ins | 202 | 0 | 27 |
 | annexB/language | 845 | 0 | 0 |
 | built-ins/AbstractModuleSource | 0 | 0 | 8 |
 | built-ins/AggregateError | 25 | 0 | 0 |
-| built-ins/Array | 2913 | 0 | 181 |
-| built-ins/ArrayBuffer | 84 | 0 | 138 |
+| built-ins/Array | 2995 | 0 | 99 |
+| built-ins/ArrayBuffer | 193 | 0 | 29 |
 | built-ins/ArrayIteratorPrototype | 28 | 0 | 0 |
 | built-ins/AsyncDisposableStack | 0 | 0 | 104 |
 | built-ins/AsyncFromSyncIteratorPrototype | 38 | 0 | 0 |
@@ -48,46 +49,46 @@ modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail
 | built-ins/AsyncGeneratorFunction | 23 | 0 | 0 |
 | built-ins/AsyncGeneratorPrototype | 48 | 0 | 0 |
 | built-ins/AsyncIteratorPrototype | 4 | 0 | 9 |
-| built-ins/Atomics | 204 | 0 | 194 |
+| built-ins/Atomics | 217 | 0 | 181 |
 | built-ins/BigInt | 77 | 0 | 0 |
 | built-ins/Boolean | 51 | 0 | 0 |
-| built-ins/DataView | 477 | 0 | 83 |
+| built-ins/DataView | 549 | 0 | 11 |
 | built-ins/Date | 606 | 0 | 8 |
 | built-ins/DisposableStack | 0 | 0 | 93 |
-| built-ins/Error | 46 | 0 | 47 |
+| built-ins/Error | 58 | 0 | 35 |
 | built-ins/FinalizationRegistry | 47 | 0 | 0 |
-| built-ins/Function | 508 | 0 | 1 |
+| built-ins/Function | 509 | 0 | 0 |
 | built-ins/GeneratorFunction | 23 | 0 | 0 |
 | built-ins/GeneratorPrototype | 61 | 0 | 0 |
 | built-ins/Infinity | 6 | 0 | 0 |
-| built-ins/Iterator | 5 | 0 | 718 |
+| built-ins/Iterator | 451 | 0 | 272 |
 | built-ins/JSON | 145 | 0 | 21 |
-| built-ins/Map | 158 | 0 | 49 |
+| built-ins/Map | 207 | 0 | 0 |
 | built-ins/MapIteratorPrototype | 11 | 0 | 0 |
-| built-ins/Math | 312 | 0 | 15 |
+| built-ins/Math | 317 | 0 | 10 |
 | built-ins/NaN | 6 | 0 | 0 |
 | built-ins/NativeErrors | 94 | 0 | 0 |
 | built-ins/Number | 340 | 0 | 0 |
-| built-ins/Object | 3388 | 0 | 27 |
-| built-ins/Promise | 626 | 0 | 110 |
+| built-ins/Object | 3415 | 0 | 0 |
+| built-ins/Promise | 647 | 0 | 89 |
 | built-ins/Proxy | 310 | 0 | 1 |
 | built-ins/Reflect | 153 | 0 | 0 |
-| built-ins/RegExp | 1508 | 12 | 377 |
+| built-ins/RegExp | 1887 | 0 | 10 |
 | built-ins/RegExpStringIteratorPrototype | 17 | 0 | 0 |
-| built-ins/Set | 198 | 0 | 186 |
+| built-ins/Set | 384 | 0 | 0 |
 | built-ins/SetIteratorPrototype | 11 | 0 | 0 |
 | built-ins/ShadowRealm | 0 | 0 | 64 |
-| built-ins/SharedArrayBuffer | 61 | 0 | 44 |
-| built-ins/String | 1231 | 0 | 7 |
+| built-ins/SharedArrayBuffer | 105 | 0 | 0 |
+| built-ins/String | 1238 | 0 | 0 |
 | built-ins/StringIteratorPrototype | 7 | 0 | 0 |
 | built-ins/SuppressedError | 0 | 0 | 22 |
 | built-ins/Symbol | 92 | 0 | 6 |
 | built-ins/Temporal | 0 | 0 | 4628 |
 | built-ins/ThrowTypeError | 14 | 0 | 0 |
-| built-ins/TypedArray | 1231 | 0 | 222 |
-| built-ins/TypedArrayConstructors | 728 | 0 | 16 |
-| built-ins/Uint8Array | 0 | 0 | 70 |
-| built-ins/WeakMap | 102 | 0 | 39 |
+| built-ins/TypedArray | 1445 | 0 | 8 |
+| built-ins/TypedArrayConstructors | 736 | 0 | 8 |
+| built-ins/Uint8Array | 68 | 0 | 2 |
+| built-ins/WeakMap | 141 | 0 | 0 |
 | built-ins/WeakRef | 29 | 0 | 0 |
 | built-ins/WeakSet | 85 | 0 | 0 |
 | built-ins/decodeURI | 55 | 0 | 0 |
@@ -107,7 +108,7 @@ modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail
 | language/block-scope | 145 | 0 | 0 |
 | language/comments | 52 | 0 | 0 |
 | language/computed-property-names | 48 | 0 | 0 |
-| language/destructuring | 18 | 0 | 1 |
+| language/destructuring | 19 | 0 | 0 |
 | language/directive-prologue | 62 | 0 | 0 |
 | language/eval-code | 347 | 0 | 0 |
 | language/export | 3 | 0 | 0 |
@@ -120,17 +121,17 @@ modules, `import()` and `JSON` ran this way on 30 Dec 2026: 1375 pass, none fail
 | language/import | 16 | 0 | 113 |
 | language/keywords | 25 | 0 | 0 |
 | language/line-terminators | 41 | 0 | 0 |
-| language/literals | 453 | 0 | 83 |
-| language/module-code | 594 | 0 | 7 |
+| language/literals | 536 | 0 | 0 |
+| language/module-code | 597 | 0 | 4 |
 | language/punctuators | 11 | 0 | 0 |
 | language/reserved-words | 27 | 0 | 0 |
 | language/rest-parameters | 21 | 0 | 0 |
 | language/source-text | 1 | 0 | 0 |
 | language/statementList | 80 | 0 | 0 |
-| language/statements | 9222 | 0 | 235 |
+| language/statements | 9228 | 0 | 229 |
 | language/types | 113 | 0 | 0 |
 | language/white-space | 67 | 0 | 0 |
-| **total** | 40806 | 12 | 8370 |
+| **total** | 42682 | 0 | 6506 |
 
 </details>
 

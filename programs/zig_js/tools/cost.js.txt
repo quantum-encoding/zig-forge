@@ -142,3 +142,23 @@
 /*Intl words*/ var g = new Intl.Segmenter('en', {granularity: 'word'}).segment('ab '.repeat(3e5)); for(;;) for (var x of g);
 /*Intl sentences*/ var g = new Intl.Segmenter('en', {granularity: 'sentence'}).segment('a'.repeat(1e6)); for(;;) g.containing(1);
 /*Intl marks*/ var g = new Intl.Segmenter().segment('a' + '\u0301'.repeat(1e6)); for(;;) g.containing(1);
+/*base64 read*/ var a = 'QUJD'.repeat(2.5e5); for(;;) Uint8Array.fromBase64(a);
+/*base64 spaces*/ var a = ' '.repeat(1e6); for(;;) Uint8Array.fromBase64(a);
+/*base64 into*/ var a = 'QUJD'.repeat(2.5e5), b = new Uint8Array(3); for(;;) b.setFromBase64(a);
+/*base64 write*/ var a = new Uint8Array(1e6); for(;;) a.toBase64();
+/*hex read*/ var a = 'ab'.repeat(5e5); for(;;) Uint8Array.fromHex(a);
+/*hex write*/ var a = new Uint8Array(1e6); for(;;) a.toHex();
+/*regexp escape*/ var a = ' .\ud800a'.repeat(2.5e5); for(;;) RegExp.escape(a);
+/*regexp emoji*/ for(;;) new RegExp('[\\p{RGI_Emoji}--\\q{0}]', 'vi' + ['', 'g'][Math.random() * 2 | 0]);
+/*regexp set nest*/ var a = '['.repeat(500) + '\\W' + ']'.repeat(500); for(;;) new RegExp(a, 'vi');
+/*regexp set meet*/ var a = '[' + '\\w&&'.repeat(5000) + '\\w]'; for(;;) new RegExp(a, 'vi');
+/*regexp letters*/ var a = 'k'.repeat(5000); for(;;) new RegExp(a, 'iu');
+/*regexp names*/ var a = Array(2000).fill('(?<n>a)').join('|'); for(;;) new RegExp(a);
+/*set union*/ var a = new Set(Array(1e5).keys()), b = new Set([-1]); for(;;) a.union(b);
+/*set subset*/ var a = new Set(Array(1e5).keys()); for(;;) a.isSubsetOf(a);
+/*iterator drop*/ for(;;) { var f = {__proto__: Iterator.prototype, next: () => ({done: false})}; f.drop(1e6).next() }
+/*group by*/ var a = Array(1e5).fill(1); for(;;) Object.groupBy(a, x => x);
+/*buffer resize*/ var b = new ArrayBuffer(0, {maxByteLength: 1e7}); for(;;) { b.resize(1e7); b.resize(0) }
+/*buffer transfer*/ var b = new ArrayBuffer(1e6); for(;;) b = b.transfer(b.byteLength ^ 1);
+/*float16 fill*/ var a = new Float16Array(1e6); for(;;) a.fill(1.1);
+/*float16 set*/ var a = new Float16Array(1e6), b = new Float64Array(1e6); for(;;) a.set(b);

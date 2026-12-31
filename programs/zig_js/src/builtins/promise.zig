@@ -243,6 +243,26 @@ fn resolveOrReject(rt: *Runtime, c: *const Call) Error!Value {
     return cap.promise;
 }
 
+fn withResolvers(rt: *Runtime, c: *const Call) Error!Value {
+    const cap = try newCapability(rt, c.this);
+    const o = try rt.newObject();
+    inline for (.{ "promise", "resolve", "reject" }) |n| try o.put(rt, .{ .string = try rt.intern(.{ .latin1 = n }) }, @field(cap, n), .all);
+    return .{ .object = o };
+}
+
+fn tryFn(rt: *Runtime, c: *const Call) Error!Value {
+    if (c.this != .object) return rt.throwType("Promise.try called on non-object", .{});
+    const x = rt.call(c.arg(0), .undefined, if (c.args.len > 1) c.args[1..] else &.{}) catch |e| {
+        if (e != error.Throw) return e;
+        const why = try rt.catchValue();
+        try rt.rootValue(why);
+        const cap = try newCapability(rt, c.this);
+        _ = try rt.call(cap.reject, .undefined, &.{why});
+        return cap.promise;
+    };
+    return promiseResolve(rt, c.this.object, x);
+}
+
 const Combinator = enum(u32) { all, all_settled, any, race };
 
 fn combinator(rt: *Runtime, c: *const Call) Error!Value {
@@ -379,6 +399,8 @@ pub const statics = [_]Def{
     .{ .name = "race", .f = combinator, .len = 1, .magic = @intFromEnum(Combinator.race) },
     .{ .name = "reject", .f = resolveOrReject, .len = 1, .magic = 0 },
     .{ .name = "resolve", .f = resolveOrReject, .len = 1, .magic = 1 },
+    .{ .name = "try", .f = tryFn, .len = 1 },
+    .{ .name = "withResolvers", .f = withResolvers },
 };
 pub const methods = [_]Def{
     .{ .name = "then", .f = thenFn, .len = 2 },

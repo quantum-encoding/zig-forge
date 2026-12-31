@@ -224,6 +224,55 @@ fn hasOwnStatic(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .bool = try o.hasOwn(rt, try rt.toKey(c.arg(1))) };
 }
 
+/// `Object.groupBy`, and `Map.groupBy` with magic 1.
+pub fn groupBy(rt: *Runtime, c: *const Call) Error!Value {
+    const is_map = c.native().magic == 1;
+    if (c.arg(0).isNullish()) return rt.throwType("{f} is not iterable", .{rt.fmtValue(c.arg(0))});
+    const f = c.arg(1);
+    if (!f.isCallable()) return rt.throwType("{f} is not a function", .{rt.fmtValue(f)});
+    const groups = try rt.gpa.create(obj.MapData);
+    groups.* = .{};
+    const m = Object.create(rt, rt.realm.get(.map_prototype), .{ .map = groups }) catch |e| {
+        rt.gpa.destroy(groups);
+        return e;
+    };
+    var it = try vm.Iterator.init(rt, c.arg(0));
+    var n: f64 = 0;
+    while (try it.next(rt)) |x| : (n += 1) {
+        group(rt, groups, f, x, n, is_map) catch |e| return it.fail(rt, e);
+        it.release(rt);
+        try rt.tick(1);
+    }
+    if (is_map) return .{ .object = m };
+    const o = try Object.create(rt, null, .ordinary);
+    for (groups.entries.items) |e| {
+        try rt.tick(1);
+        try o.createData(rt, try rt.toKey(e.key), e.value);
+    }
+    return .{ .object = o };
+}
+
+fn group(rt: *Runtime, groups: *obj.MapData, f: Value, x: Value, n: f64, is_map: bool) Error!void {
+    var k = try rt.call(f, .undefined, &.{ x, .{ .number = n } });
+    if (!is_map) {
+        k = try rt.toPrimitive(k, .string);
+        // By way of a name of its own: written straight into `k`, the tag would be there before `k` is read.
+        if (k != .symbol) {
+            const s = try rt.toStr(k);
+            k = .{ .string = s };
+        }
+        try rt.rootValue(k);
+    }
+    if (try groups.find(rt, k)) |e| return @import("array.zig").append(rt, e.value.object, x);
+    try groups.put(rt, k, .{ .object = try rt.newArray(&.{x}) });
+}
+
+fn isError(_: *Runtime, c: *const Call) Error!Value {
+    return .{ .bool = c.arg(0) == .object and c.arg(0).object.data == .err };
+}
+
+pub const error_statics = [_]Def{.{ .name = "isError", .f = isError, .len = 1 }};
+
 pub const statics = [_]Def{
     .{ .name = "assign", .f = assign, .len = 2 },
     .{ .name = "create", .f = create, .len = 2 },
@@ -237,6 +286,7 @@ pub const statics = [_]Def{
     .{ .name = "getOwnPropertyNames", .f = ownKeyList, .len = 1, .magic = 0 },
     .{ .name = "getOwnPropertySymbols", .f = ownKeyList, .len = 1, .magic = 1 },
     .{ .name = "getPrototypeOf", .f = getPrototypeOf, .len = 1 },
+    .{ .name = "groupBy", .f = groupBy, .len = 2 },
     .{ .name = "hasOwn", .f = hasOwnStatic, .len = 2 },
     .{ .name = "is", .f = is, .len = 2 },
     .{ .name = "isExtensible", .f = testIntegrity, .len = 1, .magic = @intFromEnum(Integrity.prevent) },

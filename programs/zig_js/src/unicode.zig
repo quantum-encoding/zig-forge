@@ -52,6 +52,62 @@ fn lookupNamed(table: []const t.Named, name: []const u8) ?RangeIter {
     return null;
 }
 
+/// The strings of a property of strings, as `tools/gen_emoji.py` packs them.
+pub const Sequences = struct {
+    list: usize,
+    last: usize,
+    at: usize = 0,
+    left: usize = 0,
+    /// The one before.
+    text: [longest]u21 = undefined,
+    len: usize = 0,
+
+    pub const longest = 16;
+    const data = @embedFile("emoji.bin");
+    const names = [_][]const u8{ "Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence" };
+
+    /// Null for a name that ECMA-262 does not have.
+    pub fn of(name: []const u8) ?Sequences {
+        if (std.mem.eql(u8, name, "RGI_Emoji")) return .{ .list = 0, .last = names.len };
+        for (names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return .{ .list = i, .last = i + 1 };
+        return null;
+    }
+
+    /// Valid until the next call.
+    pub fn next(s: *Sequences) ?[]const u21 {
+        while (s.left == 0) {
+            if (s.list == s.last) return null;
+            var at: usize = 0;
+            for (0..s.list) |_| at += 4 + @as(usize, std.mem.readInt(u16, data[at + 2 ..][0..2], .little));
+            s.left = std.mem.readInt(u16, data[at..][0..2], .little);
+            s.at = at + 4;
+            s.len = 0;
+            s.list += 1;
+        }
+        s.left -= 1;
+        const head = data[s.at];
+        s.at += 1;
+        const from = head >> 4;
+        const to = from + (head & 15);
+        for (from..to) |i| {
+            var shift: u5 = 0;
+            var x: u32 = 0;
+            while (true) {
+                const b = data[s.at];
+                s.at += 1;
+                x |= @as(u32, b & 0x7f) << shift;
+                if (b & 0x80 == 0) break;
+                shift += 7;
+            }
+            const before: i32 = if (i < s.len) s.text[i] else 0;
+            const d: i32 = if (x & 1 == 0) @intCast(x >> 1) else -@as(i32, @intCast((x + 1) >> 1));
+            s.text[i] = @intCast(before + d);
+        }
+        s.len = to;
+        return s.text[0..to];
+    }
+};
+
 /// The set named by `\p{name}` or `\p{name=value}`, or null when ECMA-262 does not define it.
 pub fn property(name: []const u8, value: ?[]const u8) ?RangeIter {
     if (value) |v| {

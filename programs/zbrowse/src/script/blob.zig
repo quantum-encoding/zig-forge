@@ -27,18 +27,15 @@ pub fn bytesOf(v: Value) ?[]u8 {
     if (v != .object) return null;
     return switch (v.object.data) {
         .array_buffer => |b| if (b.detached) &.{} else b.slice(),
-        .typed_array => |t| part(t.buffer, t.offset, if (t.len) |n| n * t.kind.size() else null),
-        .data_view => |t| part(t.buffer, t.offset, t.len),
+        .typed_array => |t| part(t.buffer, t.offset, (js.typed_array.length(t) orelse 0) * t.kind.size()),
+        .data_view => |t| part(t.buffer, t.offset, js.typed_array.viewLength(t) orelse 0),
         else => null,
     };
 }
 
-fn part(buffer: *js.Object, offset: usize, len: ?usize) []u8 {
+fn part(buffer: *js.Object, offset: usize, n: usize) []u8 {
     const b = buffer.data.array_buffer;
-    if (b.detached or offset > b.len) return &.{};
-    const room = b.len - offset;
-    const n = len orelse room;
-    return if (n > room) &.{} else b.slice()[offset..][0..n];
+    return if (n == 0) &.{} else b.slice()[offset..][0..n];
 }
 
 /// A new `ArrayBuffer` with a copy of `bytes`. Rooted.
@@ -701,7 +698,7 @@ fn getRandomValues(rt: *Runtime, c: *const Call) Error!Value {
     const x = try bind.self(Crypto, rt, c);
     try bind.need(rt, c, 1);
     const whole = c.args[0] == .object and c.args[0].object.data == .typed_array and switch (c.args[0].object.data.typed_array.kind) {
-        .f32, .f64 => false,
+        .f16, .f32, .f64 => false,
         else => |k| !std.mem.startsWith(u8, k.name(), "Float"),
     };
     if (!whole) return exception.throw(x.world, .TypeMismatchError, "The provided value is not an integer typed array", .{});

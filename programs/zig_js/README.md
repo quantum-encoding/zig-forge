@@ -51,7 +51,7 @@ An embedder with objects of its own, such as a browser's document, has these bes
   expressions, BigInt arithmetic. When the budget runs out, or `interrupt` returns true, the
   script ends with `error.Terminated`. Work that cannot stop half-way (one collection, one
   BigInt operation, one copy) is charged before or after it, so a script can overrun by one
-  such step. `tools/cost.zig` times 143 hostile one-line scripts under a fixed budget.
+  such step. `tools/cost.zig` times 163 hostile one-line scripts under a fixed budget.
 - The memory limit covers everything the runtime allocates. Passing it ends the script with
   `error.OutOfMemory`, which it cannot catch; so does a regular expression whose backtracking
   needs more. The runtime stays sound and can be used again or destroyed.
@@ -78,9 +78,12 @@ gives `en-US`, never an error. See [its limits](docs/INTL.md).
 ## Not supported
 
 - Proper tail calls.
-- Anything after ES2023: iterator helpers, Set methods, `v`-flag and modifier regular
-  expressions, resizable buffers, `Array.fromAsync`,
-  `Promise.withResolvers`, `using`, Temporal.
+- Of what came after ES2023: `Array.fromAsync`, `using`, `JSON.rawJSON`, `Math.sumPrecise`,
+  `Atomics.pause` and `waitAsync`, `Iterator.concat`, Temporal. The rest is there: `Iterator` and its
+  helpers, the Set methods, `groupBy`, `Promise.withResolvers` and `Promise.try`, `getOrInsert`,
+  buffers that change their size, `transfer`, `Float16Array`, `Uint8Array` to and from base64 and
+  hex, regular expressions with the `v` flag, modifiers and names used twice, `RegExp.escape` and
+  `Error.isError`.
 - Languages other than English in `Intl`, and `Intl.DurationFormat`.
 - Blocking `Atomics.wait` and agents: a runtime is single-threaded.
 - `Error.prototype.stack`.
