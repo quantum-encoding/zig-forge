@@ -3,10 +3,10 @@
   "source_id": "4842d04e8a2f4f06b885f7c026c1771ede7930be7abcc30b69004e1b6abeaa85",
   "toolchain": "zig 0.17.0 + zig-0.17.0-ios-nullfile.patch sha256:56ace2b887defd50bb1ac7f929964689cbeaddccec3d10e12ca19e907c0ea79c",
   "marked_at": "2026-10-17T04:53:04Z",
-  "marked_on": "quantum-encoding-ltd",
+  "marked_on": "11th-gen-intel-core-i7-11800h-16-threads",
   "note": "faster duplicate-group building and folder overlaps (home analyze 3.06s -> 2.26s on this i7, 2.01s -> 1.29s on the M5); x86 files hash with std BLAKE3, blake3_tree lanes per target. Baselined from cache-primed runs",
   "baselines": {
-    "quantum-encoding-ltd": {
+    "11th-gen-intel-core-i7-11800h-16-threads": {
       "big": {
         "wall_s": 0.5432,
         "cores": 13.64,

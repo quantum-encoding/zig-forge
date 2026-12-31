@@ -133,6 +133,16 @@ test "versions: a version 2 connection has no panel messages" {
     try testing.expectError(error.UnknownOpcode, c.get(0, .{ .panel_window_gone = .{ .window = 1 } }));
 }
 
+test "versions: a client that is not the panel names what it started from version 5 on" {
+    for ([_]u32{ 4, 5 }) |version| {
+        var t = try Server.init(.{});
+        defer t.deinit();
+        _ = try t.send(0, .{ .hello = .{ .protocol_version = version, .client_name = "x" } });
+        const got = t.send(0, .{ .launch = .{ .pid = 7, .serial = 1 } });
+        if (version < 5) try testing.expectError(error.UnknownOpcode, got) else _ = try got;
+    }
+}
+
 test "versions: launching and the menu's key are version 4's" {
     var t = try Server.init(.{});
     defer t.deinit();

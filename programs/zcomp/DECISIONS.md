@@ -30,6 +30,12 @@ made, and the kernel says which process a connection is from, so there is no tok
 program could copy. It holds for one window, for ten seconds, and only while the user presses
 nothing: a key or button that goes down in between was meant for something else.
 
+**The window in use may pass its keyboard on, to a child.** A terminal opened from the file browser
+would otherwise appear behind it. A client has nothing to give away but what it has, so it must have
+the keyboard both when it names the child and when the child's window comes, and it must name it for a
+key or click of its own, one for each. A process id may be another process's by then; so the parent is
+looked at too, as the kernel has it when the child connects.
+
 **Pasting is a key, not a request.** Any program in front of the user could otherwise read what was
 copied elsewhere, a password perhaps, at the next key they press. The compositor knows the three
 ways to paste by key and lets the program that got the key read once. A "Paste" in a menu needs

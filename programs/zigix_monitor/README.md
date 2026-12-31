@@ -4,6 +4,8 @@ A system monitor in the terminal: what the window of `../zmonitor_ui` shows, for
 reaches over SSH. Both have their parsers, rates and orders from the same files (`../zmonitor_ui/src/data.zig`),
 so that they show the same numbers.
 
+Unaudited.
+
 | Page | |
 |---|---|
 | 1 Overview | A curve for each CPU, memory, disks, network, temperature, the busiest programs |

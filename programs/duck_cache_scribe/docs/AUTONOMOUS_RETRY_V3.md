@@ -28,7 +28,7 @@ Agent Batch Launcher v3 implements **fully autonomous retry orchestration**. Whe
 
 ## Installation
 
-**Location:** `/home/founder/.local/bin/agent-batch-launch-v3`
+**Location:** `~/.local/bin/agent-batch-launch-v3`
 
 Already installed and executable. Backwards compatible with v2 (all v2 flags work).
 
@@ -308,7 +308,7 @@ Do NOT manually fix outputs. Instead:
 ## Status
 
 - **Version:** 3.0.0
-- **Location:** `/home/founder/.local/bin/agent-batch-launch-v3`
+- **Location:** `~/.local/bin/agent-batch-launch-v3`
 - **Status:** ✅ Production Ready
 - **Compatibility:** Backwards compatible with v2
 - **Dependencies:** summon_agent with retry logic, agent-batch-status, agent-batch-monitor-bg

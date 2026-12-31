@@ -3,9 +3,8 @@
 Recorded behaviour of the Rust agent (`rust_agent`), for the Zig runtime to be held to. Each
 scenario directory says what a scripted provider answered, what the agent sent it, and what the
 agent reported. A replayer that knows nothing else can serve the same responses to another
-implementation and compare what comes back. Under zig-forge's promotion rules (`CLAUDE.md`,
-"External anchors") these are the anchors `zig_agent` is promoted against: inputs and expected
-outputs come from another implementation, not from the Zig author.
+implementation and compare what comes back. Inputs and expected outputs come from
+another implementation, not from the author of `zig_agent`.
 
 ## What was recorded, with what
 

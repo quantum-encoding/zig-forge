@@ -463,3 +463,30 @@ fn wholeWay(allocator: std.mem.Allocator, bytes: []const u8) !void {
 test "memory that is refused at any point leaves nothing behind" {
     try testing.checkAllAllocationFailures(testing.allocator, wholeWay, .{@embedFile("testdata/memory.wasm")});
 }
+
+test "WASI: what has come is given at once, in several buffers" {
+    const io = std.Io.Threaded.global_single_threaded.io();
+    var fds: [2]std.c.fd_t = undefined;
+    try testing.expectEqual(0, std.c.pipe(&fds));
+    const in: std.Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
+    const out: std.Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
+    defer in.close(io);
+    // Open until the end: a second read would wait for ever.
+    defer out.close(io);
+    var module = try binary.parse(testing.allocator, @embedFile("testdata/wasi.wasm"));
+    defer module.deinit();
+    var w = try wasi.WasiInstance.init(testing.allocator, &module, .{ .stdin = in });
+    defer w.deinit();
+    w.setupImports();
+    const mem = &w.instance.memories[0];
+    // An empty buffer, one of 3 bytes and one of 8.
+    for ([_]u32{ 0, 0, 2048, 3, 3072, 8 }, 0..) |word, i| try mem.store(u32, 1024 + 4 * i, word);
+    for ([_][]const u8{ "abc", "ab", "abcde" }) |sent| {
+        try out.writeStreamingAll(io, sent);
+        try testing.expectEqual(@as(i32, 0), (try w.instance.call("read", &.{ .{ .i32 = 0 }, .{ .i32 = 1024 }, .{ .i32 = 3 }, .{ .i32 = 64 } })).?.i32);
+        try testing.expectEqual(@as(u32, @intCast(sent.len)), try mem.load(u32, 64));
+        const first = @min(3, sent.len);
+        try testing.expectEqualStrings(sent[0..first], try mem.slice(2048, first));
+        try testing.expectEqualStrings(sent[first..], try mem.slice(3072, @intCast(sent.len - first)));
+    }
+}

@@ -299,6 +299,8 @@ pub const WasiInstance = struct {
         const io = std.Io.Threaded.global_single_threaded.io();
         const file = self.files[fd];
         var sum: usize = 0;
+        var to: [max_iovs][]u8 = undefined;
+        var n_to: usize = 0;
         for (0..count) |i| {
             const buf = self.iov(mem, iovs, @intCast(i), sum) catch |e| switch (e) {
                 error.Fault => return errno(.fault),
@@ -307,16 +309,17 @@ pub const WasiInstance = struct {
             if (buf.len == 0) continue;
             if (way == .write) {
                 file.writeStreamingAll(io, buf) catch return errno(.io);
-                sum += buf.len;
             } else {
-                const n = file.readStreaming(io, &.{buf}) catch |e| switch (e) {
-                    error.EndOfStream => break,
-                    else => return errno(.io),
-                };
-                sum += n;
-                if (n < buf.len) break;
+                to[n_to] = buf;
+                n_to += 1;
             }
+            sum += buf.len;
         }
+        // One read for all buffers: a second one could wait while the guest has bytes to work on.
+        if (n_to != 0) sum = file.readStreaming(io, to[0..n_to]) catch |e| switch (e) {
+            error.EndOfStream => 0,
+            else => return errno(.io),
+        };
         mem.store(u32, done_ptr, @intCast(sum)) catch return errno(.fault);
         return errno(.success);
     }

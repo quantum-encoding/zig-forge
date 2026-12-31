@@ -1,8 +1,7 @@
 # Hydra
 
-Hydra is a GPU-accelerated brute-force search engine that pairs a CPU-side
-orchestrator ("Queen") with a CUDA GPU executor to scan a numeric range for a
-value whose hash matches a target.
+`hydra` tries every number of a range on an NVIDIA GPU, until the hash of one is the one you gave. The hash is a small
+64-bit function of its own (`simple_hash`), not a cryptographic one: this is an experiment with CUDA from Zig.
 
 ## What it does
 
@@ -19,7 +18,7 @@ value whose hash matches a target.
 
 ## Build & run
 
-Requires Zig 0.16. The CUDA GPU path targets NVIDIA hardware on Linux (the GPU
+Requires Zig 0.17.0. The CUDA GPU path targets NVIDIA hardware on Linux (the GPU
 kernel `dlopen`s `libcuda.so` / `libnvrtc.so`). The CPU-only paths (argument
 parsing, SIMD probe, unit tests) build and run without a GPU.
 

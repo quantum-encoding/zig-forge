@@ -21,6 +21,8 @@ pub const Error = json.Error || error{
     Expired,
     /// A root for another repository, or one that no longer says which it is for.
     OtherRepository,
+    /// A repository's name or a key id that a terminal would take for more than text.
+    NotShowable,
     WrongType,
     UnsupportedSpecVersion,
     TooLarge,
@@ -283,9 +285,26 @@ fn parseRole(arena: Allocator, o: json.ObjectMap) Error!Role {
     const ids = try arena.alloc([]const u8, list.len);
     for (list, 0..) |v, i| {
         ids[i] = try json.string(v);
+        if (!showableId(ids[i])) return error.NotShowable;
         for (ids[0..i]) |earlier| if (std.mem.eql(u8, earlier, ids[i])) return error.InvalidJson;
     }
     return .{ .keyids = ids, .threshold = @intCast(try json.getInt(o, "threshold", 1)) };
+}
+
+/// Printable ASCII without a space. A person who is to sign a root is shown its roles' ids, those without a key too.
+fn showableId(id: []const u8) bool {
+    if (id.len == 0 or id.len > limits.max_key_id) return false;
+    for (id) |c| if (c <= ' ' or c > '~') return false;
+    return true;
+}
+
+/// Printable ASCII too.
+fn parseRepository(signed: json.ObjectMap) Error!?[]const u8 {
+    if (!signed.contains(repository_field)) return null;
+    const name = try json.getString(signed, repository_field);
+    if (name.len == 0 or name.len > limits.max_repository) return error.NotShowable;
+    for (name) |c| if (c < ' ' or c > '~') return error.NotShowable;
+    return name;
 }
 
 fn parseRoot(arena: Allocator, e: Envelope, policy: Policy) Error!Root {
@@ -294,7 +313,7 @@ fn parseRoot(arena: Allocator, e: Envelope, policy: Policy) Error!Root {
         .version = try e.version(),
         .expires = try e.expires(),
         .consistent_snapshot = try json.getBool(e.signed, "consistent_snapshot", false),
-        .repository = if (e.signed.contains(repository_field)) try json.getString(e.signed, repository_field) else null,
+        .repository = try parseRepository(e.signed),
         .keys = try parseKeys(arena, try json.getObject(e.signed, "keys"), policy),
         .root = try parseRole(arena, try json.getObject(roles, "root")),
         .timestamp = try parseRole(arena, try json.getObject(roles, "timestamp")),

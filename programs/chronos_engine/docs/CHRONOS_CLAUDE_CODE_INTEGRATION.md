@@ -293,7 +293,7 @@ For structured logging with full metadata:
 
 **v2.0 (Spatial-temporal sovereignty):**
 ```
-[CHRONOS] 2025-10-19T23:45:18.726242726Z::CLAUDE-CODE::TICK-0000000019::[/home/founder/.claude/projects/-home-founder-github-public-guardian-shield]::[/home/founder/work/zig_programs/guardian-shield] → Action
+[CHRONOS] 2025-10-19T23:45:18.726242726Z::CLAUDE-CODE::TICK-0000000019::[/home/user/.claude/projects/-home-user-my-project]::[/home/user/my-project] → Action
 ```
 
 ### The Four Dimensions
@@ -323,7 +323,7 @@ If Claude Code exposes project root differently, adapt the variable name.
 
 ```bash
 # Set your session context
-export CLAUDE_PROJECT_DIR="/home/founder/.claude/projects/-home-founder-github-public-guardian-shield"
+export CLAUDE_PROJECT_DIR="/home/user/.claude/projects/-home-user-my-project"
 
 # Now all timestamps include session
 chronos-stamp CLAUDE-CODE "Working in guardian-shield project"

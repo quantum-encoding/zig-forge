@@ -21,6 +21,9 @@ pub const max_delegated_roles = 1024;
 /// Delegated roles visited in one search.
 pub const max_delegations_visited = 32;
 pub const max_role_name = 256;
+pub const max_key_id = 256;
+/// What a root calls its repository.
+pub const max_repository = 256;
 pub const max_version: i64 = 1 << 53;
 
 /// Packages.

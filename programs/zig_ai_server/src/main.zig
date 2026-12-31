@@ -53,9 +53,7 @@ pub fn main(init: std.process.Init) !void {
                 config.port = std.fmt.parseInt(u16, val, 10) catch 8080;
             }
         } else if (std.mem.eql(u8, arg, "--host") or std.mem.eql(u8, arg, "-h")) {
-            if (args_iter.next()) |val| {
-                config.host = val;
-            }
+            config.host = args_iter.next() orelse "";
         } else if (std.mem.eql(u8, arg, "--workers") or std.mem.eql(u8, arg, "-w")) {
             if (args_iter.next()) |val| {
                 config.max_workers = std.fmt.parseInt(u32, val, 10) catch 64;
@@ -68,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
                 \\
                 \\Options:
                 \\  -p, --port <port>       Listen port (default: 8080)
-                \\  -h, --host <addr>       Bind address (default: 0.0.0.0)
+                \\  -h, --host <addr>       IP address or localhost (default: 0.0.0.0)
                 \\  -w, --workers <count>   Max worker threads (default: 64)
                 \\      --help              Show this help
                 \\
@@ -79,6 +77,11 @@ pub fn main(init: std.process.Init) !void {
             return;
         }
     }
+
+    const address = @import("listen_address.zig").parse(config.host, config.port) orelse {
+        std.debug.print("zig_ai_server: --host: {s} is not an IP address\n", .{config.host});
+        std.process.exit(1);
+    };
 
     // Single, process-wide I/O subsystem (audit H5). Previously each
     // accepted connection allocated its own `std.Io.Threaded`,
@@ -286,7 +289,7 @@ pub fn main(init: std.process.Init) !void {
     , .{ config.host, config.port, config.max_workers, auth_mode, store.keys.count(), store.accounts.count(), gcp_mode });
 
     // Start the server (blocks until shutdown)
-    serve(allocator, &config, environ_map, boot_io) catch {};
+    serve(allocator, &config, address, environ_map, boot_io) catch {};
 
     // Graceful shutdown: drain active connections, then flush state
     std.debug.print("\n  Shutting down...\n", .{});
@@ -314,16 +317,11 @@ pub fn main(init: std.process.Init) !void {
 fn serve(
     allocator: std.mem.Allocator,
     config: *const Config,
+    address: net.IpAddress,
     environ_map: *const std.process.Environ.Map,
     io: std.Io,
 ) !void {
-    // Parse and listen
-    const address: net.IpAddress = net.IpAddress.parseLiteral(config.host) catch
-        .{ .ip4 = net.Ip4Address.unspecified(config.port) };
-    var addr = address;
-    addr.setPort(config.port);
-
-    var server = net.IpAddress.listen(&addr, io, .{
+    var server = net.IpAddress.listen(&address, io, .{
         .reuse_address = true,
     }) catch |err| {
         std.debug.print("Failed to listen: {any}\n", .{err});

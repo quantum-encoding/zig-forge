@@ -10,6 +10,7 @@
         "testdata",
         "tools",
         "README.md",
+        "docs",
         "MUTATIONS.md",
     },
     .dependencies = .{},

@@ -87,6 +87,12 @@ fn isLoopback(a: Address) bool {
     };
 }
 
+/// Nobody outside sends us to our own network.
+pub fn mayName(from: Address, a: Address) bool {
+    if (isLoopback(a)) return isLoopback(from);
+    return isLocal(from) or !isLocal(a);
+}
+
 fn prefix(a: Address, r: u8) [3]u8 {
     var b: [8]u8 = undefined;
     const n: usize = switch (a) {
@@ -607,12 +613,6 @@ pub const Dht = struct {
 
     fn bucketOf(d: *Dht, id: *const Id) *Bucket {
         return &d.buckets[@min(commonBits(&d.id, id), 159)];
-    }
-
-    /// Nobody outside sends this node to its own network.
-    fn mayName(from: Address, a: Address) bool {
-        if (isLoopback(a)) return isLoopback(from);
-        return isLocal(from) or !isLocal(a);
     }
 
     /// A node answered. Only those get into the table: their address is no lie.

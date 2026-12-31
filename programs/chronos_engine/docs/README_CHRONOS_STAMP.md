@@ -96,7 +96,7 @@ We extract the text between the marker and `(esc to interrupt` - this is the cog
 Dual-licensed:
 
 - **GPL-3.0** - For individuals and open source projects
-- **Commercial** - For Anthropic and commercial use (contact: rich@quantumencoding.io)
+- **Commercial** - For Anthropic and commercial use (contact: info@quantumencoding.io)
 
 ## The Philosophy
 

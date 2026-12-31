@@ -150,9 +150,13 @@ pub const App = struct {
         try a.request(0, .{ .panel_activate = .{ .window = window, .serial = a.input_serial } }, &.{});
     }
 
-    /// The panel started this process, for the last key or button it got: its first window may
-    /// take the keyboard.
+    /// This program started the child `pid`, for the last key or button it got: the child's first
+    /// window may take the keyboard. To be said before the child connects.
     pub fn launched(a: *App, pid: u32) Error!void {
+        if (!a.opts.panel) {
+            if (a.session.version < p.requestSince(.launch)) return;
+            return a.request(0, .{ .launch = .{ .pid = pid, .serial = a.input_serial } }, &.{});
+        }
         if (a.session.version < p.requestSince(.panel_launch)) return;
         try a.request(0, .{ .panel_launch = .{ .pid = pid, .serial = a.input_serial } }, &.{});
     }

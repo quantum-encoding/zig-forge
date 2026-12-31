@@ -1,6 +1,17 @@
 # zig_uuid
 
-A small Zig 0.16 library and CLI for generating and parsing RFC 4122 UUIDs. It supports version 1 (time-based), version 3 (MD5 name-based), version 4 (random), version 5 (SHA-1 name-based), and version 7 (Unix-timestamp, sortable), plus parsing, formatting (lowercase, uppercase, and URN), and version/variant inspection.
+Makes and reads UUIDs (RFC 9562), as a Zig library and as the command `zuuid`: version 4 (random), 7 (sorted by
+time), 1 (time), and 3 and 5 (from a name).
+
+```sh
+zig build
+./zig-out/bin/zuuid              # version 4
+./zig-out/bin/zuuid -n 10 v7
+./zig-out/bin/zuuid parse 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+```
+
+Versions 1 and 7 show when they were made, and versions 3 and 5 can be worked out from the name. A UUID is a name,
+not a password.
 
 ## Library
 
@@ -31,11 +42,6 @@ zuuid -n 10 v7     Generate 10 v7 UUIDs
 zuuid parse <uuid> Parse and inspect a UUID
 ```
 
-## Build
+## Tests
 
-```
-zig build            # build the static library and CLI
-zig build run -- v7  # run the CLI
-zig build test       # run unit tests
-zig build bench      # run benchmarks
-```
+`zig build test` runs the tests, `zig build bench` measures the speed.

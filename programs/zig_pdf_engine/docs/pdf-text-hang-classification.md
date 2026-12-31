@@ -1,6 +1,6 @@
 # pdf-text hangs: what they were
 
-Measured 2026-09-20 against 13,265 real accounting PDFs: `pdf-text` never returned on 629 (5%).
+Measured 2026-09-20 against a set of 13,265 PDFs: `pdf-text` never returned on 629 (5%).
 All 629 were fetched and swept before and after the fix (`tests/termination_sweep.sh`).
 
 | | before | after |

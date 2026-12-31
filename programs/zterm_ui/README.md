@@ -18,6 +18,7 @@ win.on_copy = f;                             // f(win, fd): write win.view.copie
 if (win.view.want_paste) ...                 // false again, then app.requestText(a pipe's end)
 win.pasted(text);                            // what came through the pipe
 if (win.quit) ...                            // closed, and the user was asked if need be
+win.notOpened(folder, why, instead);         // before the shell: it could not begin there
 win.view.wait();                             // when to call win.view.refresh()
 ```
 

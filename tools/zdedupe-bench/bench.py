@@ -37,8 +37,8 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
-import socket
 import statistics
 import subprocess
 import sys
@@ -118,16 +118,17 @@ def now_iso():
 
 def machine():
     if DARWIN:
-        host = sh(["scutil", "--get", "LocalHostName"]).strip()
         cpu = sh(["sysctl", "-n", "machdep.cpu.brand_string"]).strip()
     else:
-        host = socket.gethostname().split(".")[0]
         cpu = platform.machine()
         try:
             with open("/proc/cpuinfo") as f:
                 cpu = next((l.split(":", 1)[1].strip() for l in f if l.startswith("model name")), cpu)
         except OSError:
             pass
+    # The results are public: a machine is named by its processor, never by its host name.
+    model = re.sub(r"\((r|tm)\)", "", cpu.split("@")[0].lower())
+    host = re.sub(r"[^a-z0-9]+", "-", model).strip("-") + f"-{os.cpu_count()}-threads"
     return {"host": host, "cpu": cpu, "ncpu": os.cpu_count()}
 
 
@@ -392,12 +393,18 @@ def ensure_fixture(t):
 
 # --- running ---------------------------------------------------------------------
 
+def tree_name(p):
+    """A real tree as the public ledger names it: `~` stands for the home folder."""
+    p, home = os.path.abspath(p), os.path.expanduser("~")
+    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+
+
 def target_spec(name, args):
     if name.startswith("path:"):
-        return {"mode": 0, "paths": [name[5:]], "version": 0, "desc": f"real tree {name[5:]}"}
+        return {"mode": 0, "paths": [os.path.expanduser(name[5:])], "version": 0, "desc": f"real tree {name[5:]}"}
     if name.startswith("compare:"):
         a, b = name[8:].split("|", 1)
-        return {"mode": 1, "paths": [a, b], "version": 0, "desc": f"compare {a} with {b}"}
+        return {"mode": 1, "paths": [os.path.expanduser(a), os.path.expanduser(b)], "version": 0, "desc": f"compare {a} with {b}"}
     spec = TARGETS[name]
     root = ensure_fixture(name)
     if root is None:
@@ -582,9 +589,9 @@ def describe_run(rec):
 
 def cmd_run(args):
     targets = args.target or [t for t in TARGETS if DARWIN or not TARGETS[t].get("darwin")]
-    targets += [f"path:{os.path.abspath(p)}" for p in args.path or []]
+    targets += [f"path:{tree_name(p)}" for p in args.path or []]
     if args.compare_paths:
-        targets.append(f"compare:{os.path.abspath(args.compare_paths[0])}|{os.path.abspath(args.compare_paths[1])}")
+        targets.append(f"compare:{tree_name(args.compare_paths[0])}|{tree_name(args.compare_paths[1])}")
     for t in targets:
         if not (t in TARGETS or t.startswith(("path:", "compare:"))):
             die(f"no target {t} (have: {', '.join(TARGETS)}; or --path / --compare-paths)")

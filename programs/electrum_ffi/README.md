@@ -15,7 +15,7 @@ JSON is emitted only through `std.json.Stringify` on anonymous structs (never pr
 
 ## API
 
-The C surface is committed at [`include/electrum_ffi.h`](include/electrum_ffi.h) — the single source of truth for exported symbols and the `CUtxo` / `CBalance` / `CTxHistoryEntry` layouts. Per `zig-forge/CLAUDE.md`'s lockstep rule, any change there must be mirrored in `quantum_vault`'s extern block.
+The C surface is committed at [`include/electrum_ffi.h`](include/electrum_ffi.h) — the single source of truth for exported symbols and the `CUtxo` / `CBalance` / `CTxHistoryEntry` layouts. Any change there must be mirrored in `quantum_vault`'s extern block.
 
 Request builders and the length-returning parsers return a non-negative byte length on success or a negative `ElectrumResult` code; fixed-output functions return `ELECTRUM_SUCCESS` (0). Callers supply fixed-length output buffers (20-byte pubkey hash in, 64-byte hex scripthash/txid out, 32-byte decoded scripthash) — these lengths are contracts, not parameters.
 

@@ -33,7 +33,7 @@ You can delegate time-consuming, repetitive, or parallel tasks to **Grok** agent
 
 ```bash
 # Basic syntax
-/home/founder/apps_and_extensions/agent-summon/target/release/summon_agent \
+summon_agent \
   grok \
   "Your detailed task description here" \
   -c /path/to/project/context \
@@ -42,7 +42,7 @@ You can delegate time-consuming, repetitive, or parallel tasks to **Grok** agent
 # Example: Delegate refactoring
 summon_agent grok \
   "Refactor all database queries to use prepared statements" \
-  -c /home/founder/myproject \
+  -c /home/user/myproject \
   -t 50 &
 
 # Continue working while Grok handles it
@@ -101,7 +101,7 @@ UTC-TIMESTAMP | [CHRONOS] CHRONOS-STAMP | PWD: /workspace/path
 
 Example:
 ```
-2025-10-23T23:17:05.039881841Z | [CHRONOS] 2025-10-23T23:17:05.+39392773Z::claude-code::TICK-0000000384::[SESSION-ID]::[/path] → Write | PWD: /home/founder/project
+2025-10-23T23:17:05.039881841Z | [CHRONOS] 2025-10-23T23:17:05.+39392773Z::claude-code::TICK-0000000384::[SESSION-ID]::[/path] → Write | PWD: /home/user/project
 ```
 
 ### What This Means For You
@@ -138,7 +138,7 @@ grep -o "TICK-[0-9]*" ~/eternal-agent-logs/daily/*.log | sort -u
 
 Example commit message:
 ```
-[CHRONOS] 2025-10-23T23:17:05.+39392773Z::claude-code::TICK-0000000384::[SESSION-ID]::[/home/founder/project] → Write
+[CHRONOS] 2025-10-23T23:17:05.+39392773Z::claude-code::TICK-0000000384::[SESSION-ID]::[/home/user/project] → Write
 ```
 
 ### What This Means

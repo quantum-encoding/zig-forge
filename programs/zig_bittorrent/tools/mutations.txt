@@ -712,3 +712,7 @@ p.interested_in_us and (better
 .{ own, p.stalls, p.waits_since }
 --->
 .{ @min(own, 0), p.stalls, p.waits_since }
+=== pex-local swarm.zig a peer from outside may name private addresses
+if (may and address.plausible(a))
+--->
+if ((may or true) and address.plausible(a))

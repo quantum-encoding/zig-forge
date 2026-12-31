@@ -861,6 +861,7 @@ test {
     _ = @import("chat.zig");
     _ = @import("agent.zig");
     _ = @import("keys.zig");
+    _ = @import("listen_address.zig");
     _ = apple_auth;
     _ = google_auth;
 }

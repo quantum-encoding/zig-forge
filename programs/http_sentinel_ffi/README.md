@@ -89,11 +89,7 @@ cc -std=c11 -Wall -Wextra -Werror -I include/ tests/abi_smoke.c \
 
 `compile_flags.txt` carries the same include path for clangd, so editors resolve the header without a compilation database.
 
-On macOS, repack the archive before linking it into an Xcode/Cargo build — Zig 0.16 emits 2-byte-aligned Mach-O members and Apple's linker requires 8-byte:
-
-```sh
-../../scripts/repack-for-xcode.sh zig-out/lib/libhttp_sentinel.a
-```
+On macOS, `../../scripts/check-apple-archive.sh` checks that Apple's linker will take every part of the archive.
 
 ## Tests
 

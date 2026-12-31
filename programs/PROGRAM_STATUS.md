@@ -9,123 +9,145 @@ run on that system. A pass says that the step ran, not that the program is audit
 | Program | What it is | Linux build | Linux test | Linux run | macOS build | macOS test | macOS run |
 |---|---|---|---|---|---|---|---|
 | `async_scheduler` | A work-stealing task scheduler for concurrent Zig applications, with a C FFI surface (`async_core` static library) and an Android ARM64 … | pass | 18/18 | pass |  |  |  |
-| `audio_forge` | Real-time audio DSP engine with sub-millisecond latency | pass | 79/79 | pass |  |  |  |
-| `chronos_engine` | The Phi Temporal Stream | pass | pass | pass | pass | pass | pass |
-| `claude-shepherd` |  | pass | 12/12 | pass |  |  |  |
-| `cognitive_telemetry_kit` | Real-Time Cognitive State Capture for Claude Code | pass | 22/22 |  | pass | pass |  |
-| `distributed_kv` | A Zig library and toolset for a Raft-based distributed key-value store | pass | 22/22 | pass |  |  |  |
-| `duck_agent_scribe` | A command-line tool that maintains an append-only "eternal log" for spawned agents, recording each agent's lifecycle as JSON manifests and … | pass | 11/11 | pass |  |  |  |
-| `duck_cache_scribe` | "Accountability to the past through 4th-dimensional timestamps" | pass | 2/2 |  | pass | 2/2 |  |
+| `audio_forge` | A WAV player for the Linux command line, and a small Zig library behind it | pass | 79/79 | pass |  |  |  |
+| `chronos_engine` | `chronos-ctl` gives every action of several agents or programs a number from one clock that only counts up, so that you can tell which came … | pass | pass | pass | pass | pass | pass |
+| `claude-shepherd` | Watches the Claude Code sessions on a Linux machine and lists them, in the terminal and in a GNOME panel | pass | 12/12 | pass |  |  |  |
+| `cognitive_telemetry_kit` | Records what a coding agent does in a repository | pass | 22/22 |  | pass | pass |  |
+| `distributed_kv` | A small key-value store on one to fifteen machines that agree by Raft | pass | 22/22 | pass |  |  |  |
+| `duck_agent_scribe` | `duckagent-scribe` keeps a record of coding agents that you start | pass | 11/11 | pass |  |  |  |
+| `duck_cache_scribe` | A daemon that watches one git repository and commits what changes, by itself; after every fifth commit it pushes | pass | 2/2 |  | pass | 2/2 |  |
 | `electrum_ffi` | A C-ABI static library of Electrum wallet-protocol helpers — scripthash computation, JSON-RPC 2.0 request framing, and response parsing — … | pass | 63/63 |  |  |  |  |
-| `financial_engine` | A high-frequency trading system combining Zig's ultra-low latency processing with Go's networking capabilities and AI-enhanced decision … | pass | 21/21 | pass |  |  |  |
+| `financial_engine` | Parts of a trading system in Zig | pass | 56/56 | pass |  |  |  |
 | `gcp_auth` | Pure-Zig Google Cloud OAuth2 authentication library | pass | 49/49 |  |  |  |  |
 | `graphics_lab` | Four pieces that show what Zig can do with a picture, each a program with one window | pass | 16/16 |  | pass | 16/16 |  |
-| `guardian_shield` |  | pass | 35/35 |  |  |  |  |
+| `guardian_shield` | Guardian Shield v9 keeps AI coding agents and the build tools they start away from the files you name | pass | 35/35 |  |  |  |  |
 | `http_sentinel` | http_sentinel is a pure-Zig HTTP/1.1 client library | pass | pass |  |  |  |  |
 | `http_sentinel_ffi` | A blocking C-ABI HTTP/HTTPS client for FFI hosts (Rust, C, Swift) | pass | 18/20 |  |  |  |  |
-| `hydra` | Hydra is a GPU-accelerated brute-force search engine that pairs a CPU-side orchestrator ("Queen") with a CUDA GPU executor to scan a … | pass | 6/7 | pass |  |  |  |
-| `jesternet-server` | The Zig backend for jesternet | pass | 49/49 | pass |  |  |  |
+| `hydra` | `hydra` tries every number of a range on an NVIDIA GPU, until the hash of one is the one you gave | pass | 6/7 | pass |  |  |  |
+| `jesternet-server` | The server of Jesternet, in Zig | pass | 49/49 | pass |  |  |  |
 | `lockfree_queue` | Lock-free bounded ring-buffer queues for inter-thread communication in Zig, plus a zero-dependency C FFI static library (`lockfree_core`) | pass | 39/39 |  |  |  |  |
 | `market_data_parser` | A Zig parser for exchange market-data WebSocket feeds | pass | 16/16 | pass |  |  |  |
 | `memory_pool` | Deterministic, O(1) memory allocators for latency-sensitive systems, built as a zero-dependency Zig library with a C FFI static-library … | pass | 122/122 |  |  |  |  |
-| `mempool_sniffer` |  | pass | 151/151 |  |  |  |  |
-| `qai_chat` | A pure-Zig terminal chat client and agent for Anthropic, OpenAI, Grok, Gemini, DeepSeek, and Cloudflare Workers AI. Streams every turn … | pass | 22/22 |  |  |  |  |
-| `quantum_curl` | High-Velocity Command-Driven Router for Microservice Orchestration | pass | 18/18 | pass |  |  |  |
+| `mempool_sniffer` | A C library that connects to one Bitcoin node and reports the unconfirmed transactions that the node announces | pass | 151/151 |  |  |  |  |
+| `qai_chat` | Chat with a language model in the terminal, or let it work on your files | pass | 22/22 |  |  |  |  |
+| `quantum_curl` | `quantum-curl` sends many HTTP requests at once | pass | 18/18 | pass |  |  |  |
 | `quantum_seed_vault` | A menu-driven terminal/LCD application for managing cryptographic seed material on a Raspberry Pi Zero with a 1.3" ST7789 LCD HAT, built … | pass | 10/10 | pass |  |  |  |
 | `register_forge` | A command-line tool that parses ARM CMSIS-SVD (System View Description) files and generates type-safe Zig code — packed structs and MMIO … | pass | 28/28 | pass |  |  |  |
 | `simd_crypto_ffi` | C-ABI Bitcoin wallet core (hashing, BIP32/39 HD derivation, BIP143 SegWit signing, transaction parse/txid, SPV proof verification, and coin … | pass | **fail** |  |  |  |  |
-| `stratum_engine_claude` | The fastest open-source Bitcoin Stratum mining client, built with bleeding-edge Zig 0.16 | pass | 47/47 | pass |  |  |  |
+| `stratum_engine_claude` | A Stratum V1 client that hashes a Bitcoin pool's work on the CPU, written to learn from | pass | 47/47 | pass |  |  |  |
 | `stratum_engine_grok` | A Linux-only Stratum V1 mining client | pass | 4/4 |  |  |  |  |
 | `timeseries_db` | Columnar storage for OHLCV (candlestick) market data, written in Zig | pass | 20/20 | pass |  |  |  |
-| `variable_tester` |  | pass | 2/2 | pass |  |  |  |
-| `warp_gate` | Peer-to-peer code transfer without cloud intermediaries | pass | 26/26 | pass |  |  |  |
+| `variable_tester` | Tries many inputs against one test function, on all cores of a machine or on several machines | pass | 2/2 | pass |  |  |  |
+| `warp_gate` | `warp` is to send files straight from one computer to another with a short code | pass | 26/26 | pass |  |  |  |
 | `wasm_runtime` | An interpreter for WebAssembly 2.0 without SIMD: it validates a module, then runs it within limits that the host sets | pass | 61/61 | pass |  |  |  |
-| `zats` | A NATS-compatible message broker and client library written in Zig | pass | 189/189 | pass |  |  |  |
+| `zats` | A NATS server for one machine, and a client library, written in Zig, without TLS and with a part of JetStream | pass | 189/189 | pass |  |  |  |
 | `zbrowse` | `zbrowse` is a small web browser in pure Zig | pass | 111/111 |  |  |  |  |
 | `zcomp` | `zcomp` is the core of zigix's compositor (GUI_SPEC §3.2, §3.3 in zigix-os) | pass | 127/127 |  |  |  |  |
+| `zdbg` | Reads debugging information of x86_64 and AArch64 programs, ELF and Mach-O, in Zig without C or other packages |  |  |  |  |  |  |
 | `zdedupe` | zdedupe finds duplicate files and duplicate directories (by content hash) and compares two folders, and emits the result as text, JSON, or … | pass | 2075/2301 | pass | pass | 2058/2181 | pass |
 | `zedit` | `zedit` is a modeless terminal text editor in pure Zig, like nano or micro | pass | 64/64 | pass |  |  |  |
 | `zero_copy_net` | A Linux-only, io_uring-based networking library in Zig, exposing an async TCP server, a UDP socket, a thin `IoUring` wrapper, and a … | pass | 23/26 | pass |  |  |  |
 | `zerve` | `zerve` is an HTTP/1.1 server core for Zig | pass | 36/36 |  |  |  |  |
 | `zfiles_ui` | `zfiles_ui` is a file browser as a window, and the runner of the jobs it starts | pass | 28/28 |  |  |  |  |
 | `zfirewall` | `zfirewall` is a stateful packet filter library for a single host | pass | 52/52 |  |  |  |  |
-| `zfont` | `zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit (GUI_SPEC §3.5) | pass | 37/37 |  |  |  |  |
+| `zfont` | `zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit | pass | 37/37 |  |  |  |  |
 | `zfsck` | `zfsck` makes, reads, checks and repairs ext2, ext3 and ext4 filesystem images, with e2fsck's exit codes and an undo file for every repair … | pass | 31/31 | pass |  |  |  |
-| `zig-code-query-native` |  | pass | 10/10 | pass |  |  |  |
-| `zig-ingest` |  | pass | 9/9 | pass |  |  |  |
+| `zig-code-query-native` | Finds functions and their callers in a SurrealDB database that zig-ingest has filled | pass | 10/10 | pass |  |  |  |
+| `zig-ingest` | Reads Zig source files and writes their functions, and which function calls which, into a SurrealDB database | pass | 9/9 | pass |  |  |  |
 | `zig-qrcode` | ZigQR is a one-way QR code generator (an ISO/IEC 18004 encoder, versions 1–40) — it encodes data into QR symbols and does not decode them | pass | 50/50 | pass |  |  |  |
-| `zig-quantum-encryption` | A pure Zig implementation of the Module-Lattice-Based Key-Encapsulation Mechanism (ML-KEM-768, FIPS 203) and the Module-Lattice-Based … | pass | 301/301 | pass |  |  |  |
+| `zig-quantum-encryption` | Post-quantum cryptography in Zig | pass | 301/301 | pass |  |  |  |
 | `zig-trash` | `trash` is a CLI that moves files and directories to the OS trash instead of deleting them, and manages what is already in there (`list` … | pass | 10/10 | pass | pass | 10/10 | pass |
 | `zig2asm` | A command-line wrapper around `zig build-obj` that emits assembly (`.s`), LLVM IR (`.ll`), or an object file (`.o`) from a single Zig … | pass | 38/38 | pass |  |  |  |
 | `zig_acme` | `zig_acme` is an ACME client (RFC 8555) for Zig | pass | 36/36 |  |  |  |  |
+| `zig_acpi` | `zig_acpi` reads and runs ACPI's bytecode (AML) in pure Zig |  |  |  |  |  |  |
+| `zig_age` | Encrypts and decrypts files in the age format, version 1, with native X25519 keys, post-quantum keys (ML-KEM-768 with X25519), passphrases … |  |  |  |  |  |  |
 | `zig_agent` | zig_agent is a pure-Zig agent runtime | pass | 23/23 | pass |  |  |  |
-| `zig_ai` | Universal AI command-line tool and library written in Zig | pass | 116/117 |  |  |  |  |
-| `zig_ai_server` |  | pass | 244/244 |  |  |  |  |
-| `zig_base58` | A pure-Zig implementation of Base58 and Base58Check encoding for Bitcoin, Tron, Dogecoin, Litecoin, Ripple, and IPFS. Base58Check uses … | pass | 24/24 | pass |  |  |  |
+| `zig_ai` | Command-line tool and C library for text, images, video, music and speech from Claude, DeepSeek, Gemini, Grok, OpenAI and Vertex AI. It … | pass | 116/117 |  |  |  |  |
+| `zig_ai_server` | `zig-ai-server` is an HTTP gateway to several AI providers (chat, embeddings, images, audio, search) with accounts, API keys, balances and … | pass | 244/244 |  |  |  |  |
+| `zig_archive` | Reads and writes tar archives (ustar, pax, GNU), cpio archives (newc, the format of initramfs) and ZIP archives (with ZIP64 and Zstandard) … |  |  |  |  |  |  |
+| `zig_base58` | Base58 and Base58Check, both ways, for Bitcoin, Tron, Dogecoin, Litecoin, Ripple and IPFS. It is a Zig module and the command `zbase58` | pass | 24/24 | pass |  |  |  |
+| `zig_bittorrent` | `zig_bittorrent` reads and writes torrent files (BitTorrent version 1, version 2 and hybrids) and magnet links, and exchanges the files … |  |  |  |  |  |  |
 | `zig_bloom` | Probabilistic data structures library for Zig | pass | 50/50 | pass |  |  |  |
 | `zig_chaos_rocket` | A terminal-based, single-binary chaos-engineering demo that simulates a Falcon 9-style rocket launch (from T-10 through orbit insertion) … | pass | 35/35 | pass |  |  |  |
-| `zig_charts` | High-performance SVG charting library for financial and general data visualization, written in Zig | pass | 46/46 | pass |  |  |  |
+| `zig_charts` | Draws charts as SVG, from a JSON description or from Zig | pass | 46/46 | pass |  |  |  |
 | `zig_cron` | A lightweight, single-process task scheduler that reads a config file of `<interval> <command>` lines and runs each command on its own … | pass | 10/10 | pass |  |  |  |
 | `zig_csv2json` | Structured-text → JSON CLI formatter for CSV, TSV, key-value, and line-based input | pass | 116/116 | pass |  |  |  |
 | `zig_darwin_kit` | Helpers for calling Apple's C frameworks from Zig | – | – |  | pass | 24/24 |  |
 | `zig_db` | An embedded key-value database in pure Zig | pass | 57/57 |  |  |  |  |
-| `zig_dns_server` | An authoritative DNS server written in Zig that loads RFC 1035 zone files and answers UDP and TCP queries, with a reusable library … | pass | 28/28 | pass |  |  |  |
+| `zig_delta` | Makes and applies patches between two versions of a file, applies the patches of bsdiff 4, and merges texts three ways as `git merge-file` … |  |  |  |  |  |  |
+| `zig_dhcp` | DHCP clients and servers for IPv4 and IPv6 in pure Zig |  |  |  |  |  |  |
+| `zig_dns_server` | An authoritative DNS server that answers for the zone files it is given over UDP, TCP and TLS, and its parts as a library | pass | 28/28 | pass |  |  |  |
 | `zig_docx` | Universal document converter, generator, and chunker written in pure Zig | pass | 143/143 | pass |  |  |  |
-| `zig_dpdk` |  | pass | 175/176 | pass |  |  |  |
+| `zig_dpdk` | A network stack in Zig that takes packets from the network card in the program itself, without the kernel's network code | pass | 175/176 | pass |  |  |  |
+| `zig_ebpf` | Writes, reads, checks and runs eBPF programs in Zig, without LLVM or libbpf, and loads them into Linux through bpf(2) |  |  |  |  |  |  |
 | `zig_endpoint_sec` | Zig client library for Apple's EndpointSecurity framework | – | – |  | pass | 29/29 |  |
-| `zig_flight` | X-Plane 12 avionics MFD toolkit in Zig 0.16 — real-time flight data streaming, 5-page TUI display, formal alert system, and flight … | pass | 95/95 |  |  |  |  |
+| `zig_flight` | Cockpit displays for the X-Plane 12 flight simulator, drawn in a terminal | pass | 95/95 |  |  |  |  |
+| `zig_fs_image` | Reads, writes, makes and checks FAT12, FAT16, FAT32 (with long names) and exFAT filesystem images, and makes, reads and checks SquashFS 4.0 … |  |  |  |  |  |  |
 | `zig_hal` | A bare-metal Zig hardware-abstraction toolkit for direct, type-safe access to memory-mapped hardware registers on microcontrollers | pass | 31/31 |  |  |  |  |
 | `zig_http2` | `zig_http2` speaks HTTP/2 (RFC 9113, with HPACK, RFC 7541) as a client and as a server, over any stream of octets the caller supplies | pass | 78/78 |  |  |  |  |
 | `zig_humanize` | A small Zig library for turning raw numbers, sizes, durations, and timestamps into human-readable strings (bytes, durations … | pass | 33/33 | pass |  |  |  |
 | `zig_image` | `zig_image` decodes PNG and APNG, JPEG, GIF, WebP and AVIF from untrusted bytes to 8-bit RGBA, upright and in sRGB, and encodes PNG … | pass | 19/19 |  |  |  |  |
-| `zig_inference` | A from-scratch ML inference engine written in Zig | pass | 58/58 | pass |  |  |  |
+| `zig_inference` | `zig-infer` runs AI models on your own machine, on the processor | pass | 58/58 | pass |  |  |  |
 | `zig_inflate` | Checked gzip, zlib and raw deflate decoding over `std.compress.flate`, and complete-or-error HTTP bodies over `std.http.Client` | pass | 17/17 |  |  |  |  |
 | `zig_ipv6` | An IPv6 host stack core for one Ethernet interface, in pure Zig | pass | 96/96 |  |  |  |  |
-| `zig_jail` | Runs a program on Linux (x86_64) with fewer rights: own namespaces and root directory, limits, no capabilities, and a seccomp filter, all as a profile says | pass | 12/12 | pass |  |  |  |
+| `zig_jail` | Runs a program on Linux (x86_64) with fewer rights | pass | 44/44 | pass |  |  |  |
 | `zig_js` | An embeddable ECMAScript 2023 engine in pure Zig | pass | 19/19 | pass |  |  |  |
 | `zig_jwt` | A pure-Zig JSON Web Token (JWT, RFC 7519) library with HMAC signing and verification | pass | 48/48 | pass |  |  |  |
 | `zig_legend` | Renders text templates by substituting `{VARIABLE}` placeholders from a typed legend, choosing each variable's value by scenario, by … | pass | 34/34 | pass |  |  |  |
-| `zig_lens` | Multi-language source code analysis and visualization tool, written in Zig | pass | 78/78 | pass |  |  |  |
+| `zig_lens` | `zig-lens` reads source code and reports what is in it | pass | 78/78 | pass |  |  |  |
 | `zig_luks` | `zig_luks` opens, reads, writes, creates and re-keys LUKS2 volumes that use `aes-xts-plain64`, in pure Zig | pass | 63/63 | pass |  |  |  |
-| `zig_metrics` |  | pass | 19/19 | pass |  |  |  |
-| `zig_msgpack` | A streaming MessagePack encoder and decoder for Zig, designed to consume untrusted input safely | pass | 121/121 | pass |  |  |  |
+| `zig_mail` | zig_mail reads and writes Internet mail messages (headers, addresses, dates, MIME parts), signs them with DKIM, seals them with ARC, and … |  |  |  |  |  |  |
+| `zig_markdown` | Parses Markdown (CommonMark 0.31.2 and GitHub's tables, strikethrough, links without marks, task lists and footnotes) to a tree, and writes … |  |  |  |  |  |  |
+| `zig_mdns` | Multicast DNS (RFC 6762) and DNS-based service discovery (RFC 6763), asking and answering, in pure Zig |  |  |  |  |  |  |
+| `zig_metrics` | A Zig library that counts and measures what a program does and writes it in Prometheus' text format | pass | 19/19 | pass |  |  |  |
+| `zig_msgpack` | A MessagePack encoder and decoder for Zig that write to and read from buffers of the caller | pass | 121/121 | pass |  |  |  |
 | `zig_noise` | `zig_noise` implements both sides of the Noise Protocol Framework (revision 34) handshakes NK, XX, IK and IKpsk2 with 25519, ChaChaPoly and … | pass | 20/20 |  |  |  |  |
+| `zig_parquet` | Reads and writes Apache Parquet files and Arrow IPC streams and files, in Zig without C or other packages |  |  |  |  |  |  |
+| `zig_passkey` | Passkeys, from both ends |  |  |  |  |  |  |
 | `zig_pdf_engine` | A pure-Zig PDF parsing, rendering, and editing library with a C-ABI FFI surface for Android/desktop integration | pass | 90/90 | pass |  |  |  |
 | `zig_pdf_generator` | A high-performance, premium PDF generation engine written in Zig 0.16.0 | pass | **fail** | pass |  |  |  |
-| `zig_port_scanner` | A high-performance, order-independent TCP port scanner written in Zig for the zig_forge AI safety security system | pass | 33/33 | pass |  |  |  |
+| `zig_port_scanner` | `zig-port-scanner` shows which TCP ports of a host accept connections | pass | 33/33 | pass |  |  |  |
+| `zig_protobuf` | Encodes and decodes Protocol Buffers, in the binary and the JSON form, and compiles .proto files to Zig |  |  |  |  |  |  |
 | `zig_quic` | `zig_quic` is QUIC version 1 (RFC 9000, 9001, 9002), client and server, and HTTP/3 (RFC 9114) with QPACK (RFC 9204) on top of it, in Zig … | pass | 93/93 |  |  |  |  |
 | `zig_ratelimit` | A Zig rate-limiting library that provides several classic rate-limiting algorithms behind a small, uniform API | pass | 66/66 | pass |  |  |  |
-| `zig_reverse_proxy` | An HTTP/1.1 reverse proxy library and CLI (`edge-proxy`) written in Zig, providing request routing, backend connection pooling, load … | pass | 29/29 | pass |  |  |  |
-| `zig_secret_scanner` | High-performance secret detection tool for preventing credential leaks | pass | 31/31 | pass |  |  |  |
+| `zig_regex` | Regular expressions with RE2's syntax, searched in time that is linear in the text, in Zig without C or packages |  |  |  |  |  |  |
+| `zig_reverse_proxy` | An HTTP/1.1 reverse proxy, as a library (`ProxyServer`) and a program (`edge-proxy`) | pass | 29/29 | pass |  |  |  |
+| `zig_sat` | Decides whether a propositional formula in CNF can be satisfied, and proves it when it cannot |  |  |  |  |  |  |
+| `zig_search` | `zig_search` finds documents by their words (BM25, phrases, prefixes, boolean queries), by a vector (cosine or dot product, exact or by an … |  |  |  |  |  |  |
+| `zig_secret_scanner` | `zss` looks for passwords, keys and tokens in files | pass | 31/31 | pass |  |  |  |
 | `zig_shape` | `zig_shape` turns Unicode text into positioned glyphs in pure Zig | pass | 24/24 |  |  |  |  |
 | `zig_silicon` | A small CLI tool that renders hardware register bitfields as SVG diagrams, to help visualize how packed layouts (e.g | pass | 22/22 | pass |  |  |  |
-| `zig_socket` | A cross-platform TCP socket abstraction and RFC 6455 WebSocket client library for Zig 0.16.0 | pass | 51/51 | pass |  |  |  |
+| `zig_socket` | A thin layer over TCP sockets for Linux, macOS and BSD, together with the WebSocket client of | pass | 51/51 | pass |  |  |  |
 | `zig_sql` | An embedded SQL database in pure Zig over zig_db | pass | 36/36 | pass |  |  |  |
-| `zig_ssh` | SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, as a core without I/O, and `zssh`, a client for a terminal | pass | 65/65 |  |  |  |  |
+| `zig_ssh` | SSH 2 (RFC 4251 to 4254) in pure Zig, client and server, with SFTP version 3, as a core without I/O; and the programs `zssh`, `zscp` … | pass | 65/65 |  |  |  |  |
+| `zig_svg` | Reads static SVG from untrusted bytes and draws it on a zraster surface |  |  |  |  |  |  |
 | `zig_tls` | TLS 1.3 (RFC 8446), server and client, in pure Zig | pass | 64/64 |  |  |  |  |
-| `zig_token_service` |  | pass | 48/48 | pass |  |  |  |
-| `zig_toml` |  | pass | 123/123 | pass |  |  |  |
+| `zig_token_service` | Issues, verifies and revokes HS256 JWTs for users, in one process, as a Zig library; a module for browsers signs and verifies such tokens … | pass | 48/48 | pass |  |  |  |
+| `zig_toml` | Parses TOML 1.0.0 documents into a tree of values, in Zig without libc | pass | 123/123 | pass |  |  |  |
 | `zig_tui` | `zig_tui` is a pure-Zig terminal UI framework (cell buffer, Unicode width tables, input parser, differential ANSI renderer, poll-based … | pass | 126/126 | pass |  |  |  |
 | `zig_usb` | `zig_usb` is a USB host stack in pure Zig for xHCI controllers | pass | 72/72 |  |  |  |  |
-| `zig_uuid` | A small Zig 0.16 library and CLI for generating and parsing RFC 4122 UUIDs | pass | 23/23 | pass |  |  |  |
+| `zig_uuid` | Makes and reads UUIDs (RFC 9562), as a Zig library and as the command `zuuid` | pass | 23/23 | pass |  |  |  |
 | `zig_video` | `zig_video` decodes AV1 video, Main profile (4:2:0 and monochrome, 8 and 10 bits per sample), from IVF, WebM/Matroska, MP4 and raw OBU files | pass | 14/14 |  |  |  |  |
+| `zig_vmm` | A small virtual machine monitor in Zig, for x86_64 guests on Linux's KVM and arm64 guests on macOS's Hypervisor.framework |  |  |  |  |  |  |
 | `zig_voidnote_keys` | A `wasm32-freestanding` FFI module that generates VoidNote API keys and computes/verifies HMAC-SHA256, built for Cloudflare Workers | pass | 15/15 |  |  |  |  |
 | `zig_watch` | A polling file-change watcher that runs a shell command whenever a watched file or directory changes | pass | 26/26 | pass | pass | 26/26 | pass |
-| `zig_websocket` | A pure Zig implementation of the WebSocket protocol (RFC 6455) for Zig 0.16, providing robust frame parsing, building, handshake … | pass | 40/40 | pass |  |  |  |
+| `zig_websocket` | RFC 6455 WebSocket frames, handshake keys and message rules for both ends, and a client for `ws://` and `wss://`, in Zig on `std` alone | pass | 40/40 | pass |  |  |  |
 | `zig_wireguard` | `zig_wireguard` is a userspace WireGuard | pass | 65/65 | pass |  |  |  |
 | `zig_xlsx` | General-purpose XLSX to JSON converter | pass | 42/42 | pass |  |  |  |
+| `zig_zstd` | Encodes and decodes Zstandard (RFC 8878), and decodes .xz, in Zig without C or other packages |  |  |  |  |  |  |
 | `zigit` | Git, in Zig | pass | 200/200 | pass |  |  |  |
 | `zigix-shell` | `zigix-shell` is a POSIX shell (`sh`) for Zigix and Linux, and for macOS during development | pass | 13/13 | pass |  |  |  |
-| `zigix_chat` |  | pass | 9/10 | pass |  |  |  |
+| `zigix_chat` | A small web server with a chat page that passes messages on to Claude | pass | 9/10 | pass |  |  |  |
 | `zigix_desktop` | A terminal (TUI) desktop environment and window manager written in Zig, with a compile-time platform split | pass | – | pass |  |  |  |
-| `zigix_monitor` | A terminal system monitor for Linux that reads live system state from `/proc` and renders it as a real-time TUI dashboard with a PC-98 … | pass | 9/9 | pass |  |  |  |
-| `zigix_tsdb` |  | pass | 6/6 | pass |  |  |  |
+| `zigix_monitor` | A system monitor in the terminal | pass | 9/9 | pass |  |  |  |
+| `zigix_tsdb` | `zigix-tsdb` keeps the last 10,000 chat measurements in memory (model, latency, tokens, success) and shows them as a web page and as JSON. … | pass | 6/6 | pass |  |  |  |
 | `zlogd` | `zlogd` is a system log service in pure Zig | pass | **fail** | pass |  |  |  |
+| `zmake` | `zmake` is `make` for Zigix and Linux, and for macOS during development |  |  |  |  |  |  |
 | `zmonitor_ui` | `zmonitor_ui` is a system monitor as a window, and the parsers of what it shows | pass | 12/12 |  |  |  |  |
 | `zntp` | An NTPv4 client (RFC 5905, client mode only) in pure Zig | pass | 59/59 |  |  |  |  |
 | `zpkg` | zpkg builds, signs, serves, installs and rolls back packages for Zigix, whole-system updates included, with The Update Framework (TUF) … | pass | 45/45 |  |  |  |  |
 | `zplay` | `zplay` is a small game engine in Zig | pass | 32/32 |  | pass | 32/32 |  |
-| `zraster` | `zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit (GUI_SPEC §3.4) | pass | 81/81 |  |  |  |  |
+| `zraster` | `zraster` is the pure-Zig 2D renderer for zigix's compositor and toolkit | pass | 81/81 |  |  |  |  |
 | `zterm_plex` |  | pass | **fail** |  |  |  |  |
 | `zterm_ui` | `zterm_ui` is a terminal as a window | pass | 25/25 |  |  |  |  |
 | `zui` | `zui` is the pixel toolkit for zigix apps (GUI_SPEC §3.6) | pass | 42/42 |  |  |  |  |
@@ -146,4 +168,4 @@ run on that system. A pass says that the step ran, not that the program is audit
 - `chronos-installer`
 - `cross-bin`
 
-Results from 5 commits: 2a0feafc, 98479f62, c1d74e1e, cc6c609d, d4ced104.
+Results from 7 commits: 2a0feafc, 98479f62, b2804e8d, c1d74e1e, cc6c609d, d4ced104, fbbe4b72.

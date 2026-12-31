@@ -72,8 +72,7 @@ CAS. The other types require external synchronisation.
 
 ## Testing
 
-`src/tier1_anchors.zig` holds the externally-anchored tests required by
-`zig-forge/CLAUDE.md` golden rule §1 — expectations that do not come from this
+`src/tier1_anchors.zig` holds the tests whose expectations do not come from this
 implementation:
 
 - **ITU-T I.371 / ATM Forum TM 4.0 GCRA(T, τ).** Both published formulations
@@ -88,7 +87,7 @@ test (8 threads × 50k acquires) in `src/token_bucket.zig`.
 
 ## Build
 
-Requires Zig 0.16.0.
+Requires Zig 0.17.0.
 
 ```sh
 zig build            # build the library + demo/bench executables

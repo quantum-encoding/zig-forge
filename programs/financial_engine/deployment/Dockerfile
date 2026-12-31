@@ -2,8 +2,7 @@
 #
 #   docker build -f programs/financial_engine/deployment/Dockerfile .     # from the repository's root
 #
-# DOES NOT BUILD: src/multi_tenant_engine.zig has not been moved to Zig 0.17. See "What does not
-# build with Zig 0.17" in ../README.md.
+# DOES NOT BUILD: src/multi_tenant_engine.zig has not been moved to Zig 0.17.
 # Stage 1: Builder
 FROM ubuntu:22.04 AS builder
 

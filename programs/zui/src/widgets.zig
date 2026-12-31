@@ -232,6 +232,8 @@ pub const TextField = struct {
     submits: u32 = 0,
     /// Logical pixels the text is scrolled left to keep the cursor in view.
     scroll: f32 = 0,
+    /// All of the text is selected: what is typed next takes its place.
+    all: bool = false,
 
     pub fn widget(self: *TextField) Widget {
         return w_mod.make(TextField, self);
@@ -247,7 +249,22 @@ pub const TextField = struct {
 
     pub fn setText(self: *TextField, s: []const u8) void {
         self.edit.set(s);
+        self.all = false;
         self.node.invalidate();
+    }
+
+    pub fn selectAll(self: *TextField, ui: *const Ui) void {
+        _ = self.edit.end();
+        self.all = self.edit.len > 0;
+        self.changed(ui);
+    }
+
+    /// Put `s` in at the cursor, as if typed.
+    pub fn insert(self: *TextField, ui: *const Ui, s: []const u8) void {
+        if (self.all) _ = self.edit.clear();
+        self.all = false;
+        _ = self.edit.insert(s);
+        self.changed(ui);
     }
 
     /// What is drawn: the text, or a bullet per code point. Writes into `buf`.
@@ -267,7 +284,7 @@ pub const TextField = struct {
         switch (e) {
             .key => |k| {
                 if (k.sym == sym.tab or k.sym == sym.iso_left_tab or k.sym == sym.escape) return false;
-                const before = .{ self.edit.len, self.edit.cursor };
+                const before = .{ self.edit.len, self.edit.cursor, self.all };
                 if (k.mods.ctrl) {
                     switch (k.sym) {
                         'a' => _ = self.edit.home(),
@@ -280,8 +297,8 @@ pub const TextField = struct {
                     sym.right => _ = self.edit.right(),
                     sym.home => _ = self.edit.home(),
                     sym.end => _ = self.edit.end(),
-                    sym.backspace => _ = self.edit.backspace(),
-                    sym.delete => _ = self.edit.delete(),
+                    sym.backspace => _ = if (self.all) self.edit.clear() else self.edit.backspace(),
+                    sym.delete => _ = if (self.all) self.edit.clear() else self.edit.delete(),
                     sym.@"return", sym.kp_enter => {
                         self.submits += 1;
                         if (self.on_submit) |cb| cb.call(ui, 0);
@@ -289,14 +306,16 @@ pub const TextField = struct {
                     },
                     else => {
                         if (k.text.len == 0 or k.mods.alt) return false;
-                        _ = self.edit.insert(k.text);
+                        self.insert(ui, k.text);
                     },
                 }
-                if (before[0] != self.edit.len or before[1] != self.edit.cursor) self.changed(ui);
+                self.all = false;
+                if (before[0] != self.edit.len or before[1] != self.edit.cursor or before[2]) self.changed(ui);
                 return true;
             },
             .button => |b| {
                 if (!b.pressed) return true;
+                self.all = false;
                 self.placeCursor(ui, b.x);
                 self.changed(ui);
                 return true;
@@ -325,10 +344,16 @@ pub const TextField = struct {
         var best: usize = 0;
         var best_d: f32 = @abs(target);
         var chars: usize = 0;
+        // A path can be thousands of characters: each is measured once, behind the one before it.
+        var width: f32 = 0;
+        var before: []const u8 = "";
         while (it.nextCodepointSlice()) |cs| {
+            const both = s[end - before.len .. end + cs.len];
+            width += ui.textWidth(.ui, ui.theme.font_size, both) - ui.textWidth(.ui, ui.theme.font_size, before);
+            before = cs;
             end += cs.len;
             chars += 1;
-            const d = @abs(ui.textWidth(.ui, ui.theme.font_size, s[0..end]) - target);
+            const d = @abs(width - target);
             if (d < best_d) {
                 best_d = d;
                 best = chars;
@@ -350,10 +375,23 @@ pub const TextField = struct {
         const s = self.shown(&buf);
         const base = p.ui.baseline(.ui, t.font_size, b);
         const x0 = @as(f32, @floatFromInt(inner.x)) - self.scroll;
+        if (self.all and self.node.focused) {
+            q.fill(Rect.init(@intFromFloat(@floor(x0)), b.y + 5, @intFromFloat(@ceil(p.ui.textWidth(.ui, t.font_size, s))), b.h - 10), color.rgba(0x93b4f5, 90));
+        }
         if (s.len == 0 and !self.node.focused) {
             q.text(x0, base, self.placeholder, .ui, t.font_size, t.ink2);
         } else {
-            q.text(x0, base, s, .ui, t.font_size, t.ink);
+            // The painter draws so many characters at a time and no more.
+            const most = 200;
+            var it = std.unicode.Utf8View.initUnchecked(s).iterator();
+            var x = x0;
+            while (it.i < s.len and x < @as(f32, @floatFromInt(inner.right()))) {
+                const from = it.i;
+                for (0..most) |_| _ = it.nextCodepointSlice() orelse break;
+                const width = p.ui.textWidth(.ui, t.font_size, s[from..it.i]);
+                if (x + width >= @as(f32, @floatFromInt(inner.x))) q.text(x, base, s[from..it.i], .ui, t.font_size, t.ink);
+                x += width;
+            }
         }
         if (self.node.focused) {
             const cx = x0 + self.cursorX(p.ui);
@@ -902,6 +940,104 @@ test "text field: Tab and Shift+Tab move focus on instead of being typed" {
     ui.dispatch(.{ .key = .{ .sym = sym.iso_left_tab, .mods = .{ .shift = true } } });
     try testing.expect(a.node.focused);
     try testing.expectEqualStrings("", a.text());
+}
+
+test "text field: with all of it selected, what comes next takes its place, and a key that moves lets go" {
+    var tf = TextField{};
+    var ui: Ui = undefined;
+    try testUi(&ui, tf.widget(), 200, 40);
+    defer ui.deinit();
+    ui.setFocus(tf.widget());
+    const Row = struct { u32, []const u8, []const u8 };
+    for ([_]Row{ .{ 'x', "x", "x" }, .{ sym.backspace, "", "" }, .{ sym.delete, "", "" }, .{ sym.end, "", "old" }, .{ sym.left, "", "old" }, .{ 0xffe1, "", "old" } }) |row| {
+        tf.setText("old");
+        tf.selectAll(&ui);
+        ui.dispatch(.{ .key = .{ .sym = row[0], .text = row[1] } });
+        try testing.expectEqualStrings(row[2], tf.text());
+        // Shift alone changes nothing yet.
+        try testing.expectEqual(row[0] == 0xffe1, tf.all);
+    }
+    tf.insert(&ui, "a b\n");
+    try testing.expectEqualStrings("a b", tf.text());
+    tf.selectAll(&ui);
+    press(&ui, 190, 20);
+    ui.dispatch(Event.typed("c"));
+    try testing.expectEqualStrings("a bc", tf.text());
+    tf.setText("");
+    tf.selectAll(&ui);
+    try testing.expect(!tf.all);
+}
+
+test "text field: a click puts the cursor between the two characters it is nearest to" {
+    var tf = TextField{};
+    var ui: Ui = undefined;
+    try testUi(&ui, tf.widget(), 400, 40);
+    defer ui.deinit();
+    const text = "AVATAR /To\u{e9}\u{f8}W.";
+    const from: f32 = @floatFromInt(tf.node.bounds.x + @as(i32, ui.theme.padding));
+    var it = (try std.unicode.Utf8View.init(text)).iterator();
+    while (true) {
+        const end = it.i;
+        tf.setText(text);
+        press(&ui, from + ui.textWidth(.ui, ui.theme.font_size, text[0..end]) + 0.5, 20);
+        try testing.expectEqual(end, tf.edit.cursor);
+        if (it.nextCodepointSlice() == null) break;
+    }
+    // Far to the right of a text that fills the field.
+    const most: [Edit.capacity]u8 = @splat('x');
+    tf.setText(&most);
+    tf.selectAll(&ui);
+    press(&ui, 398, 20);
+    try testing.expectEqual(Edit.capacity, tf.edit.cursor);
+}
+
+test "text field: a click finds its place in a text whose letters are kerned" {
+    var tf = TextField{};
+    var ui: Ui = undefined;
+    try testUi(&ui, tf.widget(), 400, 40);
+    defer ui.deinit();
+    // The bundled fonts have no kerning.
+    const box = [_][2]i16{ .{ 0, 0 }, .{ 0, 700 }, .{ 700, 700 }, .{ 700, 0 } };
+    const kerned = try zfont.testfont.mini(testing.allocator, .{
+        .glyphs = &.{ .empty, .{ .simple = &.{&box} }, .{ .simple = &.{&box} } },
+        .advances = &.{ 0, 800, 800 },
+        .map = &.{ .{ 'A', 1 }, .{ 'V', 2 } },
+        .kern = &.{ .{ 1, 2, -300 }, .{ 2, 1, -300 } },
+    });
+    defer testing.allocator.free(kerned);
+    ui.fonts[0] = try zfont.Font.init(kerned);
+    const text = "AVAVAVAVAV";
+    try testing.expect(ui.textWidth(.ui, 13, text) < 10 * ui.textWidth(.ui, 13, "A") - 30);
+    const from: f32 = @floatFromInt(tf.node.bounds.x + @as(i32, ui.theme.padding));
+    for (0..text.len + 1) |end| {
+        tf.setText(text);
+        press(&ui, from + ui.textWidth(.ui, ui.theme.font_size, text[0..end]) + 0.5, 20);
+        try testing.expectEqual(end, tf.edit.cursor);
+    }
+}
+
+test "text field: the end of a text longer than the painter draws at once is seen" {
+    var tf = TextField{};
+    var ui: Ui = undefined;
+    try testUi(&ui, tf.widget(), 200, 40);
+    defer ui.deinit();
+    const most: [Edit.capacity]u8 = @splat('x');
+    var s = try zr.Surface.init(testing.allocator, 200, 40);
+    defer s.deinit(testing.allocator);
+    for ([_]usize{ 199, 201, 700, Edit.capacity }) |n| {
+        tf.setText(most[0..n]);
+        tf.selectAll(&ui);
+        ui.paintAll(s);
+        // A letter stands in every 20 pixels between the paddings.
+        var x: u32 = 20;
+        while (x + 20 <= 180) : (x += 20) {
+            var dark: usize = 0;
+            for (x..x + 20) |px| for (10..30) |py| {
+                if (s.get(@intCast(px), @intCast(py)) != s.get(@intCast(x), 8)) dark += 1;
+            };
+            try testing.expect(dark > 10);
+        }
+    }
 }
 
 test "text field: a password shows bullets, never the text" {

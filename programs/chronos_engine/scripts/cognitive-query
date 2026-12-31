@@ -3,7 +3,7 @@
 # Pre-approved for Claude Code to query its own cognitive state database
 # This tool has sudo permissions granted in Claude Code settings
 
-DB_PATH="/home/founder/github_public/guardian-shield/src/chronos-engine/cognitive-states.db"
+DB_PATH="${COGNITIVE_DB_PATH:-/var/lib/cognitive-watcher/cognitive-states.db}"
 
 # Function to get current cognitive state for a PID
 get_current_state() {

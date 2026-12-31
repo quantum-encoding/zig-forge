@@ -11,7 +11,8 @@ pub const Edit = struct {
     len: usize = 0,
     cursor: usize = 0,
 
-    pub const capacity = 256;
+    /// A path at its longest.
+    pub const capacity = 4096;
 
     pub fn text(self: *const Edit) []const u8 {
         return self.buf[0..self.len];

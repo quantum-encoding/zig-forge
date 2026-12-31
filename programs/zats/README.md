@@ -26,7 +26,7 @@ zig build test      # Run the test suite
 zig build attack -Doptimize=ReleaseSafe   # Build the fuzzer: tools/attack.zig
 ```
 
-Requires Zig 0.16+ (the code uses Zig 0.16 std APIs — `std.Io.Writer`, `std.json.Stringify`, `std.process.Init`).
+Requires Zig 0.17.0.
 
 ## CLI Tools
 
@@ -43,6 +43,7 @@ Options (an unknown one, or one without its value, ends the program):
 - `--port PORT` — Listen port (default: 4222)
 - `--name NAME` — Server name (default: zats)
 - `--token TOKEN` — Require auth token. Other users of the machine can see it in the list of processes
+- `--token-file FILE` — The same, from the first line of a file, which they don't see
 - `--jetstream`, `-js` — Enable JetStream (streams/consumers/persistence)
 - `--store-dir DIR` — JetStream file-store directory (memory store if omitted)
 
