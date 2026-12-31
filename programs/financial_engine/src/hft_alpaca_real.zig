@@ -91,7 +91,7 @@ pub const RealHFTSystem = struct {
             .emergency_stop_loss_pct = config.stop_loss_percentage,
         };
         hft.runaway_protection = RunawayProtection.init(allocator, protection_limits);
-        std.debug.print("🛡️ Runaway protection initialized:\n", .{});
+        std.debug.print("Limits in the configuration, not applied:\n", .{});
         std.debug.print("  • Max daily trades: {}\n", .{protection_limits.max_daily_trades});
         std.debug.print("  • Max daily loss: ${d:.0}\n", .{protection_limits.max_daily_loss.toFloat()});
         std.debug.print("  • Max position value: ${d:.0}\n", .{protection_limits.max_position_value.toFloat()});

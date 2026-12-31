@@ -138,7 +138,7 @@ pub const HFTSystem = struct {
     // Configuration
     config: SystemConfig,
 
-    // Risk management
+    /// Held for the caller; no order is checked against it.
     runaway_protection: ?RunawayProtection = null,
     
     pub const SystemConfig = struct {
@@ -478,14 +478,6 @@ pub fn main() !void {
     
     // Show performance report
     hft.getPerformanceReport();
-    
-    std.debug.print("\n=== System Capabilities ===\n", .{});
-    std.debug.print("✓ Ultra-low latency tick processing (<100 μs)\n", .{});
-    std.debug.print("✓ Memory pool allocation for zero-GC operation\n", .{});
-    std.debug.print("✓ Multiple concurrent strategies\n", .{});
-    std.debug.print("✓ Real-time risk management\n", .{});
-    std.debug.print("✓ Order book management per symbol\n", .{});
-    std.debug.print("✓ Performance metrics and monitoring\n", .{});
 }
 
 test "orders_sent counts an order once, and only one the executor took" {

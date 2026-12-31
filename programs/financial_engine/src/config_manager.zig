@@ -336,7 +336,7 @@ pub const ConfigManager = struct {
         std.debug.print("  • Min Edge: {d:.3}\n", .{self.config.strategy_params.min_edge});
         std.debug.print("  • Min Profit Threshold: {d:.3}\n", .{self.config.strategy_params.min_profit_threshold});
 
-        std.debug.print("\n🛡️ Risk Management:\n", .{});
+        std.debug.print("\nLimits, not applied:\n", .{});
         std.debug.print("  • Stop Loss: {d:.1}%\n", .{self.config.risk_management.stop_loss_percentage * 100});
         std.debug.print("  • Max Position Value: ${d:.0}\n", .{self.config.risk_management.max_position_value});
         std.debug.print("  • Max Daily Trades: {}\n", .{self.config.risk_management.max_daily_trades});
