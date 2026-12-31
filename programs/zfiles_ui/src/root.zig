@@ -5,6 +5,7 @@ pub const names = @import("names.zig");
 pub const trash = @import("trash.zig");
 pub const jobs = @import("jobs.zig");
 pub const rows = @import("rows.zig");
+pub const address = @import("address.zig");
 pub const reader = @import("reader.zig");
 pub const window = @import("window.zig");
 pub const Window = window.Window;

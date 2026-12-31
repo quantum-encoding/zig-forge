@@ -8,6 +8,7 @@ const client = @import("zcomp_client");
 const names = @import("names.zig");
 const jobs = @import("jobs.zig");
 const rows = @import("rows.zig");
+const address = @import("address.zig");
 const Reader = @import("reader.zig").Reader;
 const isText = @import("reader.zig").isText;
 const w = zui.widgets;
@@ -68,15 +69,23 @@ pub const Window = struct {
     root: w.Box = .{ .padding = 8, .spacing = 8 },
     bar: w.Box = .{ .dir = .horizontal },
     up: w.Button = .{ .label = "Up" },
-    place: w.Label = .{ .text = "" },
+    address: address.Address,
     actions: w.Button = .{ .label = "Actions" },
     status: w.Label = .{ .text = "" },
     field: w.TextField = .{},
+    /// In place of the address while one is typed.
+    address_field: w.TextField = .{ .placeholder = "Path" },
+    typing_address: bool = false,
     bar_kids: [3]zui.Widget = undefined,
     kids: [3]zui.Widget = undefined,
     menu: w.Menu = .{ .items = &.{} },
     items: [16]w.MenuItem = undefined,
     acts: [16]Act = undefined,
+    /// The folders that the address has no room for, and where in the path each ends.
+    folds: w.Menu = .{ .items = &.{} },
+    fold_items: [max_folds]w.MenuItem = undefined,
+    fold_ends: [max_folds]usize = undefined,
+    fold_text: [max_folds][names.max_shown + 3]u8 = undefined,
     dialog: w.Dialog = .{ .title = "", .message = "", .buttons = &.{} },
     asking: enum { none, conflict, erase, told } = .none,
     naming: enum { none, new_folder, rename } = .none,
@@ -87,6 +96,13 @@ pub const Window = struct {
     /// Paths copied or cut, for pasting.
     held: std.ArrayList([]u8) = .empty,
     held_cut: bool = false,
+    /// Text for other programs to paste, new when `did_copy` is set; the program that uses this sets it
+    /// back, as it does `want_paste`: the user pastes here, and what comes goes to `pasted`.
+    copied: std.ArrayList(u8) = .empty,
+    did_copy: bool = false,
+    want_paste: bool = false,
+    /// The process's own `App` callback, called with `self`.
+    on_copy: ?*const fn (*anyopaque, i32) void = null,
     /// What the job under way, or being asked about, consists of.
     plan: std.heap.ArenaAllocator,
     job: std.ArrayList(jobs.Item) = .empty,
@@ -98,11 +114,11 @@ pub const Window = struct {
     quit: bool = false,
 
     title_buf: [names.max_shown]u8 = undefined,
-    place_buf: [8192]u8 = undefined,
     status_buf: [names.max_shown + 200]u8 = undefined,
     text_buf: [names.max_shown + 1600]u8 = undefined,
 
     pub const read_limit = 256 << 10;
+    const max_folds = 12;
 
     /// `self` stays where it is afterwards, and so do the paths.
     pub fn init(self: *Window, allocator: std.mem.Allocator, host: Host, home: []const u8, trash_files: ?[]const u8) !void {
@@ -114,6 +130,7 @@ pub const Window = struct {
             .listing = .{ .arena = std.heap.ArenaAllocator.init(allocator) },
             .plan = std.heap.ArenaAllocator.init(allocator),
             .list = .{ .ctx = self, .cb = &callbacks },
+            .address = .{ .ctx = self, .cb = &address_callbacks, .trash = trash_files },
             .read_buf = try allocator.alloc(u8, read_limit),
         };
         errdefer allocator.free(self.read_buf);
@@ -123,17 +140,20 @@ pub const Window = struct {
         self.actions.on_click = .{ .ctx = self, .f = actionsClicked };
         self.menu.on_activate = .{ .ctx = self, .f = menuChosen };
         self.dialog.on_result = .{ .ctx = self, .f = answered };
+        self.folds.on_activate = .{ .ctx = self, .f = foldChosen };
+        self.address_field.on_submit = .{ .ctx = self, .f = addressTyped };
         self.field.on_submit = .{ .ctx = self, .f = named };
-        self.bar_kids = .{ self.up.widget(), self.place.widget(), self.actions.widget() };
+        self.bar_kids = .{ self.up.widget(), self.address.widget(), self.actions.widget() };
         self.bar.kids = &self.bar_kids;
         self.bar.constraints = &.{ .{ .fixed = 56 }, .{ .flex = 1 }, .{ .fixed = 84 } };
         self.kids = .{ self.bar.widget(), self.list.widget(), self.status.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 28 } };
         try self.ui.init(allocator, theme, self.root.widget());
-        // These two take another's place later, and must know the window to be painted again.
+        // These take another's place later, and must know the window to be painted again.
         self.reader.node.ui = &self.ui;
         self.field.node.ui = &self.ui;
+        self.address_field.node.ui = &self.ui;
         self.ui.setFocus(self.list.widget());
         self.enter(home, null);
     }
@@ -146,11 +166,12 @@ pub const Window = struct {
         self.held.deinit(self.allocator);
         self.first_failure.deinit(self.allocator);
         self.path.deinit(self.allocator);
+        self.copied.deinit(self.allocator);
         self.allocator.free(self.read_buf);
     }
 
     pub fn options(self: *Window) client.Options {
-        return .{ .title = "Files", .name = "files", .width = 720, .height = 480, .min_width = 420, .min_height = 260, .on_key = key, .on_close = closing, .ctx = self };
+        return .{ .title = "Files", .name = "files", .width = 720, .height = 480, .min_width = 420, .min_height = 260, .on_key = key, .on_close = closing, .on_copy = self.on_copy, .ctx = self };
     }
 
     // ---- where -----------------------------------------------------------------------------
@@ -165,7 +186,7 @@ pub const Window = struct {
     }
 
     /// Show the folder `path`, with the keys at `keep`. If it cannot be read, say why and stay.
-    fn enter(self: *Window, path: []const u8, keep: ?[]const u8) void {
+    pub fn enter(self: *Window, path: []const u8, keep: ?[]const u8) void {
         // A name being typed is for something in the folder that was shown.
         self.endNaming();
         var l: Listing = .{ .arena = std.heap.ArenaAllocator.init(self.allocator) };
@@ -197,21 +218,18 @@ pub const Window = struct {
         }.less);
         var n = l.entries.items.len;
         if (!all) while (n > 0 and hidden(l.entries.items[n - 1])) : (n -= 1) {};
+        if (self.reading) self.closeReader();
         self.listing.arena.deinit();
         self.listing = l;
         self.list.set(self.listing.entries.items[0..n], at, place);
         if (same) self.list.top = @min(top, self.list.entries.len);
         if (same) self.list.node.invalidate();
-        self.place.setText(if (self.inTrash()) "Trash" else self.shownPath());
+        self.address.set(self.path.items);
         self.up.node.invalidate();
     }
 
     fn hidden(e: Entry) bool {
         return e.name[0] == '.';
-    }
-
-    fn shownPath(self: *Window) []const u8 {
-        return names.safe(&self.place_buf, self.path.items);
     }
 
     /// The same folder again, as it is now.
@@ -231,6 +249,7 @@ pub const Window = struct {
     fn opened(ctx: *anyopaque, i: usize) void {
         const self = of(ctx);
         self.endNaming();
+        self.endAddress();
         const e = self.list.entries[i];
         const path = names.join(self.listing.arena.allocator(), self.path.items, e.name) catch return;
         if (isFolder(e)) return self.enter(path, null);
@@ -246,7 +265,7 @@ pub const Window = struct {
         self.kids[1] = self.reader.widget();
         self.ui.relayout();
         self.ui.setFocus(self.reader.widget());
-        self.place.setText(names.safe(&self.place_buf, e.name));
+        self.address.set(path);
         if (got.len == self.read_buf.len) self.say("Only the first {d} kB are shown.", .{read_limit >> 10}) else self.say("{d} lines", .{self.reader.lines});
     }
 
@@ -256,7 +275,7 @@ pub const Window = struct {
         self.kids[1] = self.list.widget();
         self.ui.relayout();
         self.ui.setFocus(self.list.widget());
-        self.place.setText(if (self.inTrash()) "Trash" else self.shownPath());
+        self.address.set(self.path.items);
         self.count();
     }
 
@@ -264,6 +283,89 @@ pub const Window = struct {
     fn relabel(self: *Window) void {
         self.actions.label = if (self.busy) "Stop" else if (self.reading) "Close" else "Actions";
         self.actions.node.invalidate();
+    }
+
+    // ---- the address ----------------------------------------------------------------------
+
+    fn goTo(ctx: *anyopaque, end: usize) void {
+        const self = of(ctx);
+        const path = self.address.path;
+        // The last is where one is already.
+        if (end == path.len) return if (!self.reading) self.do(.refresh);
+        var rest = address.Parts{ .path = path, .at = end };
+        self.enter(path[0..end], if (rest.next()) |p| p.name else null);
+        self.keysBack();
+    }
+
+    fn unfold(ctx: *anyopaque, folded: usize, x: i32, y: i32) void {
+        const self = of(ctx);
+        var it = address.Parts{ .path = self.address.path, .trash = self.trash_files };
+        // Those nearest to what is shown, if there are more than the menu has.
+        for (0..folded -| max_folds) |_| _ = it.next();
+        const n = @min(folded, max_folds);
+        for (0..n) |i| {
+            const p = it.next() orelse return;
+            var b: [names.max_shown + 3]u8 = undefined;
+            const s = self.short(&b, p.name);
+            @memcpy(self.fold_text[i][0..s.len], s);
+            self.fold_items[i] = .{ .label = self.fold_text[i][0..s.len] };
+            self.fold_ends[i] = p.end;
+        }
+        self.folds.items = self.fold_items[0..n];
+        self.folds.open(&self.ui, x, y);
+    }
+
+    fn foldChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
+        goTo(ctx.?, of(ctx.?).fold_ends[i]);
+    }
+
+    fn typeAddress(ctx: *anyopaque) void {
+        const self = of(ctx);
+        self.endNaming();
+        self.typing_address = true;
+        // Spelled out as it is shown, for the field takes no character that does not show.
+        const buf = self.allocator.alloc(u8, 5 * address.max) catch return self.endAddress();
+        defer self.allocator.free(buf);
+        self.address_field.setText(names.safe(buf, self.address.path));
+        self.bar_kids[1] = self.address_field.widget();
+        self.ui.relayout();
+        self.ui.setFocus(self.address_field.widget());
+        self.address_field.selectAll(&self.ui);
+    }
+
+    fn endAddress(self: *Window) void {
+        if (!self.typing_address) return;
+        self.typing_address = false;
+        self.bar_kids[1] = self.address.widget();
+        self.ui.relayout();
+        self.ui.setFocus(self.kids[1]);
+    }
+
+    fn addressTyped(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        const self = of(ctx.?);
+        const text = self.address_field.text();
+        var b: [address.max]u8 = undefined;
+        const path = address.resolve(&b, text, self.path.items, self.home) orelse
+            return self.tell("Invalid path", text, if (text.len == 0) "No path entered." else "The path is too long or has an invalid \"\\\".");
+        self.enter(path, null);
+    }
+
+    fn copyAddress(self: *Window) void {
+        self.copied.clearRetainingCapacity();
+        self.copied.appendSlice(self.allocator, self.address_field.text()) catch return;
+        self.did_copy = true;
+    }
+
+    /// What the user pasted has come: into the field that has the keys.
+    pub fn pasted(self: *Window, text: []const u8) void {
+        if (self.ui.n_overlays > 0) return;
+        if (self.typing_address) {
+            const line = std.mem.trimEnd(u8, text, "\r\n");
+            const buf = self.allocator.alloc(u8, 5 * address.max) catch return;
+            defer self.allocator.free(buf);
+            // The field drops what does not show, and that would be the path of something else.
+            self.address_field.insert(&self.ui, if (names.plain(line)) line else names.safe(buf, line));
+        } else if (self.naming != .none) self.field.insert(&self.ui, text);
     }
 
     // ---- words -----------------------------------------------------------------------------
@@ -313,6 +415,7 @@ pub const Window = struct {
     /// `row`: the one it was asked for on, if any.
     fn openMenu(self: *Window, x: i32, y: i32, row: ?usize) void {
         if (self.reading or self.ui.n_overlays > 0) return;
+        self.endAddress();
         const n = self.list.count();
         var k: usize = 0;
         const add = struct {
@@ -352,6 +455,7 @@ pub const Window = struct {
 
     fn do(self: *Window, act: Act) void {
         self.endNaming();
+        self.endAddress();
         // Two jobs at once could be about the same files.
         const locked = self.busy or self.ui.n_overlays > 0;
         const n = self.list.count();
@@ -519,6 +623,7 @@ pub const Window = struct {
     // ---- names -----------------------------------------------------------------------------
 
     fn name(self: *Window, what: @TypeOf(self.naming), text: []const u8) void {
+        self.endAddress();
         self.naming = what;
         self.renaming = self.listing.arena.allocator().dupe(u8, text) catch return;
         self.field.placeholder = if (what == .rename) "New name" else "Name of the new folder";
@@ -629,10 +734,11 @@ pub const Window = struct {
     /// A button that was clicked does not keep the keys: they are for the files, as Delete is
     /// wherever they are.
     fn keysBack(self: *Window) void {
-        if (self.ui.n_overlays == 0 and self.naming == .none) self.ui.setFocus(self.kids[1]);
+        if (self.ui.n_overlays == 0 and self.naming == .none and !self.typing_address) self.ui.setFocus(self.kids[1]);
     }
     fn upClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         const self = of(ctx.?);
+        self.endAddress();
         self.goUp();
         self.keysBack();
     }
@@ -666,12 +772,14 @@ pub const Window = struct {
         }
     }
     fn selectionChanged(ctx: *anyopaque) void {
+        of(ctx).endAddress();
         of(ctx).count();
     }
     fn nowMs(ctx: *anyopaque) u64 {
         const self = of(ctx);
         return self.host.vt.now(self.host.ctx);
     }
+    const address_callbacks: address.Address.Callbacks = .{ .go = goTo, .fold = unfold, .edit = typeAddress };
     const callbacks: rows.Rows.Callbacks = .{ .open = opened, .menu = menuAt, .changed = selectionChanged, .now = nowMs };
 
     fn closing(ctx: *anyopaque) void {
@@ -684,19 +792,42 @@ pub const Window = struct {
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self = of(ctx);
         if (self.ui.n_overlays > 0) return false;
+        const letter: u8 = if (k.sym < 128) std.ascii.toLower(@intCast(k.sym)) else 0;
+        // A click elsewhere took the keys from the field.
+        if (self.typing_address and !self.address_field.node.focused) self.endAddress();
+        if (self.typing_address or self.naming != .none) {
+            const insert_key = 0xff63;
+            if ((k.mods.ctrl and letter == 'v') or (k.mods.shift and k.sym == insert_key)) {
+                self.want_paste = true;
+                return true;
+            }
+        }
+        if (self.typing_address) {
+            if (k.mods.ctrl and letter == 'c') self.copyAddress() else if (k.mods.ctrl and letter == 'l') self.address_field.selectAll(&self.ui) else switch (k.sym) {
+                sym.escape => self.endAddress(),
+                // There is nothing here to go to by it, and the field would stay behind.
+                sym.tab, sym.iso_left_tab => {},
+                else => return false,
+            }
+            return true;
+        }
         if (self.naming != .none) {
             if (k.sym != sym.escape) return false;
             self.endNaming();
             return true;
         }
         if (k.mods.super) return false;
+        if (k.mods.ctrl and !k.mods.alt and letter == 'l') {
+            typeAddress(self);
+            return true;
+        }
         if (self.reading) {
             if (k.sym != sym.escape and k.sym != sym.backspace) return false;
             self.closeReader();
             return true;
         }
         const f1 = 0xffbe;
-        const act: Act = if (k.mods.ctrl and k.mods.alt and (k.sym == 't' or k.sym == 'T')) .terminal else if (k.mods.ctrl) switch (std.ascii.toLower(@truncate(if (k.sym < 128) k.sym else 0))) {
+        const act: Act = if (k.mods.ctrl and k.mods.alt and letter == 't') .terminal else if (k.mods.ctrl) switch (letter) {
             'a' => .all,
             'c' => .copy,
             'x' => .cut,

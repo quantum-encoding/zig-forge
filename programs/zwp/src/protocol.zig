@@ -315,6 +315,6 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     }
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
-    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0015));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0016));
     try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8014));
 }

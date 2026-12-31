@@ -57,8 +57,8 @@ MUTATIONS = [
      "replace": ""},
     {"id": "opcode-unknown", "what": "an unknown opcode decodes as commit",
      "file": "src/protocol.zig",
-     "find": "@intFromEnum(RequestOp.ack_close) => @enumFromInt(v),\n        else => null,",
-     "replace": "@intFromEnum(RequestOp.ack_close) => @enumFromInt(v),\n        else => .commit,"},
+     "find": "@intFromEnum(RequestOp.launch) => @enumFromInt(v),\n        else => null,",
+     "replace": "@intFromEnum(RequestOp.launch) => @enumFromInt(v),\n        else => .commit,"},
     # ---- payload ----
     {"id": "payload-trailing", "what": "bytes after the last field are ignored",
      "file": "src/wire.zig",

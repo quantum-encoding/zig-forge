@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x15, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x16, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1867,7 +1867,7 @@ test "launch: a child of the window in use gets the keyboard, for its first wind
 }
 
 test "launch: a child that is not one, or not any more, or named wrongly, gets nothing" {
-    const Row = enum { named_twice, second_name, strangers_pid, number_reused, key_between, lost_keyboard, closed, late, own_serial_old, others_serial, no_serial, no_focus, unknown_self, unknown_pid, shown_before };
+    const Row = enum { named_twice, second_name, strangers_pid, number_reused, key_between, lost_keyboard, closed, late, own_serial_old, others_serial, no_serial, no_focus, no_focus_then, unknown_self, unknown_pid, shown_before };
     for (std.enums.values(Row)) |row| {
         var t: Desk = undefined;
         try t.init();
@@ -1938,6 +1938,17 @@ test "launch: a child that is not one, or not any more, or named wrongly, gets n
                 try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
                 try t.b.send(1, .commit);
                 try say(t.b, 77, serial);
+            },
+            .no_focus_then => {
+                // Named without the keyboard, which comes back before the child has its window.
+                try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.b.send(1, .commit);
+                try t.b.show(1, 101, .{ .x = 0, .y = 0, .width = 200, .height = 100 });
+                try expectEqual(t.a.win(1), t.w.comp.focused.?);
+                try say(t.b, 77, serial);
+                try t.a.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.a.send(1, .commit);
+                try expectEqual(t.b.win(1), t.w.comp.focused.?);
             },
             .unknown_self => {
                 t.b.client.?.pid = 0;

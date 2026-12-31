@@ -11,6 +11,8 @@ Recorded 24 Dec 2026 with Zig 0.16.0: 67 mutations, 67 red. A mutant that does n
 reported as invalid, never as caught. One survived its first run, `focus-unasked`: nothing
 looked whether the focus is told to a program that did not ask.
 
+`folder-raw` was added and run on 31 Dec 2026, with Zig 0.17.0: red.
+
 | mutation | what breaks | tests that turned red |
 |---|---|---|
 | `super-typed` | keys with Super are typed | text is sent as it is, Control's too, and after ESC with Alt |
@@ -80,3 +82,4 @@ looked whether the focus is told to a program that did not ask.
 | `click-blank` | a double click beside a word takes it | copy: a double click takes the word |
 | `braille-order` | Braille dots are in the wrong places | braille: each bit is its dot, where Unicode's chart has it; goldens: a shell's screen, its colours and lines, with and without the keyboard |
 | `missing-marks` | a mark the font lacks is an empty box | goldens: a shell's screen, its colours and lines, with and without the keyboard |
+| `folder-raw` | the name of a folder that did not open is obeyed | a folder the shell could not begin in is told of, and its name does nothing |
