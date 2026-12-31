@@ -256,7 +256,11 @@ fn group(rt: *Runtime, groups: *obj.MapData, f: Value, x: Value, n: f64, is_map:
     var k = try rt.call(f, .undefined, &.{ x, .{ .number = n } });
     if (!is_map) {
         k = try rt.toPrimitive(k, .string);
-        if (k != .symbol) k = .{ .string = try rt.toStr(k) };
+        // By way of a name of its own: written straight into `k`, the tag would be there before `k` is read.
+        if (k != .symbol) {
+            const s = try rt.toStr(k);
+            k = .{ .string = s };
+        }
         try rt.rootValue(k);
     }
     if (try groups.find(rt, k)) |e| return @import("array.zig").append(rt, e.value.object, x);

@@ -255,6 +255,7 @@ test "library functions of ES2024 and later" {
         \\const log = (...x) => out.push(x.join());
         \\const g = Object.groupBy([1, 2, 3, 4], (x) => x % 2 ? 'odd' : 'even'); log(Object.getPrototypeOf(g), Object.keys(g), g.odd);
         \\log(Map.groupBy([0, -0, 1], (x) => x).get(0).length);
+        \\log(JSON.stringify(Object.groupBy([1.5, 2, 1.5, null, true, 2n], (x) => x), (k, v) => typeof v === 'bigint' ? 'big' : v));
         \\const a = new Set([1, 2, 3]), b = new Set([3, 4]);
         \\log([...a.union(b)], [...a.intersection(b)], [...a.difference(b)], [...a.symmetricDifference(b)]);
         \\log(new Set([3]).isSubsetOf(a), a.isSupersetOf(b), a.isDisjointFrom(new Map([[9, 1]])));
@@ -268,7 +269,7 @@ test "library functions of ES2024 and later" {
         \\const h = many().map(() => { throw new RangeError }); try { h.next() } catch (e) { log(e.name, closed, h.next().done) }
         \\const again = many().map(() => again.next()); try { again.next() } catch (e) { log(e.name) }
         \\out.join('|')
-    , ",odd,even,1,3|2|1,2,3,4,3,1,2,1,2,4|true,false,true|1,1,b1|\\x61\\.b\\x2dc,true,true,false|0,2,true|30,50,1|0,0,1,true,7,4|6,0|RangeError,5,true|TypeError");
+    , ",odd,even,1,3|2|{\"2\":[2,\"big\"],\"1.5\":[1.5,1.5],\"null\":[null],\"true\":[true]}|1,2,3,4,3,1,2,1,2,4|true,false,true|1,1,b1|\\x61\\.b\\x2dc,true,true,false|0,2,true|30,50,1|0,0,1,true,7,4|6,0|RangeError,5,true|TypeError");
 }
 
 test "buffers that change their size, and the views that follow" {
