@@ -819,6 +819,26 @@ fn walk(w: *World, e: *Event, path: []const Step) Error!void {
 }
 
 fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
+    if (try listeners(w, e, at, capture) or !e.trusted) return;
+    const kind = e.kind;
+    const old: []const u8 = inline for (.{
+        .{ "animationend", "webkitAnimationEnd" },
+        .{ "animationiteration", "webkitAnimationIteration" },
+        .{ "animationstart", "webkitAnimationStart" },
+        .{ "transitionend", "webkitTransitionEnd" },
+    }) |x| {
+        if (kind.flat().eqlAscii(x[0])) break x[1];
+    } else return;
+    const roots = w.rt.heap.mark();
+    defer w.rt.heap.release(roots);
+    try w.rt.heap.root(&kind.cell);
+    e.kind = try w.rt.intern(.{ .latin1 = old });
+    defer e.kind = kind;
+    _ = try listeners(w, e, at, capture);
+}
+
+/// DOM, "inner invoke". Whether any listener there is for events of this type.
+fn listeners(w: *World, e: *Event, at: Step, capture: bool) Error!bool {
     const rt = w.rt;
     e.target = at.target;
     if (at.related) |r| e.fields[related_slots[e.shape].?] = r;
@@ -826,10 +846,10 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
         // A node no script has seen has no listeners, unless its markup names one.
         .node => |id| if (id < w.wraps.items.len and w.wraps.items[id] != null)
             &w.wraps.items[id].?.base
-        else if (handlers.written(w, id, e.kind)) &(try w.wrap(id)).base else return,
+        else if (handlers.written(w, id, e.kind)) &(try w.wrap(id)).base else return false,
         .object => |o| w.baseOf(.{ .object = o }).?,
     };
-    if (b.listeners.items.len == 0) return;
+    if (b.listeners.items.len == 0) return false;
     const roots = rt.heap.mark();
     defer rt.heap.release(roots);
     try rt.heap.root(&b.object.cell);
@@ -838,7 +858,10 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
     // Listeners added from here on wait for the next event; removed ones are not called.
     var list: std.ArrayList(Listener) = .empty;
     defer list.deinit(w.a);
-    for (b.listeners.items) |l| if (l.kind == e.kind and l.capture == capture) {
+    var any = false;
+    for (b.listeners.items) |l| if (l.kind == e.kind) {
+        any = true;
+        if (l.capture != capture) continue;
         if (l.callback) |o| try rt.heap.root(&o.cell);
         try list.append(w.a, l);
     };
@@ -868,8 +891,9 @@ fn invoke(w: *World, e: *Event, at: Step, capture: bool) Error!void {
         } else {
             _ = try w.callMember(f, "handleEvent", &.{e.value()});
         }
-        if (e.stopped_now) return;
+        if (e.stopped_now) break;
     }
+    return any;
 }
 
 /// HTML §8.1.8.1, the event handler processing algorithm.

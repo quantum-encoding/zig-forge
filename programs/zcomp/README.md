@@ -35,7 +35,7 @@ theme; the demos' widgets) by path.
 
 Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
 configure, buffer and frame rules) `zcomp_demo` (`demo.zig`: the exit test's two
-programs) `zcomp_login` (`login.zig`: the login screen) and `zcomp_panel` (`panel.zig`: the bar of a
+programs) `zcomp_login` (`login.zig`: the login screen, and the question before a setting of the machine is changed) and `zcomp_panel` (`panel.zig`: the bar of a
 session, with a menu, a button for each window and the clock). The last two show and ask, and
 the program that runs them decides.
 

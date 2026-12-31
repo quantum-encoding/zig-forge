@@ -493,7 +493,7 @@ test "the login screen says the keyboard's layout, also while a password is type
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 6]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 9]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -526,13 +526,16 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 6 ..].* = .{
+    scenes[scenes.len - 9 ..].* = .{
         .{ .name = "arrange-full@1x", .width = 640, .height = 400, .render = arrangeScene(.full) },
         .{ .name = "arrange-snap@1x", .width = 640, .height = 400, .render = arrangeScene(.snap) },
         .{ .name = "arrange-switch@1x", .width = 640, .height = 400, .render = arrangeScene(.@"switch") },
         .{ .name = "rescue@1x", .width = 360, .height = 270, .render = rescueScene(1, false) },
         .{ .name = "rescue@2x", .width = 720, .height = 540, .render = rescueScene(2, false) },
         .{ .name = "rescue-wrong@1x", .width = 360, .height = 270, .render = rescueScene(1, true) },
+        .{ .name = "question@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, false) },
+        .{ .name = "question@2x", .width = 960, .height = 880, .render = @import("question.zig").scene(2, false) },
+        .{ .name = "question-wrong@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, true) },
     };
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }

@@ -80,7 +80,7 @@ itself, not percentages of the total.
 | `custom-elements` | 59 of 207 | 3,021 of 4,285 |
 | `dom/abort` | 4 of 6 | 35 of 37 |
 | `dom/collections` | 12 of 12 | 60 of 60 |
-| `dom/events` | 107 of 180 | 718 of 887 |
+| `dom/events` | 113 of 180 | 765 of 887 |
 | `dom/lists` | 4 of 5 | 188 of 189 |
 | `dom/nodes` | 220 of 310 | 7,979 of 10,382 |
 | `dom/ranges` | 37 of 45 | 40,276 of 40,816 |
@@ -102,10 +102,10 @@ itself, not percentages of the total.
 | `url` | 18 of 33 | 7,557 of 9,327 |
 | `webmessaging` | 72 of 139 | 147 of 235 |
 | `xhr` | 155 of 332 | 975 of 1,456 |
-| all | 1,937 of 3,514 | 84,558 of 95,314 |
+| all | 1,943 of 3,514 | 84,605 of 95,314 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 651, newer 241, sync 93, gap 61, layout 54, workers 49, builtins 47, xml 34, referrer 31, whole 31, svg
-29, animation 27, touch 26, origin 18, disputed 14, cache 14, picker 14, write 12, password 11, idna 11,
+frames 651, newer 241, sync 93, gap 60, layout 54, workers 49, builtins 47, xml 34, referrer 31, whole 31, svg
+29, touch 26, animation 22, origin 18, disputed 14, cache 14, picker 14, write 12, password 11, idna 11,
 import 11, legacy 10, drag 10, streams 8, media 7, cookies 7, method 6, quota 6, charset 6, idl 5, surrogates
 5, server 5, editing 4, tls 4, nonce 4, bytes 3, carry 3, address 2, driver 1, range 1, names 1.

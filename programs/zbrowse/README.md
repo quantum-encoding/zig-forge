@@ -164,8 +164,9 @@ EventSource; canvas, audio and video;
 customized built-in elements and registries of their own for shadow trees; `document.fonts`, `document.all`,
 `:dir()` and `CSSStyleRule.style`; XML documents; writable and transform streams, bodies sent as a stream; `contenteditable`; forms sent with
 POST; `crypto.subtle`; synchronous `XMLHttpRequest`. Boxes
-scroll from scripts, at once and without a smooth way there. `Element.animate` keeps time and tells when it is done, but
-the steps in between are not drawn, and neither are CSS transitions. Text a script gives to
+scroll from scripts, at once and without a smooth way there. `Element.animate`, CSS transitions
+and CSS animations keep time and send their events, but the steps in between are not drawn: what
+changes shows its end at once. Text a script gives to
 `document.write` is read when that script has ended, and ignored once the page is complete.
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
 `action` is `form.elements.action`. Files get into a file field only from
@@ -190,7 +191,7 @@ call). Pages of random markup whose scripts change the tree from inside of every
 back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,514 files of web-platform-tests on the DOM, shadow trees, events, timers, modules, forms,
-history, `fetch` and more: 1,937 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+history, `fetch` and more: 1,943 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

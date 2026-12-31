@@ -23,7 +23,7 @@
 # streams: needs writable, transform or byte streams
 # surrogates: half a surrogate pair cannot be stored: text is UTF-8
 # encodings: needs an encoding other than UTF-8 in this place
-# animation: needs CSS animations, transitions or view transitions
+# animation: needs the steps of an animation, a smooth scroll or a view transition: zbrowse shows the end at once
 # layout: needs layout or CSS that zbrowse does not have
 # sync: needs synchronous XMLHttpRequest, which would hold up the browser
 # touch: needs touch or motion events
@@ -448,7 +448,7 @@ dom/events/Event-dispatch-listener-order.window.html	1/1
 dom/events/Event-dispatch-multiple-cancelBubble.html	1/1
 dom/events/Event-dispatch-multiple-stopPropagation.html	1/1
 dom/events/Event-dispatch-omitted-capture.html	1/1
-dom/events/Event-dispatch-on-disabled-elements.html	4/9 error	gap
+dom/events/Event-dispatch-on-disabled-elements.html	9/9
 dom/events/Event-dispatch-order-at-target.html	5/5
 dom/events/Event-dispatch-order.html	1/1
 dom/events/Event-dispatch-other-document.html	1/1
@@ -480,7 +480,7 @@ dom/events/EventListener-handleEvent-not-callable-after-caught-exception.html	2/
 dom/events/EventListener-handleEvent.html	6/6
 dom/events/EventListener-incumbent-global-1.sub.html	0/1	frames
 dom/events/EventListener-incumbent-global-2.sub.html	0/1	frames
-dom/events/EventListener-invoke-legacy.html	0/6 error	animation
+dom/events/EventListener-invoke-legacy.html	6/6
 dom/events/EventListenerOptions-capture.html	4/4
 dom/events/EventTarget-add-listener-platform-object.html	1/1
 dom/events/EventTarget-add-remove-listener.any.html	1/1
@@ -601,10 +601,10 @@ dom/events/scrolling/wheel-event-transactions-target-move.html	1/1
 dom/events/scrolling/wheel-event-transactions-target-removal.html	1/1
 dom/events/scrolling/wheel-event-transactions-target-resize.html	0/2	gap
 dom/events/shadow-relatedTarget.html	2/2
-dom/events/webkit-animation-end-event.html	4/13 error	animation
-dom/events/webkit-animation-iteration-event.html	4/13 error	animation
-dom/events/webkit-animation-start-event.html	4/13 error	animation
-dom/events/webkit-transition-end-event.html	4/13 error	animation
+dom/events/webkit-animation-end-event.html	13/13
+dom/events/webkit-animation-iteration-event.html	13/13
+dom/events/webkit-animation-start-event.html	13/13
+dom/events/webkit-transition-end-event.html	13/13
 dom/events/window-composed-path.html	1/1
 dom/events/window-event-restored-after-throwing-onerror.html	1/1
 dom/lists/DOMTokenList-Iterable.html	6/6

@@ -68,9 +68,9 @@ pub const min_older_s: i64 = 10 * std.time.s_per_min;
 
 /// Besides `.git`, the files that make a folder a project root.
 pub const project_manifests = [_][]const u8{
-    "package.json", "Cargo.toml",    "build.zig", "Package.swift",  "pyproject.toml",
-    "setup.py",     "go.mod",        "pom.xml",   "build.gradle",   "build.gradle.kts",
-    "Gemfile",      "composer.json", "deno.json", "CMakeLists.txt", "meson.build",
+    "package.json", "Cargo.toml",    "build.zig",        "Package.swift",    "pyproject.toml",
+    "setup.py",     "go.mod",        "pom.xml",          "build.gradle",     "build.gradle.kts",
+    "Gemfile",      "composer.json", "deno.json",        "CMakeLists.txt",   "meson.build",
     "mix.exs",      "pubspec.yaml",  "svelte.config.js", "svelte.config.ts",
 };
 
@@ -151,6 +151,8 @@ pub const BuildDir = struct {
     /// rule in the apps.
     cache: bool = false,
     trash: Check = .{},
+    /// Moved to the Trash or deleted from this report.
+    removed: bool = false,
 };
 
 /// Whether the folder at `path` holds a Cargo build: Cargo writes
@@ -690,6 +692,7 @@ const Mover = struct {
             .moved => |where| {
                 try self.moved.append(self.a, .{ .path = b.path, .bytes = b.bytes, .trashed_as = where });
                 self.bytes_moved += b.bytes;
+                b.removed = true;
                 if (self.opts.monitor) |m| _ = m.bytes_done.fetchAdd(b.bytes, .monotonic);
             },
             .failed => |why| try self.skip(b, why),
@@ -1570,8 +1573,8 @@ fn groupOf(p: *const Project) ProjectGroup {
 fn writeProjects(report: *const Report, out: *Io.Writer) !void {
     var size_buf: [32]u8 = undefined;
     var counts: [std.meta.fieldNames(ProjectGroup).len]usize = @splat(0);
-    for (report.projects) |*p| counts[@intFromEnum(groupOf(p))] += 1;
-    const unique = counts[@intFromEnum(ProjectGroup.unique_in_git)] + counts[@intFromEnum(ProjectGroup.not_vouched)];
+    for (report.projects) |*p| counts[@backingInt(groupOf(p))] += 1;
+    const unique = counts[@backingInt(ProjectGroup.unique_in_git)] + counts[@backingInt(ProjectGroup.not_vouched)];
     try out.print("\nProjects: {d}, {d} with work found nowhere else\n", .{ report.projects.len, unique });
 
     const titles = [_][]const u8{
@@ -1584,7 +1587,7 @@ fn writeProjects(report: *const Report, out: *Io.Writer) !void {
         if (counts[g] == 0) continue;
         try out.print("\n  {s} ({d})\n", .{ title, counts[g] });
         for (report.projects) |*p| {
-            if (@intFromEnum(groupOf(p)) != g) continue;
+            if (@backingInt(groupOf(p)) != g) continue;
             try out.print("    {s}", .{p.path});
             if (p.build_dirs > 0) try out.print("  (build output {s})", .{types.formatBytes(p.build_bytes, &size_buf)});
             try out.writeAll("\n");
@@ -1599,7 +1602,7 @@ fn writeProjects(report: *const Report, out: *Io.Writer) !void {
                 if (c.linked_worktree) try out.print("        worktree of {s}\n", .{c.main_repository orelse "?"});
                 for (c.main_checkouts) |m| try out.print("        main checkout {s}\n", .{m});
             }
-            if (g == @intFromEnum(ProjectGroup.not_vouched)) {
+            if (g == @backingInt(ProjectGroup.not_vouched)) {
                 if (f.ignored_by) |by| try out.print("        ignored by the repository at {s}\n", .{by});
                 continue;
             }
@@ -1880,7 +1883,7 @@ test "checking build folders counts them, gives the same ages on any number of t
     };
     var one = try scan(testing.allocator, testing.io, opts);
     defer one.deinit();
-    try testing.expectEqual(@intFromEnum(types.Monitor.Phase.checking), monitor.phase.load(.acquire));
+    try testing.expectEqual(@backingInt(types.Monitor.Phase.checking), monitor.phase.load(.acquire));
     try testing.expectEqual(@as(u64, 8), monitor.total.load(.acquire));
     try testing.expectEqual(@as(u64, 8), monitor.done.load(.acquire));
     try testing.expectEqual(@as(u64, 0), monitor.stalledNs());
@@ -2050,6 +2053,8 @@ test "clean moves only the chosen build folders, through a host's Trash" {
     try testing.expectEqual(@as(?[]const u8, null), t.moved[0].trashed_as);
     try testing.expectEqual(@as(usize, 1), host.calls);
     try testing.expect(try f.scratch.exists("copy-a/.host-trash-node_modules/left-pad/index.js"));
+    // The report marks what went, and only that.
+    for (report.build_dirs) |b| try testing.expectEqual(std.mem.eql(u8, b.path, chosen[0]), b.removed);
 
     var skipped: std.StringHashMapUnmanaged([]const u8) = .empty;
     for (t.skipped) |item| try skipped.put(a, item.path, item.reason);
