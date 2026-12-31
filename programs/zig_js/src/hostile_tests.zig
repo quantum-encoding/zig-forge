@@ -362,7 +362,7 @@ test "a buffer that shrinks or grows while an operand is converted" {
         .{ "a.set([x, 1]), a.join()", "1,1" },
         .{ "a.with(5, x)", "RangeError" },
         .{ "a[5] = x, a.length", "2" },
-        .{ "let n = 0; for (const q of a) { b.resize(4); n++ } n", "1" },
+        .{ "(() => { let n = 0; for (const q of a) { b.resize(4); n++ } return n })()", "1" },
         .{ "Atomics.add(a, 5, x)", "RangeError" },
         .{ "Atomics.add(f, 0, x)", "TypeError" },
         .{ "d.getInt8(x)", "TypeError" },
