@@ -1,0 +1,71 @@
+//! What a user has set for their own desktop: `.config/zigix.conf` in their home. Lines of
+//! `name = value`; `#` begins a comment. A line that is not known here stays as it is when another
+//! is set.
+
+const std = @import("std");
+
+pub const path = ".config/zigix.conf";
+/// A longer file is not one of these.
+pub const max = 16 << 10;
+
+pub const Name = enum {
+    clock,
+    @"plug-sounds",
+};
+
+pub const Clock = enum { h24, h12 };
+
+/// 24 hours, if nothing that is known says otherwise.
+pub fn clock(text: []const u8) Clock {
+    return if (std.mem.eql(u8, get(text, .clock) orelse "", "12h")) .h12 else .h24;
+}
+
+/// Whether a device that comes or goes is heard. Yes without the line; anything but a plain yes is no.
+pub fn plugSounds(text: []const u8) bool {
+    return std.mem.eql(u8, get(text, .@"plug-sounds") orelse return true, "yes");
+}
+
+/// The value in the last line that has the name; null without one.
+fn get(text: []const u8, name: Name) ?[]const u8 {
+    var found: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| found = valueOf(l, name) orelse found;
+    return found;
+}
+
+/// `text` with `name` set to `value`: in its line, or in a new one at the end.
+pub fn with(a: std.mem.Allocator, text: []const u8, name: Name, value: []const u8) error{OutOfMemory}![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var done = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        if (l.len == 0 and lines.peek() == null) break;
+        if (valueOf(l, name) == null) {
+            try out.print(a, "{s}\n", .{l});
+        } else if (!done) {
+            done = true;
+            const comment = if (std.mem.indexOfScalar(u8, l, '#')) |i| l[i..] else "";
+            try out.print(a, "{s} = {s}{s}{s}\n", .{ @tagName(name), value, if (comment.len > 0) " " else "", comment });
+        }
+    }
+    if (!done) try out.print(a, "{s} = {s}\n", .{ @tagName(name), value });
+    return out.toOwnedSlice(a);
+}
+
+fn valueOf(line: []const u8, name: Name) ?[]const u8 {
+    const l = line[0 .. std.mem.indexOfScalar(u8, line, '#') orelse line.len];
+    const eq = std.mem.indexOfScalar(u8, l, '=') orelse return null;
+    if (!std.mem.eql(u8, std.mem.trim(u8, l[0..eq], " \t"), @tagName(name))) return null;
+    return std.mem.trim(u8, l[eq + 1 ..], " \t\r");
+}
+
+/// The time of day as the user has it: "00:05" or "12:05 AM".
+pub fn time(buf: *[8]u8, c: Clock, second_of_day: u32) []const u8 {
+    const h = second_of_day / 3600 % 24;
+    const m = second_of_day % 3600 / 60;
+    return switch (c) {
+        .h24 => std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ h, m }) catch unreachable,
+        .h12 => std.fmt.bufPrint(buf, "{d}:{d:0>2} {s}", .{ if (h % 12 == 0) 12 else h % 12, m, if (h < 12) "AM" else "PM" }) catch unreachable,
+    };
+}
