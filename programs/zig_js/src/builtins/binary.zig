@@ -124,8 +124,10 @@ fn bufferSlice(rt: *Runtime, c: *const Call) Error!Value {
     const shared = c.native().magic == 1;
     const b = try thisBuffer(rt, c.this, shared);
     if (b.detached) return detachedError(rt);
-    const a = try relative(rt, c.arg(0), b.len, 0);
-    const end = try relative(rt, c.arg(1), b.len, b.len);
+    // The conversions can change the buffer's size; the range is of what it was.
+    const len = b.len;
+    const a = try relative(rt, c.arg(0), len, 0);
+    const end = try relative(rt, c.arg(1), len, len);
     const n = end -| a;
     const k = try convert.speciesConstructor(rt, c.this.object, rt.realm.get(if (shared) .shared_array_buffer else .array_buffer));
     const out = try rt.construct(k, &.{.num(n)}, k);
