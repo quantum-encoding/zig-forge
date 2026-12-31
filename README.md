@@ -239,7 +239,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 |---|---|
 | [financial_engine](programs/financial_engine) | Parts of a trading system; experimental |
 | [market_data_parser](programs/market_data_parser) | Parser for exchange market data |
-| [stratum_engine_claude](programs/stratum_engine_claude) | Bitcoin mining client for the CPU, to learn from |
+| [stratum_engine_claude](programs/stratum_engine_claude) | Stratum client that hashes on the CPU, to learn from; it cannot mine |
 | [stratum_engine_grok](programs/stratum_engine_grok) | Stratum client on io_uring, Linux only |
 | [mempool_sniffer](programs/mempool_sniffer) | C library that reports the unconfirmed transactions a Bitcoin node announces |
 | [hydra](programs/hydra) | Searches a range of numbers for one with a given hash, on an NVIDIA GPU |

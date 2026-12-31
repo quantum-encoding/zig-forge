@@ -34,7 +34,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `quantum_seed_vault` | A menu-driven terminal/LCD application for managing cryptographic seed material on a Raspberry Pi Zero with a 1.3" ST7789 LCD HAT, built … | pass | 10/10 | pass |  |  |  |
 | `register_forge` | A command-line tool that parses ARM CMSIS-SVD (System View Description) files and generates type-safe Zig code — packed structs and MMIO … | pass | 28/28 | pass |  |  |  |
 | `simd_crypto_ffi` | C-ABI Bitcoin wallet core (hashing, BIP32/39 HD derivation, BIP143 SegWit signing, transaction parse/txid, SPV proof verification, and coin … | pass | **fail** |  |  |  |  |
-| `stratum_engine_claude` | A Bitcoin mining client for the Stratum V1 protocol that hashes on the CPU, written to learn from | pass | 47/47 | pass |  |  |  |
+| `stratum_engine_claude` | A Stratum V1 client that hashes a Bitcoin pool's work on the CPU, written to learn from | pass | 47/47 | pass |  |  |  |
 | `stratum_engine_grok` | A Linux-only Stratum V1 mining client | pass | 4/4 |  |  |  |  |
 | `timeseries_db` | Columnar storage for OHLCV (candlestick) market data, written in Zig | pass | 20/20 | pass |  |  |  |
 | `variable_tester` | Tries many inputs against one test function, on all cores of a machine or on several machines | pass | 2/2 | pass |  |  |  |
