@@ -639,6 +639,8 @@ test "hostile scripts cost their page its scripts, and nothing else" {
         .{ "for (;;);", "ended:Scripts stopped: they ran for too long\n" },
         .{ "try { for (;;); } finally { for (;;); }", "ended:Scripts stopped: they ran for too long\n" },
         .{ "var a = []; for (;;) a.push(new Array(1000).fill(a));", "ended:Scripts stopped: they used too much memory\n" },
+        // Down to the last bytes: the page is laid out all the same.
+        .{ "var a = []; for (let n = 1e6; n >= 1; n = n / 2 | 0) try { for (;;) a.push(new Uint8Array(n)) } catch {} for (;;) a.push({})", "ended:Scripts stopped: they used too much memory\n" },
         .{ "var s = 'xxxxxxxx'; for (;;) { s += s; document.body.append(s) }", "" },
         .{ "for (;;) document.body.append(document.createElement('p'))", "e1:Uncaught RangeError: The page has too many nodes\n" },
         .{ "(function f() { f() })()", "e1:Uncaught RangeError: Maximum call stack size exceeded\n" },

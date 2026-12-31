@@ -26,6 +26,8 @@ pub const rules: Rules = .{ .code_from_other_origins = false, .fetch_other_local
 pub const limits = struct {
     /// Bytes of the engine and of all text scripts wrote into the page.
     pub const memory = 256 << 20;
+    /// On top of it once a page's scripts are ended: laying it out still takes a little.
+    pub const memory_after = 64 << 20;
     /// Processor time for one task: a script, a callback, an event.
     pub const task_ms = 5_000;
     /// The same in the engine's units of work, for hosts without a clock.
