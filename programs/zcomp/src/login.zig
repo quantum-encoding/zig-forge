@@ -8,6 +8,9 @@ const w = zui.widgets;
 const Widget = zui.Widget;
 const sym = zui.event.sym;
 
+pub const Question = @import("question.zig").Question;
+pub const question = @import("question.zig");
+
 /// What to give as the name for repairing the computer as root. No account can be called so.
 pub const rescue_name = ":rescue";
 
