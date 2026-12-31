@@ -183,6 +183,16 @@ test "where: folders first, in order; into one and up again, with the keys where
     try d.at("/home/u");
 }
 
+test "describe: a name is told as it is drawn, with what would not show spelled out" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    var memory: [zui.elements.size]u8 align(8) = undefined;
+    zui.describe.window(&d.win.ui, &memory);
+    try expect(std.mem.indexOf(u8, &memory, "old\\x1B[2J") != null);
+    try expect(std.mem.indexOf(u8, &memory, "\x1b[2J") == null);
+}
+
 test "a file is looked at if it is text, and what is in it does nothing" {
     var d: Disk = undefined;
     try d.init(&home);

@@ -57,6 +57,7 @@ line it took away did nothing, and is gone.
 | `other-double` | clicks on two rows open | selecting: with Shift, with Control, all, and the other button |
 | `size-round` | 999 999 bytes are 1000 kB | sizes, and names cut to fit |
 | `name-raw` | a name is drawn with what is in it | goldens: a folder, its menu, the questions, a text and the trash |
+| `name-told-raw` | a name is told with what is in it | describe: a name is told as it is drawn, with what would not show spelled out |
 | `text-raw` | a text is drawn with what is in it | goldens: a folder, its menu, the questions, a text and the trash |
 | `binary-shown` | a file with NULs is shown as text | a file is looked at if it is text, and what is in it does nothing |
 | `device-read` | a device is read | a file is looked at if it is text, and what is in it does nothing |
