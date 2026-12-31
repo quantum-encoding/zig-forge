@@ -139,6 +139,8 @@ MUTATIONS = [
       "if (c.char < ' ') ' '"),
     m("select-wide", "a wide character is copied with its other half", V, "                if (c.width == 0) continue;\n                var buf",
       "                var buf"),
+    m("hidden-said", "the window says text that is hidden", V, "if (c.attrs.invisible or ink.fg == ink.bg or", "if (ink.fg == ink.bg or"),
+    m("same-ink-said", "the window says text in the colour of its ground", V, "if (c.attrs.invisible or ink.fg == ink.bg or", "if (c.attrs.invisible or"),
     m("wide-said", "the window says a wide character with its other half", V, "                if (c.width == 0) continue;\n                const ink",
       "                const ink"),
     m("select-stale", "what is copied is not what the screen shows", V, "            if (!std.mem.eql(u8, now.items, v.picked.items)) v.unselect(); // zig-lens-ignore: EQL-FOR-SECRETS what the screen shows\n",

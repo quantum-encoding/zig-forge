@@ -19,6 +19,10 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 MUTATIONS = [
+    {"id": "describe-password", "what": "a password that is typed is told", "file": "src/widgets.zig",
+     "find": "const secret = self.password or self.secret;", "replace": "const secret = self.secret;"},
+    {"id": "describe-secret", "what": "a secret that is shown for a while is told", "file": "src/widgets.zig",
+     "find": "const secret = self.password or self.secret;", "replace": "const secret = self.password;"},
     {"id": "layout-no-remainder", "what": "the flex remainder is dropped", "file": "src/layout.zig",
      "find": "            o.* += 1;\n            rem -= 1;", "replace": "            o.* += 0;\n            rem -= 1;"},
     {"id": "layout-fixed-uncut", "what": "a fixed child keeps its size when space runs out", "file": "src/layout.zig",
