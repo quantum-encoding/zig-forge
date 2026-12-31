@@ -34,3 +34,5 @@ The hook never pushes. [AGENT-GUIDE.md](AGENT-GUIDE.md) is for the agents that w
 
 If no commits appear, check `git config --get chronos.enabled`, that there is a `.gitignore`, and that there was
 something to commit.
+
+Licence: GPL-3.0 or commercial, as the parent project.

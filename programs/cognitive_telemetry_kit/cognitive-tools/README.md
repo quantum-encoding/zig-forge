@@ -29,3 +29,5 @@ zig-out/bin/cognitive-export -o states.csv
 | `--include-raw` | The raw text too, which may hold commands and file names |
 
 [CONFIDENCE_SCORING.md](CONFIDENCE_SCORING.md) explains the scores of `cognitive-confidence`.
+
+Licence: GPL-3.0 or commercial, as the parent project.
