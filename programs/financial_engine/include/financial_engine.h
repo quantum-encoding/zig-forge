@@ -81,17 +81,17 @@ typedef enum {
  * with 9 decimal places (1_000_000_000 = 1.0).
  */
 typedef struct {
-    uint32_t max_order_rate;         /* Orders per second limit */
-    uint32_t max_message_rate;       /* Messages per second limit */
+    uint32_t max_order_rate;         /* Not enforced; not 0 */
+    uint32_t max_message_rate;       /* Not enforced; not 0 */
     uint32_t latency_threshold_us;   /* Alert if latency exceeds (microseconds) */
     uint32_t tick_buffer_size;       /* Size of tick history buffer */
     bool     enable_logging;         /* Enable debug logging */
 
     /* Default strategy parameters */
-    __int128 max_position_value;     /* Max position in fixed-point (9 decimals) */
-    __int128 max_spread_value;       /* Max spread in fixed-point (9 decimals) */
-    __int128 min_edge_value;         /* Min edge in fixed-point (9 decimals) */
-    uint32_t tick_window;            /* Tick window for strategy */
+    __int128 max_position_value;     /* Not enforced (9 decimals) */
+    __int128 max_spread_value;       /* Not enforced (9 decimals) */
+    __int128 min_edge_value;         /* A narrower spread gives no signal (9 decimals) */
+    uint32_t tick_window;            /* Not used; not 0 */
 
     /* Executor selection */
     HFT_ExecutorType executor_type;  /* Trade execution venue */
@@ -170,7 +170,7 @@ typedef struct {
 typedef struct {
     uint64_t ticks_processed;     /* Total ticks processed */
     uint64_t signals_generated;   /* Total signals generated */
-    uint64_t orders_sent;         /* Total orders sent */
+    uint64_t orders_sent;         /* Orders the executor took */
     uint64_t trades_executed;     /* Total trades executed */
     uint64_t avg_latency_us;      /* Average latency (microseconds) */
     uint64_t peak_latency_us;     /* Peak latency (microseconds) */

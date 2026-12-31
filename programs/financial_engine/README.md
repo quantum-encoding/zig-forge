@@ -28,15 +28,18 @@ A plain `zig build` makes these too, and needs ZeroMQ, libwebsockets and mbedTLS
 
 `real-hft-system` also needs `--config FILE`; `config/us_tech_regular.json` is an example. It wants at least one symbol.
 `ALPACA_PAPER_TRADING`, if set, goes before the file's `paper_trading`: `true` is the paper account, anything else the
-live one. These settings are read but change nothing: `enable_live_trading`, `min_profit_threshold`,
-`position_sizing_pct`, `min_order_size`, `max_order_size`, `enable_short_selling`, `use_market_orders`,
-`risk_check_interval_ms` and `order_timeout_ms`.
+live one. Besides these, only `min_edge`, `latency_threshold_us` (a warning), `enable_logging` and
+`run_duration_seconds` change what it does. The file's other settings are read, and none of the limits among them is
+applied.
 
 ## What does not work
 
 `scripts/synapse-ctl` and `src/c_api.zig` belong to a service with a part in Go (`go-bridge/`) that is not in this
 repository; `start` fails for that reason. `deployment/` describes the same service, and its
 Dockerfile does not build.
+
+The strategy of the engine applies no limit on position, spread or order rate, whatever the settings say.
+`src/runaway_protection.zig` has such limits and tests, but nothing asks it.
 
 The full library sends no orders: its ZeroMQ executor is not connected, and asking for it gives paper trading.
 

@@ -72,6 +72,8 @@ pub const ONE: i128 = 1_000_000_000;
 
 - 0 is success; the header lists the other results. `hft_engine_create` returns null when it fails.
 - `max_order_rate`, `max_message_rate`, `tick_buffer_size` and `tick_window` may not be 0.
+- `max_order_rate`, `max_message_rate`, `max_position_value` and `max_spread_value` are not enforced. The strategy
+  goes by `min_edge_value` alone.
 - Use an engine from one thread, and destroy it once.
 - `hft_get_signal` returns what `hft_push_signal` put in. The strategy's own signals are not in that queue; the
   statistics count them.
