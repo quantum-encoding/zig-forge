@@ -677,7 +677,11 @@ pub const Menu = struct {
 
     /// Show the menu with its lower left corner at (`x`, `bottom`), kept inside the window.
     pub fn openAbove(self: *Menu, ui: *Ui, x: i32, bottom: i32) void {
-        self.open(ui, x, bottom - @as(i32, @intCast(self.items.len * rowHeight(ui) + 8)));
+        self.open(ui, x, bottom - @as(i32, @intCast(self.height(ui))));
+    }
+
+    pub fn height(self: *const Menu, ui: *const Ui) u32 {
+        return @intCast(self.items.len * rowHeight(ui) + 8);
     }
 
     /// Show the menu with its corner at (`x`, `y`), kept inside the window.
@@ -686,7 +690,7 @@ pub const Menu = struct {
         var w: f32 = 120;
         for (self.items) |it| w = @max(w, ui.textWidth(.ui, t.font_size, it.label) + 2 * @as(f32, @floatFromInt(t.padding)) + 8);
         const wi: i32 = @intFromFloat(@ceil(w));
-        const hi: i32 = @intCast(self.items.len * rowHeight(ui) + 8);
+        const hi: i32 = @intCast(self.height(ui));
         const mx = @max(0, @as(i32, @intCast(ui.width)) - wi);
         const my = @max(0, @as(i32, @intCast(ui.height)) - hi);
         self.node.bounds = Rect.init(std.math.clamp(x, 0, mx), std.math.clamp(y, 0, my), wi, hi);

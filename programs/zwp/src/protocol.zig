@@ -177,7 +177,7 @@ pub const ClipboardOffer = struct { serial: u32, mime_types: []const []const u8 
 pub const ClipboardRequest = struct { serial: u32, mime: []const u8 };
 /// The panel's window lies along the bottom edge, as wide as the output: `reserve` pixels that
 /// other windows are kept off, and `height` in all, 0 for the whole output. While it is higher
-/// than its reserve (a menu is open) it has the keyboard.
+/// than its reserve (a menu is open) it has the keyboard and every click. Answered with a `configure`.
 pub const PanelDock = struct { reserve: u32, height: u32 };
 /// Bring forward the window `panel_window` called `window`. `serial` is that of a recent input
 /// event the panel received.

@@ -296,8 +296,11 @@ test "bar: a press or a key from before the menu was on the display does not clo
             try t.init();
             defer t.deinit();
             try t.w.click(30, 782);
-            for (0..n) |i| try t.go(i);
-            const seen = t.seen();
+            var seen = false;
+            for (0..n) |i| {
+                try t.go(i);
+                seen = seen or t.seen();
+            }
             late += @intFromBool(!seen);
             switch (again) {
                 .click => try t.w.click(30, 782),
@@ -325,7 +328,8 @@ test "bar: a click from before a question was on the display does not answer it"
             try t.w.run();
             const b = t.panel.menu.node.bounds;
             const row = @divTrunc(b.h - 8, 4); // One, Log out, Restart, Shut down
-            try t.w.point(b.x + 20, b.y + 4 + 2 * row + 10);
+            const top = 800 - @as(i32, @intCast(t.panel.ui.height));
+            try t.w.point(b.x + 20, top + b.y + 4 + 2 * row + 10);
             if (busy) try t.go(0);
             try t.w.tap(@import("zcomp").input.btn_left);
         }
@@ -354,8 +358,11 @@ test "bar: a click from before a question was on the display does not answer it"
             try Asked.init(&t, busy);
             defer t.deinit();
             const before = t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1]));
-            for (0..n) |i| try t.go(i);
-            const seen = t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1])) != before and !t.w.comp.flipPending();
+            var seen = false;
+            for (0..n) |i| {
+                try t.go(i);
+                seen = seen or (t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1])) != before and !t.w.comp.flipPending());
+            }
             try t.w.click(at[0], at[1]);
             try t.w.run();
             try expectEqual(seen, t.panel.choice != null);
@@ -376,11 +383,155 @@ test "bar: the pointer's place is right as soon as the bar is higher, and when i
         if (held) try t.w.key(@import("zcomp").input.btn_left, true);
         try t.w.run();
         try expect(t.open());
-        try t.expectPlace(30, 782);
+        const high: f32 = @floatFromInt(t.panel.ui.height);
+        try expect(high > 36 and high < 400);
+        try t.expectPlace(30, high - 18);
         if (held) try t.w.key(@import("zcomp").input.btn_left, false);
         try t.w.tap(Slow.menu_key);
         try t.w.run();
         try expect(!t.open());
         try t.expectPlace(30, 18);
+    }
+}
+
+test "bar: opening the menu takes memory for the menu, once, and shows it with the first frame" {
+    var t: Slow = undefined;
+    t.done = false;
+    try t.w.init(.{ .w = 1920, .h = 1080 });
+    try t.panel.init(testing.allocator, &.{ "Terminal", "Files", "Monitor", "Settings", "Notes", "Counter" });
+    t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
+    defer t.deinit();
+    const window = t.g.client.windows.get(1).?;
+    const files = &t.w.plat.files;
+    for (0..3) |round| {
+        const before = files.items.len;
+        try t.w.click(30, 1062);
+        var n: usize = 0;
+        while (window.h == 36) : (n += 1) {
+            try expect(n < 40);
+            try t.go(n);
+        }
+        const menu = t.panel.menu.node.bounds;
+        try expect(t.open());
+        // Its frame, in the first picture the higher window has.
+        try expect(window.current.?.surface.get(@intCast(menu.x + 60), @intCast(menu.y)) != 0);
+        // Two pictures of the output's width, from the bar's foot to the shadow over the menu.
+        var bytes: u64 = 0;
+        for (files.items[before..]) |f| bytes += f.size;
+        const most = 2 * 1920 * 4 * @as(u64, @intCast(36 + 6 + menu.h + 21));
+        try expect(bytes == if (round == 0) most else 0);
+        try t.w.run();
+        try t.w.expectWhole();
+        // A question has the whole output, and leaves none of it behind.
+        if (round == 1) {
+            const row = @divTrunc(menu.h - 8, 9);
+            try t.w.click(menu.x + 20, 1080 - 36 - 6 - menu.h + 4 + 7 * row + 10);
+            try t.w.run();
+            try expect(t.panel.ui.isOpen(t.panel.ask.widget()) and window.h == 1080);
+            try t.w.tap(1); // Escape
+        } else try t.w.click(1000, 100);
+        try t.w.run();
+        try expect(window.h == 36 and !t.g.app.expanded and t.panel.ui.n_overlays == 0);
+        try t.w.expectWhole();
+    }
+    try expect(t.g.app.spare.shadow.?.height < 400);
+}
+
+test "bar: the key three times at once leaves the menu open, and whole" {
+    var t: Slow = undefined;
+    try t.init();
+    defer t.deinit();
+    try t.w.tap(Slow.menu_key);
+    try t.w.run();
+    try expect(t.open());
+    // Closed and wanted again before zcomp read of either: its first answer is for the low bar.
+    try t.w.tap(Slow.menu_key);
+    try t.go(0);
+    try t.w.tap(Slow.menu_key);
+    try t.go(0);
+    try t.w.run();
+    try expect(t.open());
+    const menu = t.panel.menu.node.bounds;
+    try expectEqual(@as(i32, @intCast(t.panel.ui.height)) - 36 - 6, menu.bottom());
+    try t.w.expectWhole();
+}
+
+test "bar: a menu that fills a small output, and a question after it" {
+    var t: Slow = undefined;
+    t.done = false;
+    try t.w.init(.{ .w = 640, .h = 180 });
+    try t.panel.init(testing.allocator, &.{ "One", "Two", "Three" });
+    t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
+    defer t.deinit();
+    try t.w.tap(Slow.menu_key);
+    try t.w.run();
+    try expect(t.open() and t.panel.ui.height == 180);
+    // The question asks for the size the window has.
+    const b = t.panel.menu.node.bounds;
+    const row = @divTrunc(b.h - 8, 6);
+    try t.w.click(b.x + 20, b.y + 4 + 4 * row + 10);
+    try t.w.run();
+    try expect(t.panel.ui.isOpen(t.panel.ask.widget()));
+}
+
+test "a program's menu and dialog: a press from before each was on the display is not for it" {
+    const Program = struct {
+        ui: zui.Ui = undefined,
+        button: zui.widgets.Button = .{ .label = "Open" },
+        menu: zui.widgets.Menu = .{ .items = &.{ .{ .label = "Delete" }, .{ .label = "Rename" } } },
+        ask: zui.widgets.Dialog = .{ .title = "Delete?", .message = "It goes.", .buttons = &.{ "Cancel", "Delete" } },
+        chosen: usize = 0,
+        answers: usize = 0,
+
+        fn open(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx.?));
+            s.menu.open(&s.ui, 100, 100);
+        }
+        fn choose(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx.?));
+            s.chosen += 1;
+            s.ask.open(&s.ui);
+        }
+        fn answer(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+            const s: *@This() = @ptrCast(@alignCast(ctx.?));
+            s.answers += 1;
+        }
+    };
+    // Whether zcomp has shown anything between the two presses.
+    for ([_]bool{ false, true }) |shown| {
+        var w: World = undefined;
+        try w.init(.{ .w = 1280, .h = 800 });
+        defer w.deinit();
+        var s: Program = .{};
+        s.button.on_click = .{ .ctx = &s, .f = Program.open };
+        s.menu.on_activate = .{ .ctx = &s, .f = Program.choose };
+        s.ask.on_result = .{ .ctx = &s, .f = Program.answer };
+        try s.ui.init(testing.allocator, try zui.Theme.zinc(testing.allocator), s.button.widget());
+        defer s.ui.deinit();
+        const quit = false;
+        const g = try w.launch(&s.ui, .{ .title = "Program", .name = "program", .width = 400, .height = 300 }, &quit);
+        const win = g.client.windows.get(1).?;
+        const at = win.content();
+
+        try w.click(at.x + 120, at.y + 115);
+        if (shown) try w.run();
+        try w.click(at.x + 120, at.y + 115); // "Delete" in the menu
+        if (!shown) {
+            try w.run();
+            try expect(s.ui.isOpen(s.menu.widget()) and s.chosen == 0);
+            try w.click(at.x + 120, at.y + 115);
+        }
+        // Down over the dialog's right button.
+        if (shown) try w.run();
+        const right = 200 + 150 - 40;
+        for (0..12) |i| try w.click(at.x + right, at.y + 150 + @as(i32, @intCast(i)) * 6);
+        if (!shown) {
+            try w.run();
+            try expect(s.ui.isOpen(s.ask.widget()) and s.answers == 0);
+            for (0..12) |i| try w.click(at.x + right, at.y + 150 + @as(i32, @intCast(i)) * 6);
+        }
+        try w.run();
+        try expectEqual(@as(usize, 1), s.chosen);
+        try expectEqual(@as(usize, 1), s.answers);
     }
 }

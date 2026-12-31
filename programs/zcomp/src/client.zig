@@ -59,6 +59,8 @@ pub const Options = struct {
     /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
     /// and close it. The descriptor is the callee's.
     on_copy: ?*const fn (*anyopaque, zwp.Fd) void = null,
+    /// The window has the size zcomp gave it.
+    on_size: ?*const fn (*anyopaque) void = null,
     ctx: *anyopaque = undefined,
 };
 
@@ -72,6 +74,9 @@ const Buffer = struct {
     /// Where it differs from the picture in `App.shadow`.
     stale: zr.Region = .{},
 };
+
+/// All that a window of one size is drawn with.
+const Memories = struct { buffers: [2]Buffer = .{ .{}, .{} }, shadow: ?zr.Surface = null };
 
 const window_id = 1;
 
@@ -88,6 +93,9 @@ pub const App = struct {
     buffers: [2]Buffer = .{ .{}, .{} },
     /// The window's picture; the damage of each frame is copied into the buffer sent.
     shadow: ?zr.Surface = null,
+    /// The panel's memory of the size it had before, for the next time it has it: new memory costs a
+    /// fault for each page.
+    spare: Memories = .{},
     configured: ?p.Configure = null,
     frame_pending: bool = false,
     /// Memory to describe the window in, once all that changed is drawn: before that it would
@@ -105,8 +113,13 @@ pub const App = struct {
     /// Of the last key or button: what asks for something names it.
     input_serial: u32 = 0,
     mods: zui.event.Mods = .{},
-    /// The panel has the whole output, not only its own height.
+    /// The panel's window is higher than the bar: `room` logical pixels, or the whole output for 0.
     expanded: bool = false,
+    room: u32 = 0,
+    /// The most it had, but for the whole output.
+    most: u32 = 0,
+    /// A height was asked for, and zcomp has not answered.
+    sizing: bool = false,
     /// The program should end: the user closed the window and nobody objected.
     closing: bool = false,
 
@@ -116,7 +129,7 @@ pub const App = struct {
             .allocator = allocator,
             .conn = conn,
             .shm = shm,
-            .session = try zwp.ClientSession.init(allocator, .{ .max_windows = 1, .max_buffers = 4 }),
+            .session = try zwp.ClientSession.init(allocator, .{ .max_windows = 1, .max_buffers = 8 }),
             .opts = opts,
             .ui = ui,
         };
@@ -127,8 +140,9 @@ pub const App = struct {
 
     pub fn deinit(a: *App) void {
         for (a.asked) |f| if (f) |fd| a.shm.vtable.closeFd(a.shm.ptr, fd);
-        for (&a.buffers) |*b| if (b.bytes.len > 0) a.shm.vtable.unmap(a.shm.ptr, b.bytes);
+        for (a.buffers ++ a.spare.buffers) |b| if (b.bytes.len > 0) a.shm.vtable.unmap(a.shm.ptr, b.bytes);
         if (a.shadow) |*s| s.deinit(a.allocator);
+        if (a.spare.shadow) |*s| s.deinit(a.allocator);
         a.session.deinit(a.allocator);
     }
 
@@ -145,14 +159,24 @@ pub const App = struct {
 
     fn dock(a: *App) Error!void {
         const reserve = a.opts.height * a.scale;
-        try a.request(window_id, .{ .panel_dock = .{ .reserve = reserve, .height = if (a.expanded) 0 else reserve } }, &.{});
+        try a.request(window_id, .{ .panel_dock = .{ .reserve = reserve, .height = if (a.expanded) a.room * a.scale else reserve } }, &.{});
+        a.sizing = true;
     }
 
-    /// Give the panel's window the whole output, to show a menu in, or its own height again.
-    /// What the ui does not paint shows the windows below.
-    pub fn expand(a: *App, on: bool) Error!void {
-        if (a.expanded == on) return;
-        a.expanded = on;
+    /// Give the panel's window room for a menu, `room` logical pixels or the whole output for 0.
+    /// `on_size` tells when it is there. What the ui does not paint shows the windows below.
+    pub fn expand(a: *App, room: u32) Error!void {
+        if (a.expanded and a.room == room) return;
+        a.expanded = true;
+        a.room = room;
+        a.most = @max(a.most, room);
+        try a.dock();
+    }
+
+    /// The panel's window is as high as the bar again.
+    pub fn collapse(a: *App) Error!void {
+        if (!a.expanded) return;
+        a.expanded = false;
         try a.dock();
     }
 
@@ -248,7 +272,7 @@ pub const App = struct {
                 a.frame_pending = false;
                 a.shown += 1;
             },
-            .buffer_release => for (&a.buffers) |*b| {
+            .buffer_release => for ([_]*Buffer{ &a.buffers[0], &a.buffers[1], &a.spare.buffers[0], &a.spare.buffers[1] }) |b| {
                 if (b.id == object) b.free = true;
             },
             .focus_in, .focus_out => {
@@ -323,6 +347,9 @@ pub const App = struct {
             const h = if (c.height == 0) a.opts.height * a.scale else c.height;
             const same = if (a.shadow) |s| s.width == w and s.height == h else false;
             if (!same) try a.resize(w, h);
+            a.sizing = false;
+            // Before it is drawn: what is opened now is in the first frame of this size.
+            if (a.opts.on_size) |f| f(a.opts.ctx);
         }
         const shadow = a.shadow orelse return;
         const b = for (&a.buffers) |*b| {
@@ -353,12 +380,21 @@ pub const App = struct {
     /// New buffers at `w`×`h` device pixels. zcomp keeps showing its own mapping of the old
     /// one until the next commit.
     fn resize(a: *App, w: u32, h: u32) Error!void {
-        for (&a.buffers) |*b| {
-            if (b.id == 0) continue;
-            try a.request(b.id, .buffer_destroy, &.{});
-            a.shm.vtable.unmap(a.shm.ptr, b.bytes);
-            b.* = .{};
+        defer a.ui.resize((w + a.scale - 1) / a.scale, (h + a.scale - 1) / a.scale);
+        var old: Memories = .{ .buffers = a.buffers, .shadow = a.shadow };
+        a.buffers = .{ .{}, .{} };
+        a.shadow = null;
+        const again = if (a.spare.shadow) |s| s.width == w and s.height == h else false;
+        if (again) {
+            a.buffers = a.spare.buffers;
+            a.shadow = a.spare.shadow;
+            a.spare = .{};
         }
+        // The bar's and its menu's, not a question's, which is as large as the output.
+        const keep = a.opts.panel and if (old.shadow) |s| s.height <= @max(a.most, a.opts.height) * a.scale else false;
+        if (keep) std.mem.swap(Memories, &old, &a.spare);
+        try a.drop(&old);
+        if (again) return;
         const len = @as(usize, w) * h * 4;
         for (&a.buffers) |*b| {
             const m = try a.shm.vtable.create(a.shm.ptr, len);
@@ -370,9 +406,12 @@ pub const App = struct {
             const req: p.Request = .{ .buffer_create = .{ .new_id = b.id, .format = if (a.opts.panel) .argb8888 else .xrgb8888, .offset = 0, .width = w, .height = h, .stride = w * 4 } };
             try a.request(0, req, &.{m.fd});
         }
-        if (a.shadow) |*s| s.deinit(a.allocator);
-        a.shadow = null;
         a.shadow = try zr.Surface.init(a.allocator, w, h);
-        a.ui.resize((w + a.scale - 1) / a.scale, (h + a.scale - 1) / a.scale);
+    }
+
+    fn drop(a: *App, m: *Memories) Error!void {
+        for (m.buffers) |b| if (b.id != 0) a.shm.vtable.unmap(a.shm.ptr, b.bytes);
+        if (m.shadow) |*s| s.deinit(a.allocator);
+        for (m.buffers) |b| if (b.id != 0) try a.request(b.id, .buffer_destroy, &.{});
     }
 };

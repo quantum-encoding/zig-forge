@@ -166,15 +166,22 @@ looked. All are red.
 | `bar-ring` | the menu's button looks focused without the keyboard | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `login-no-random` | a password is taken before there are random numbers | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `login-stays-shut` | the login screen does not open when they come | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
-| `early-press` | a press from before the menu was shown closes it | bar: a click from before a question was on the display does not answer it; bar: a press or a key from before the menu was on the display does not close it |
+| `early-press` | a press from before the menu was shown closes it | a program's menu and dialog: a press from before each was on the display is not for it; bar: a click from before a question was on the display does not answer it; bar: a press or a key from b
 | `early-key` | the key from before the menu was shown closes it | bar: a press or a key from before the menu was on the display does not close it |
 | `early-drawn` | a menu that was drawn counts as shown | bar: a click from before a question was on the display does not answer it; bar: a press or a key from before the menu was on the display does not close it |
-| `early-undrawn` | a question that follows the menu counts as shown before it is drawn | bar: a click from before a question was on the display does not answer it |
-| `early-first` | the first menu counts as shown at once | bar: a click from before a question was on the display does not answer it; bar: a press or a key from before the menu was on the display does not close it |
-| `early-always` | no press reaches a menu | bar: a click beside the menu closes it, and reaches no window; bar: a press or a key from before the menu was on the display does not close it; bar: the key opens the menu, closes it, and leaves a question alone |
-| `place-stays` | the pointer stays where it was in a window that moved | bar: the pointer's place is right as soon as the bar is higher, and when it is low again; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `early-undrawn` | a question that follows the menu counts as shown before it is drawn | a program's menu and dialog: a press from before each was on the display is not for it |
+| `early-first` | the first menu counts as shown at once | a program's menu and dialog: a press from before each was on the display is not for it |
+| `early-always` | no press reaches a menu | a program's menu and dialog: a press from before each was on the display is not for it; bar: a click beside the menu closes it, and reaches no window; bar: a click from before a question was on the display does not 
+| `place-stays` | the pointer stays where it was in a window that moved | a program's menu and dialog: a press from before each was on the display is not for it; bar: a click from before a question was on the display does not answer it; bar: a menu that fills 
 | `place-held` | the same for one that holds the pointer | bar: the pointer's place is right as soon as the bar is higher, and when it is low again; pointer: a press holds the pointer for its window until every button is up |
-| `place-across` | a move straight up or down is not told | bar: the pointer's place is right as soon as the bar is higher, and when it is low again; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
+| `place-across` | a move straight up or down is not told | a program's menu and dialog: a press from before each was on the display is not for it; bar: the pointer's place is right as soon as the bar is higher, and when it is low again; goldens: two clients d
+| `bar-late-menu` | the higher window is shown without its menu first | bar: opening the menu takes memory for the menu, once, and shows it with the first frame |
+| `bar-whole` | the bar takes the whole output for its menu | bar: a click from before a question was on the display does not answer it; bar: opening the menu takes memory for the menu, once, and shows it with the first frame; bar: the pointer's place is right
+| `bar-anew` | the menu's memory is new each time | bar: opening the menu takes memory for the menu, once, and shows it with the first frame |
+| `bar-keeps-all` | the memory of a question is kept | bar: opening the menu takes memory for the menu, once, and shows it with the first frame |
+| `bar-low-menu` | the menu opens in the low bar after an earlier answer | bar: the key three times at once leaves the menu open, and whole |
+| `bar-beside` | a click beside the menu goes to the window there | bar: a click beside the menu closes it, and reaches no window; bar: a press or a key from before the menu was on the display does not close it; bar: opening the menu takes memory for the menu,
+| `bar-no-answer` | a size the bar has already is not answered | bar: a menu that fills a small output, and a question after it |
 | `bar-moved-press` | a press follows the button that moves under it | bar: a press on one window's button never becomes a click on another's |
 | `bar-drag-click` | letting go on another button clicks it | bar: a press on one window's button never becomes a click on another's |
 | `bar-no-question` | logging out never asks | bar: logging out asks when something is open; restarting and shutting down always do; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |

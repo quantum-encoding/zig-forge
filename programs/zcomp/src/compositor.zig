@@ -132,7 +132,7 @@ pub const Window = struct {
     sent: ?ConfigureState = null,
     /// Acknowledged, not committed.
     acked: ?ConfigureState = null,
-    want: ?struct { w: u32, h: u32, keep_right: bool = false, keep_bottom: bool = false, resizing: bool = false, to: ?Point = null } = null,
+    want: ?struct { w: u32, h: u32, keep_right: bool = false, keep_bottom: bool = false, resizing: bool = false, to: ?Point = null, answer: bool = false } = null,
     told_resizing: bool = false,
 
     tile: arrange.Tile = .none,
@@ -172,6 +172,11 @@ pub const Window = struct {
     /// On the screen, if nothing covers it.
     pub fn shown(w: *const Window) bool {
         return w.mapped() and !w.hidden;
+    }
+    /// The panel's, higher than the bar: a menu or a question is open, and every click is for it.
+    fn risen(w: *const Window) bool {
+        const d = w.dock orelse return false;
+        return w.shown() and w.h > d.reserve;
     }
     /// Its program is of a version that can say what it shows (`Compositor.describe`).
     pub fn tells(w: *const Window) bool {
@@ -812,7 +817,12 @@ pub const Compositor = struct {
                     std.mem.rotate(*Window, c.stack.items[i..], 1);
                     const s = c.dockSize(w);
                     c.configure(w, .{ .serial = 0, .w = s.width, .h = s.height }, false);
-                } else c.wantDock(w);
+                } else {
+                    c.wantDock(w);
+                    // The panel waits for the size it gets, also when it is the one it has.
+                    if (w.want) |*want| want.answer = true;
+                    c.pushWant(w);
+                }
             },
             .panel_activate => |m| {
                 if (!cl.panel) return fail(cl, .not_panel);
@@ -964,14 +974,14 @@ pub const Compositor = struct {
 
     fn wantDock(c: *Compositor, w: *Window) void {
         const s = c.dockSize(w);
-        w.want = .{ .w = s.width, .h = s.height, .keep_right = false, .keep_bottom = false, .resizing = false };
-        c.pushWant(w);
+        const answer = if (w.want) |old| old.answer else false;
+        w.want = .{ .w = s.width, .h = s.height, .answer = answer };
     }
 
     /// The panel's window goes where the panel goes; while it is higher than what it reserves
     /// it has the keyboard, and then the window that had it before gets it back.
     fn commitDock(c: *Compositor, w: *Window, was_mapped: bool) void {
-        const open = w.mapped() and w.h > w.dock.?.reserve;
+        const open = w.risen();
         if (open) c.setFocus(w) else if (c.focused == w) c.setFocus(c.topmost(w));
         if (w.mapped() == was_mapped) return;
         c.areaChanged();
@@ -993,7 +1003,7 @@ pub const Compositor = struct {
         const want = w.want orelse return;
         if (w.sent != null or w.acked != null or !w.mapped()) return;
         w.want = null;
-        if (want.w == w.w and want.h == w.h and want.resizing == w.told_resizing) return if (want.to) |to| c.moveTo(w, to);
+        if (!want.answer and want.w == w.w and want.h == w.h and want.resizing == w.told_resizing) return if (want.to) |to| c.moveTo(w, to);
         c.configure(w, .{ .serial = 0, .w = want.w, .h = want.h, .keep_right = want.keep_right, .keep_bottom = want.keep_bottom, .to = want.to }, want.resizing);
     }
 
@@ -1785,7 +1795,7 @@ pub const Compositor = struct {
             const w = c.stack.items[i];
             if (!w.shown()) continue;
             const r = w.content();
-            if (r.contains(x, y)) return .{ .win = w, .part = .content };
+            if (r.contains(x, y) or w.risen()) return .{ .win = w, .part = .content };
             if (w.dock != null) continue;
             const m = c.chrome.metrics;
             const o = c.chrome.outer(r);
@@ -1973,6 +1983,7 @@ pub const Compositor = struct {
             if (w.dock != null) {
                 w.y = s.h - @as(i32, @intCast(w.h));
                 c.wantDock(w);
+                c.pushWant(w);
             } else if (c.opts.kiosk) c.place(w) else if (w.tile != .none) c.retile(w) else c.keepReachable(w);
         };
         c.pointer_stale = true;

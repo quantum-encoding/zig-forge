@@ -78,7 +78,10 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
   to ask for it, and its requests from anyone else end that client. Its window lies along the
   bottom, over the others, which are kept clear of it. A click on it leaves the keyboard where it
   is, and it brings a window forward only with the serial of a click. While it is higher than its
-  own height (a menu is open) it has the keyboard, and the window below gets it back.
+  own height (a menu is open) it has the keyboard and every click, also those beside its window, and
+  the window below gets the keyboard back. Each `panel_dock` is answered with a size.
+- For its menu the bar is only as high as the menu needs, and the menu is in the first frame of that
+  height. The memory of both heights is kept: opening the menu again takes none.
 - The program the panel says it started (`panel_launch`) gets the keyboard as its window opens:
   once, within 10 seconds, and not if the user pressed anything since. It is told by its process
   id, which the caller sets from SO_PEERCRED (`Client.pid`).

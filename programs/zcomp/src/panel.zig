@@ -2,9 +2,9 @@
 //! restart and shut down, a button for each open window, and the clock. It shows and asks; the
 //! program that runs it carries out what was chosen.
 //!
-//! Its window is only as high as the bar, but for a menu or a question it takes the whole
-//! output, see-through where nothing is drawn, so that a click anywhere else closes it. After
-//! each `App.turn` call `step`.
+//! Its window is only as high as the bar. For its menu it grows as far as the menu does, and for a
+//! question over the whole output, see-through where nothing is drawn. Meanwhile every click is the
+//! panel's, wherever it is: one beside the menu closes it. After each `App.turn` call `step`.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -19,6 +19,8 @@ const sym = zui.event.sym;
 /// Logical pixels.
 pub const height = 36;
 pub const max_programs = 12;
+/// Between the menu and the bar.
+const menu_gap = 6;
 
 pub const Panel = struct {
     ui: zui.Ui = undefined,
@@ -80,7 +82,7 @@ pub const Panel = struct {
     }
 
     pub fn options(self: *Panel) client.Options {
-        return .{ .title = "Panel", .name = "panel", .width = 0, .height = height, .panel = true, .on_window = onWindow, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .ctx = self };
+        return .{ .title = "Panel", .name = "panel", .width = 0, .height = height, .panel = true, .on_window = onWindow, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .on_size = onSize, .ctx = self };
     }
 
     /// The time to show, at most 16 bytes.
@@ -102,17 +104,29 @@ pub const Panel = struct {
         }
         if (self.want == .none) {
             if (!app.expanded or self.ui.n_overlays > 0) return false;
-            try app.expand(false);
+            try app.collapse();
             return true;
         }
-        try app.expand(true);
-        // Not yet: the window's new size comes with a later message.
-        if (self.ui.height <= height) return false;
+        try app.expand(if (self.want == .menu) height + menu_gap + self.menu.height(&self.ui) + self.menu.node.overflow else 0);
+        // Not yet: the window's new size comes with a later message, and then `onSize`. What comes
+        // first can be the answer to an earlier `collapse`.
+        if (app.sizing or self.ui.height <= height) return false;
+        self.openWanted();
+        return true;
+    }
+
+    fn onSize(ctx: *anyopaque) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        // The bar's own size may still come before the one asked for.
+        if (self.ui.height > height) self.openWanted();
+    }
+
+    fn openWanted(self: *Panel) void {
         const what = self.want;
         self.want = .none;
         switch (what) {
-            .none => unreachable,
-            .menu => self.menu.openAbove(&self.ui, 6, @intCast(self.ui.height - height - 6)),
+            .none => {},
+            .menu => self.menu.openAbove(&self.ui, 6, @intCast(self.ui.height -| (height + menu_gap))),
             .ask => |end| {
                 const way = &ways[@intFromEnum(end)];
                 self.asked = end;
@@ -122,7 +136,6 @@ pub const Panel = struct {
                 self.ask.open(&self.ui);
             },
         }
-        return true;
     }
 
     /// What the question for `end` says; it is good until the next.
