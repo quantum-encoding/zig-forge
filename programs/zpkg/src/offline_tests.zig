@@ -244,3 +244,31 @@ test "a draft of a root says nothing else, and follows the one before" {
     try testing.expectError(error.OtherRepository, offline.follows(one_, try offline.reviewRoot(a, try draftOf(a, 2, "testing", &.{ 1, 2 }, 2))));
     try testing.expectError(error.NoName, offline.follows(null, try offline.reviewRoot(a, try draftOf(a, 1, null, &.{1}, 1))));
 }
+
+test "a repository's name can be shown on a terminal" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const long: [257]u8 = @splat('a');
+    for ([_][]const u8{ "", &long, "a\x1b[2Jb", "a\nb", "a\x7fb", "a\u{80}b", "a\u{9b}2Jb" }) |name| {
+        const draft = try draftOf(a, 1, name, &.{1}, 1);
+        try testing.expectError(error.NotShowable, zpkg.tuf.readRoot(a, draft));
+        try testing.expectError(error.NotShowable, zpkg.tuf.loadRoot(a, try zpkg.repo.cosign(a, draft, try .fromSeed(a, @splat(1))), .strict));
+    }
+    for ([_][]const u8{ "stable", "Zigix, stable", "\u{442}\u{435}\u{441}\u{442}", long[0..256] }) |name|
+        try testing.expectEqualStrings(name, (try zpkg.tuf.readRoot(a, try draftOf(a, 1, name, &.{1}, 1))).repository.?);
+}
+
+test "a role's key ids can be shown on a terminal, each as one word" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plain = try zpkg.json.canonical(a, try zpkg.json.parse(a, try draftOf(a, 1, "stable", &.{1}, 1)));
+    const own = try std.mem.concat(a, u8, &.{ "[\"", (try half(a, 1)).id, "\"" });
+    const long: [257]u8 = @splat('a');
+    // An id that no key has. Nobody signed this: it is what a person is shown before signing.
+    for ([_][]const u8{ "", &long, "\\u001b[2J", "a\\nb", "a  NEW", "\\u007f", "\u{9b}2J", "\u{e9}" }) |id|
+        try testing.expectError(error.NotShowable, zpkg.tuf.readRoot(a, try with(a, plain, own, try std.mem.concat(a, u8, &.{ own, ",\"", id, "\"" }))));
+    for ([_][]const u8{ "!", "~", "key-1", long[0..256] }) |id|
+        try testing.expectEqual(2, (try zpkg.tuf.readRoot(a, try with(a, plain, own, try std.mem.concat(a, u8, &.{ own, ",\"", id, "\"" })))).root.keyids.len);
+}
