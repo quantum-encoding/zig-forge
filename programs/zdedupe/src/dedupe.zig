@@ -170,11 +170,12 @@ pub const DupeFinder = struct {
         }
         fw.setExcludePaths(exclude_paths.items);
 
-        for (roots) |path| {
-            fw.walk(path) catch |err| switch (err) {
-                error.OutOfMemory, error.Cancelled => return err,
-                else => self.failed_paths += 1,
-            };
+        const failures = try self.allocator.alloc(?anyerror, roots.len);
+        defer self.allocator.free(failures);
+        @memset(failures, null);
+        try fw.walkRoots(roots, failures);
+        for (failures) |failure| {
+            if (failure != null) self.failed_paths += 1;
         }
 
         // Hard links and cross-worker directory verdicts are settled here,

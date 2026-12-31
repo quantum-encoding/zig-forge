@@ -428,14 +428,14 @@ const Worker = struct {
         // The checks that need the directory itself happen here, in whichever
         // worker picked it up; what they find is reported to the parent's
         // record by path (see ParentMark). Scan roots have no parent record.
-        if (w.exclude_paths.len > 0 and !w.isRoot(dir_path) and w.isExcludedPath(dir_path)) {
+        if (w.exclude_paths.len > 0 and w.isExcludedPath(dir_path) and !w.isRoot(dir_path)) {
             self.stats.excluded += 1;
             try self.markParent(dir_path, .skipped);
             try self.skip(dir_path, null, .excluded, true);
             return;
         }
 
-        if (w.skip_game_libraries and !w.isRoot(dir_path) and isGameLibraryDir(dir_path)) {
+        if (w.skip_game_libraries and isGameLibraryDir(dir_path) and !w.isRoot(dir_path)) {
             self.stats.excluded += 1;
             try self.markParent(dir_path, .skipped);
             try self.skip(dir_path, null, .app_library, true);
@@ -473,14 +473,14 @@ const Worker = struct {
 
         // A mount point inside a root belongs to another filesystem; reading
         // from one (a network share, a phone's DeviceFS) can block forever.
-        if (w.one_filesystem and !w.isRoot(dir_path)) {
+        if (w.one_filesystem) {
             const here = pstat.fstat(dir_fd) catch {
                 self.stats.errors += 1;
                 try self.markParent(dir_path, .incomplete);
                 try self.skip(dir_path, null, .unreadable, true);
                 return;
             };
-            if (std.mem.indexOfScalar(u64, w.root_devs.items, here.dev) == null) {
+            if (std.mem.indexOfScalar(u64, w.root_devs.items, here.dev) == null and !w.isRoot(dir_path)) {
                 self.stats.excluded += 1;
                 try self.markParent(dir_path, .skipped);
                 try self.skip(dir_path, null, .other_volume, true);
@@ -796,7 +796,7 @@ const ProbeJob = struct {
             self.state.store(.in_open, .release);
             if (builtin.is_test) testing_hooks.beforeOpen(path);
             const fd = libc.open(path.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, @as(libc.mode_t, 0));
-            const err: c_int = if (fd < 0) @intFromEnum(libc.errno(fd)) else 0;
+            const err: c_int = if (fd < 0) @backingInt(libc.errno(fd)) else 0;
             if (fd >= 0) _ = libc.close(fd);
             if (self.state.cmpxchgStrong(.in_open, .running, .acq_rel, .acquire) != null) break; // abandoned
             result.* = err;
@@ -838,6 +838,19 @@ const testing_hooks = struct {
 const abandon_grace_ns: u64 = 250 * std.time.ns_per_ms;
 const supervise_tick_ms: u32 = 10;
 
+/// Waits between looks at a thread's state: short at first, since most walks
+/// of a small folder are over in under a millisecond, then `supervise_tick_ms`.
+const Backoff = struct {
+    us: u32 = 50,
+
+    fn wait(self: *Backoff) void {
+        if (comptime builtin.os.tag == .windows) return sleepTick();
+        const usleep = @extern(*const fn (us: c_uint) callconv(.c) c_int, .{ .name = "usleep" });
+        _ = usleep(self.us);
+        self.us = @min(self.us * 2, supervise_tick_ms * 1000);
+    }
+};
+
 fn sleepTick() void {
     if (comptime builtin.os.tag == .windows) {
         const Sleep = @extern(*const fn (ms: u32) callconv(.winapi) void, .{ .name = "Sleep", .library_name = "kernel32" });
@@ -859,12 +872,12 @@ fn isStrictlyInside(path: []const u8, root: []const u8) bool {
 /// root one at a time before the parallel walk, so at most one dialog is
 /// pending and the monitor names it; one refused then is not asked again.
 const protected_folders = [_][]const u8{
-    "Desktop",                     "Documents",           "Downloads",
-    "Pictures",                    "Movies",              "Music",
-    "Public",                      "Library/Mobile Documents", "Library/CloudStorage",
-    "Library/Mail",                "Library/Messages",    "Library/Safari",
-    "Library/Calendars",           "Library/Reminders",   "Library/HomeKit",
-    "Library/Containers",          "Library/Group Containers",
+    "Desktop",            "Documents",                "Downloads",
+    "Pictures",           "Movies",                   "Music",
+    "Public",             "Library/Mobile Documents", "Library/CloudStorage",
+    "Library/Mail",       "Library/Messages",         "Library/Safari",
+    "Library/Calendars",  "Library/Reminders",        "Library/HomeKit",
+    "Library/Containers", "Library/Group Containers",
 };
 /// Of those, folders whose every child is another app's data, each guarded
 /// on its own: their children are opened one at a time too.
@@ -1094,46 +1107,50 @@ pub const FastWalker = struct {
     /// Walk a directory tree. May be called once per root on the same walker:
     /// results accumulate. Call `finish()` after the last root.
     pub fn walk(self: *FastWalker, root_path: []const u8) !void {
+        var failure: ?anyerror = null;
+        try self.walkRoots(&.{root_path}, @as(*[1]?anyerror, &failure));
+        if (failure) |err| return err;
+    }
+
+    /// Walk several trees with one crew of workers: `walk` for each would
+    /// start and stop a crew per root, which for thousands of small roots
+    /// costs far more than reading them. A root that cannot be walked sets
+    /// its slot in `failures` (one per root, all null on entry) and the rest
+    /// go on; only a failure of the whole walk is returned.
+    pub fn walkRoots(self: *FastWalker, root_paths: []const []const u8, failures: []?anyerror) !void {
         std.debug.assert(!self.finished);
-        if (root_path.len > max_path) return error.PathTooLong;
+        std.debug.assert(root_paths.len == failures.len);
 
         const previous_policy: c_int = if (self.no_materialize) noMaterializeThisThread() else -1;
         defer if (self.no_materialize) restoreMaterialize(previous_policy);
 
-        // Remove trailing slash if present
-        var trimmed = root_path;
-        if (trimmed.len > 1 and trimmed[trimmed.len - 1] == '/') trimmed = trimmed[0 .. trimmed.len - 1];
-
-        // The root's own bookkeeping (its path string, a root that is a
+        // The roots' own bookkeeping (their path strings, a root that is a
         // file) is done here, by a worker that never runs on a thread.
         var root_shared: Shared = .{ .walker = self, .allocator = self.allocator };
         var first: Worker = .{ .shared = &root_shared, .arena = std.heap.ArenaAllocator.init(self.allocator) };
         // Whatever happens below, what this worker recorded — at the very least
-        // the root's own path string — ends up owned by the walker.
+        // the roots' own path strings — ends up owned by the walker.
         defer self.absorb(&first) catch {};
 
-        const root = try first.strings().dupe(u8, trimmed);
-
-        // Check if root is file or directory. The root is always followed:
-        // scanning `zdedupe /some/symlink-to-dir` should scan the target.
-        const root_stat = try pstat.stat(first.pathZ(root));
-
-        if (root_stat.isFile()) {
-            if (try first.addFile(root, &root_stat)) {
-                if (self.monitor) |m| _ = m.files_found.fetchAdd(1, .monotonic);
-            }
-            return;
-        } else if (!root_stat.isDir()) {
-            return error.NotADirectory;
+        var folders: std.ArrayListUnmanaged(RootFolder) = .empty;
+        defer folders.deinit(self.allocator);
+        for (root_paths, failures, 0..) |root_path, *failure, i| {
+            if (self.monitor) |m| if (m.cancelled()) return error.Cancelled;
+            const root = self.openRoot(&first, root_path) catch |err| switch (err) {
+                error.OutOfMemory => return err,
+                else => {
+                    failure.* = err;
+                    continue;
+                },
+            } orelse continue;
+            try folders.append(self.allocator, .{ .path = root.path, .dev = root.dev, .index = i });
         }
+        if (folders.items.len == 0) return;
 
-        // The root and the guarded folders inside it are opened one at a
+        // The roots and the guarded folders inside them are opened one at a
         // time first. An unopenable root is an error for the caller, not a
         // silently empty walk.
-        try self.probeProtected(&first, root);
-
-        try self.roots.append(self.allocator, root);
-        try self.root_devs.append(self.allocator, root_stat.dev);
+        try self.probeProtected(&first, folders.items, failures);
 
         const wanted: usize = if (self.thread_count == 0)
             std.Thread.getCpuCount() catch 4
@@ -1144,7 +1161,18 @@ pub const FastWalker = struct {
         const crew = try Crew.create(self.allocator, self, count);
         // The walk's own reference; detached threads hold theirs.
         defer crew.release();
-        try crew.shared.pending.append(self.allocator, root);
+        // Queued last to first: the queue is a stack, so the first root is
+        // read first.
+        var next = folders.items.len;
+        while (next > 0) {
+            next -= 1;
+            const folder = folders.items[next];
+            if (failures[folder.index] != null) continue;
+            try self.roots.append(self.allocator, folder.path);
+            try self.root_devs.append(self.allocator, folder.dev);
+            try crew.shared.pending.append(self.allocator, folder.path);
+        }
+        if (crew.shared.pending.items.len == 0) return;
 
         // Every worker gets a thread, so that this one can stop waiting for a
         // worker whose open never returns. Fewer threads than asked for is
@@ -1185,11 +1213,37 @@ pub const FastWalker = struct {
         if (merge_error) |err| return err;
     }
 
+    /// A root that is a folder; `index` is its place among the roots given.
+    const RootFolder = struct { path: []const u8, dev: u64, index: usize };
+
+    /// `root_path`, owned by `first`, if it is a folder. One that is a file
+    /// is recorded here and null is returned.
+    fn openRoot(self: *FastWalker, first: *Worker, root_path: []const u8) !?struct { path: []const u8, dev: u64 } {
+        if (root_path.len > max_path) return error.PathTooLong;
+        // Remove trailing slash if present
+        var trimmed = root_path;
+        if (trimmed.len > 1 and trimmed[trimmed.len - 1] == '/') trimmed = trimmed[0 .. trimmed.len - 1];
+        const root = try first.strings().dupe(u8, trimmed);
+
+        // The root is always followed: scanning `zdedupe /some/symlink-to-dir`
+        // should scan the target.
+        const root_stat = try pstat.stat(first.pathZ(root));
+        if (root_stat.isFile()) {
+            if (try first.addFile(root, &root_stat)) {
+                if (self.monitor) |m| _ = m.files_found.fetchAdd(1, .monotonic);
+            }
+            return null;
+        }
+        if (!root_stat.isDir()) return error.NotADirectory;
+        return .{ .path = root, .dev = root_stat.dev };
+    }
+
     /// Wait for the crew's threads. On cancel, idle workers are woken and
     /// told to stop; a worker still inside an open `abandon_grace_ns` later
     /// is given up on (its thread detached). True if any was.
     fn supervise(self: *FastWalker, crew: *Crew, started: usize) bool {
         var cancel_at: ?u64 = null;
+        var pause: Backoff = .{};
         while (true) {
             var live: usize = 0;
             for (crew.workers[0..started]) |*worker| {
@@ -1210,7 +1264,7 @@ pub const FastWalker = struct {
                     }
                 }
             };
-            sleepTick();
+            pause.wait();
         }
         var abandoned = false;
         for (crew.workers[0..started], crew.threads[0..started]) |*worker, thread| {
@@ -1224,31 +1278,40 @@ pub const FastWalker = struct {
         return abandoned;
     }
 
-    /// Open `root`, and the guarded folders inside it (`protected_folders`,
+    /// Open each root, and the guarded folders inside it (`protected_folders`,
     /// macOS), one at a time on a thread of their own, before the parallel
     /// walk. A consent dialog then appears for one folder at a time, with
     /// that folder named by the monitor, instead of eight workers each
     /// parking on a different one; and a cancel can return while one is
     /// pending. Folders refused (EPERM / EACCES: denied before, or now) are
-    /// recorded in `denied` and skipped by the walk, never asked again.
-    fn probeProtected(self: *FastWalker, first: *Worker, root: []const u8) !void {
+    /// recorded in `denied` and skipped by the walk, never asked again. A root
+    /// that does not open sets its slot in `failures`.
+    fn probeProtected(self: *FastWalker, first: *Worker, folders: []const RootFolder, failures: []?anyerror) !void {
         var paths: std.ArrayListUnmanaged([:0]const u8) = .empty;
         errdefer {
             for (paths.items) |p| self.allocator.free(p);
             paths.deinit(self.allocator);
         }
-        try paths.append(self.allocator, try self.allocator.dupeSentinel(u8, root, 0));
+        // The roots come first, in order; the guarded folders after them.
+        for (folders) |folder| {
+            try paths.ensureUnusedCapacity(self.allocator, 1);
+            paths.appendAssumeCapacity(try self.allocator.dupeSentinel(u8, folder.path, 0));
+        }
 
         if (comptime builtin.os.tag.isDarwin()) {
             if (libc.getenv("HOME")) |home_z| {
                 const home = std.mem.span(home_z);
                 for (protected_folders) |rel| {
+                    try paths.ensureUnusedCapacity(self.allocator, 1);
                     const full = try std.fmt.allocPrintSentinel(self.allocator, "{s}/{s}", .{ home, rel }, 0);
-                    if (!isStrictlyInside(full, root) or self.isExcludedPath(full)) {
+                    const inside = for (folders) |folder| {
+                        if (isStrictlyInside(full, folder.path)) break true;
+                    } else false;
+                    if (!inside or self.isExcludedPath(full)) {
                         self.allocator.free(full);
                         continue;
                     }
-                    try paths.append(self.allocator, full);
+                    paths.appendAssumeCapacity(full);
                 }
             }
         }
@@ -1259,8 +1322,12 @@ pub const FastWalker = struct {
             for (results.paths) |p| self.allocator.free(p);
             self.allocator.free(results.paths);
         }
-        if (results.errnos[0] != 0) return error.CannotOpenDirectory;
-        try self.recordDenied(first, results.paths[1..], results.errnos[1..]);
+        for (folders, results.errnos[0..folders.len]) |folder, err| {
+            if (err != 0) failures[folder.index] = error.CannotOpenDirectory;
+        }
+        const guarded = results.paths[folders.len..];
+        const guarded_errnos = results.errnos[folders.len..];
+        try self.recordDenied(first, guarded, guarded_errnos);
 
         // Second round: each app's own container, below the parents that
         // were opened.
@@ -1270,7 +1337,7 @@ pub const FastWalker = struct {
                 for (children.items) |p| self.allocator.free(p);
                 children.deinit(self.allocator);
             }
-            for (results.paths[1..], results.errnos[1..]) |path, err| {
+            for (guarded, guarded_errnos) |path, err| {
                 if (err != 0) continue;
                 const is_parent = for (protected_parents) |rel| {
                     if (std.mem.endsWith(u8, path, rel)) break true;
@@ -1303,7 +1370,7 @@ pub const FastWalker = struct {
 
     fn recordDenied(self: *FastWalker, first: *Worker, paths: []const [:0]const u8, errnos: []const c_int) !void {
         for (paths, errnos) |path, err| {
-            if (err == @intFromEnum(libc.E.PERM) or err == @intFromEnum(libc.E.ACCES)) {
+            if (err == @backingInt(libc.E.PERM) or err == @backingInt(libc.E.ACCES)) {
                 try self.denied.append(self.allocator, try first.strings().dupe(u8, path));
             }
         }
@@ -1337,6 +1404,7 @@ pub const FastWalker = struct {
         };
 
         var cancel_at: ?u64 = null;
+        var pause: Backoff = .{};
         var shown: ?usize = null;
         defer if (shown != null) if (self.monitor) |m| m.end(0);
         while (job.state.load(.acquire) != .finished) {
@@ -1358,7 +1426,7 @@ pub const FastWalker = struct {
                     }
                 }
             }
-            sleepTick();
+            pause.wait();
         }
         thread.join();
         return self.takeProbe(job);
@@ -1553,6 +1621,9 @@ pub const FastWalker = struct {
         return null;
     }
 
+    /// Searches every root, and there may be thousands: ask it after the
+    /// cheaper tests.
+    ///
     /// Scan roots are never pruned, whatever they are called or contain: the
     /// user asked for them by name. Compared by identity — a root is only ever
     /// queued as the very slice stored in `roots`.
@@ -1902,4 +1973,47 @@ test "Windows: app execution aliases are recorded as links to their executable, 
     }
     // A machine with no Store apps has no aliases to check.
     if (aliases == 0) return error.SkipZigTest;
+}
+
+test "many roots walked with one crew: every folder once, and a root that fails leaves the rest" {
+    const Scratch = @import("testing_scratch.zig").Scratch;
+    const allocator = std.testing.allocator;
+    var scratch = try Scratch.init(allocator, "walk-many-roots");
+    defer scratch.deinit();
+
+    var given: std.ArrayListUnmanaged([]const u8) = .empty;
+    defer {
+        for (given.items) |p| allocator.free(p);
+        given.deinit(allocator);
+    }
+    for (0..60) |i| {
+        var buf: [64]u8 = undefined;
+        try scratch.makeDir(try std.fmt.bufPrint(&buf, "p{d}", .{i}));
+        try scratch.makeDir(try std.fmt.bufPrint(&buf, "p{d}/sub", .{i}));
+        const file = try std.fmt.bufPrint(&buf, "p{d}/sub/f", .{i});
+        try scratch.writeFile(file, "x");
+        try given.append(allocator, try scratch.join(file[0 .. file.len - "/sub/f".len]));
+    }
+    try scratch.writeFile("alone", "y");
+    try given.insert(allocator, 3, try scratch.join("missing"));
+    try given.insert(allocator, 7, try scratch.join("alone"));
+
+    // Under one filesystem and with game libraries skipped, a root is told
+    // from any other folder by its place in the list of roots.
+    var walker = FastWalker.init(allocator);
+    defer walker.deinit();
+    walker.enableTreeRecording();
+    walker.setOneFilesystem(true);
+    walker.setSkipAppLibraries(true);
+    const failures = try allocator.alloc(?anyerror, given.items.len);
+    defer allocator.free(failures);
+    @memset(failures, null);
+    try walker.walkRoots(given.items, failures);
+    try walker.finish();
+
+    for (failures, 0..) |failure, i| try std.testing.expectEqual(i == 3, failure != null);
+    try std.testing.expectEqual(@as(usize, 61), walker.files.items.len);
+    try std.testing.expectEqual(@as(usize, 120), walker.dirs.items.len);
+    try std.testing.expectEqual(@as(usize, 61), walker.roots.items.len + 1);
+    for (walker.dirs.items) |d| try std.testing.expect(!d.incomplete);
 }
