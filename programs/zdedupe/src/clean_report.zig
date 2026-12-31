@@ -245,7 +245,7 @@ pub fn render(arena: Allocator, w: *Writer, report: *const clean.Report, query: 
         try writeMembers(arena, w, report, g, p.path, copies, units);
     }
     if (loose.members.items.len > 0) {
-        try w.writeAll("\nNot in a project · ");
+        try w.writeAll("\nNo project · ");
         try writeSize(w, loose.bytes, units);
         try w.writeByte('\n');
         try writeMembers(arena, w, report, loose, null, copies, units);
@@ -253,7 +253,7 @@ pub fn render(arena: Allocator, w: *Writer, report: *const clean.Report, query: 
     if (caches.members.items.len > 0) {
         try w.writeAll("\nCaches · ");
         try writeSize(w, caches.bytes, units);
-        try w.writeAll("\nMore likely downloads than build output.\n");
+        try w.writeAll("\nDownloads, such as models and package caches.\n");
         try writeMembers(arena, w, report, caches, null, copies, units);
     }
 }
@@ -390,12 +390,12 @@ test "the report says what the screen says, for every folder, in its order" {
         \\  2 uncommitted changes
         \\  500 MB  apple/node_modules · changed 2 weeks ago · 2 of 2 identical
         \\
-        \\Not in a project · 13 KB
+        \\No project · 13 KB
         \\  12 KB  /w/loose/zig-out · changed 3 hours ago · stays: changed too recently
         \\   1 KB  /w/linked · changed 1 year ago · stays: is a link, or is reached through one
         \\
         \\Caches · 9 GB
-        \\More likely downloads than build output.
+        \\Downloads, such as models and package caches.
         \\  9 GB  /w/models · changed 1 month ago
         \\
     , text.writer.buffered());
