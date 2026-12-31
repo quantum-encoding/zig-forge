@@ -187,6 +187,11 @@ test "one that does not end is asked about again; force is a question of its own
     try expect(!s.asks() and s.win.list.selected == null);
 }
 
+test "a program has time to save before it is asked about again" {
+    // In milliseconds. The other tests count in samples, whatever their number.
+    try expect(@as(u64, patience) * m.window.period >= 5000);
+}
+
 test "a number that another program got is not the one that was meant" {
     var s: System = undefined;
     var list = programs;
