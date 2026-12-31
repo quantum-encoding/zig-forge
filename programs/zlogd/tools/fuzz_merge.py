@@ -3,7 +3,7 @@
 
     zig build -Doptimize=safe && python3 -I tools/fuzz_merge.py zig-out/bin [seconds] [seed]
 
-Writes logs from README.md's "File format" alone: entries of several boots, some with a wrong
+Writes logs from docs/FORMAT.md alone: entries of several boots, some with a wrong
 clock, each in the system's log or the users'. `zlog` must print all of them in the order they were
 made, and with -n the last ones. Shares no code with the sources.
 """

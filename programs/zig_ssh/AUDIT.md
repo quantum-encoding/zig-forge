@@ -60,4 +60,3 @@ The attacks are in `tools/attack`; `zig build attack` builds the two that are in
 - The test suites of OpenSSH, asyncssh and dropbear: only the programs were run against ours.
 - macOS, aarch64, builds without a libc, and Zigix.
 - Races of `zsftp-server` with other programs that change the same files. It keeps nobody inside a directory: like OpenSSH's, it does what its user may do.
-- IGNORE messages alone do not bring new keys about after 1 GiB. The end after 2^32 - 1 packets holds for them too.

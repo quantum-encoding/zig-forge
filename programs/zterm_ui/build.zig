@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "zraster", .module = zr.module("zraster") },
         .{ .name = "zui", .module = zui },
         .{ .name = "zcomp_client", .module = client },
+        .{ .name = "names", .module = b.createModule(.{ .root_source_file = b.path("../zfiles_ui/src/names.zig"), .target = target, .optimize = optimize }) },
     };
     // The emulator reads the clock through libc; on a system without one the program gives it
     // `clock_gettime` itself.

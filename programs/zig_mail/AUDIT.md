@@ -38,8 +38,9 @@ Each has a test that failed before.
 
 ## What stays
 
-- Time is the caller's: neither SMTP nor IMAP ends a conversation that is only slow.
-- An IMAP server can cost 1.5 GiB with the default `Limits`, as the README says.
+- Time is the caller's: neither SMTP nor IMAP ends a conversation that is only slow. `zmail` ends one
+  that brings less than 1 KiB a second, after five minutes.
+- An IMAP server can cost 1.5 GiB with the default `Limits`, as `docs/COVERAGE.md` says.
 - PLAIN is used over TLS when the server does not offer SCRAM. A server can ask for up to 2,000,000 rounds
   of PBKDF2.
 - Names of mailboxes, flags and attributes come from the IMAP server as they are: do not print them raw.

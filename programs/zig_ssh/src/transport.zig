@@ -514,6 +514,7 @@ pub const Transport = struct {
             },
             Message.ignore, Message.debug, Message.unimplemented => {
                 if (only_kex) return error.ProtocolError;
+                if (!exchanging) try t.rekeyWhenDue();
                 return null;
             },
             Message.ext_info => {

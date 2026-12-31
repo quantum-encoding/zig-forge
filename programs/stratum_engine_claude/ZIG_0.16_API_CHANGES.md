@@ -5,7 +5,7 @@ This document details the breaking API changes encountered when working with Zig
 ## Build Environment
 
 - **Zig Version**: 0.16.0-dev.1484+d0ba6642b
-- **Patched Zig Location**: `/home/founder/Downloads/zig-0.16-patched`
+- **Patched Zig Location**: `/home/user/Downloads/zig-0.16-patched`
 - **System Zig Location**: `/usr/local/zig`
 
 ---
@@ -274,4 +274,4 @@ When porting code to Zig 0.16+:
 ## Reference Links
 
 - Zig Standard Library: `/usr/local/zig/lib/std/`
-- Patched Zig: `/home/founder/Downloads/zig-0.16-patched/lib/std/`
+- Patched Zig: `/home/user/Downloads/zig-0.16-patched/lib/std/`

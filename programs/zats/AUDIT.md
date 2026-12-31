@@ -53,7 +53,8 @@ Each has a test.
 - An answer to a publish comes before the message is on the disk: that takes up to a second, and a crash of the machine
   can lose what was confirmed in it.
 - Everybody with the token may do everything, `$JS.API` included.
-- A token in `--token` is seen by other users of the machine, and by whoever can read the network.
+- A token in `--token` is seen by other users of the machine (`--token-file` keeps it from them). Any token is seen by
+  whoever can read the network.
 - Without a login set, who connects 1024 times and stays keeps others out. nats-server does the same at its limit.
 - The server is one thread: a purge or a rewrite of a large log holds up everybody for as long as it takes.
 

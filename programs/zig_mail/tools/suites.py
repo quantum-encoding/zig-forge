@@ -5,7 +5,7 @@ of JSON for zig-mail-suite.
     python3 -I tools/suites.py rfc7208-tests.yml arc-draft-validation-tests.yml \\
         rsa_signature_{2048,3072,4096}_sha256_test.json | zig-mail-suite
 
-The files are fetched, see README.md; they are not part of this repository.
+The files are fetched, see docs/TESTING.md; they are not part of this repository.
 """
 import json, sys, yaml
 

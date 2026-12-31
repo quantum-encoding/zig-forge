@@ -303,6 +303,8 @@ fn isDue(c: *zpkg.client.Client) !bool {
 
 fn explain(app: *App, e: anyerror) void {
     const c = active;
+    // `isDue` reads a database too.
+    const refused = if (c) |x| x.refused else "";
     if (c) |x| if (isDue(x) catch false)
         app.err.writeAll("zpkg: configuration is not finished: leave /etc as it is until zpkg activate has run\n") catch {};
     const r: zpkg.resolve.Report = if (c) |x| x.report else .{};
@@ -330,7 +332,9 @@ fn explain(app: *App, e: anyerror) void {
         error.NotSound => app.fail("the disk is not known to be sound, and deleting could destroy files in use: run e2fsck from another system, restart, then zpkg gc. zpkg gc --even-if-damaged deletes all the same", .{}),
         error.ReadOnly => app.fail("the disk is read-only; after a power cut it may need e2fsck", .{}),
         error.NotPermitted => app.fail("not permitted; zpkg changes the system as root", .{}),
-        error.DatabaseDamaged => app.fail("the package database is damaged: zpkg rollback goes back to the generation before. After a power cut run e2fsck first", .{}),
+        error.NotShowable => app.fail("the root has a repository name or a key id with characters that are not allowed", .{}),
+        error.InvalidManifest => if (refused.len != 0) app.fail("the repository's list is refused for one package: {s}", .{refused}) else app.fail("{t}", .{e}),
+        error.DatabaseDamaged => if (refused.len != 0) app.fail("the package database is refused for one package: {s}. zpkg rollback goes back to the generation before", .{refused}) else app.fail("the package database is damaged: zpkg rollback goes back to the generation before. After a power cut run e2fsck first", .{}),
         error.NoSuchGeneration => app.fail("no such generation", .{}),
         else => app.fail("{t}", .{e}),
     };

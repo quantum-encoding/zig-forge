@@ -1,7 +1,7 @@
 # zfont
 
-`zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit
-(GUI_SPEC §3.5): a hardened `glyf`/`loca` parser (cmap formats 4 and 12, `hmtx`, `hhea`, `head`,
+`zfont` reads TrueType fonts and renders their glyphs for zigix's compositor and toolkit:
+a hardened `glyf`/`loca` parser (cmap formats 4 and 12, `hmtx`, `hhea`, `head`,
 `maxp`, legacy `kern`), a rasterizer by covered area (grayscale, unhinted, quarter-pixel x
 positioning), an A8 glyph atlas with shelf packing and least-recently-used page eviction, and
 text layout: UTF-8 with replacement, advances and `kern` pairs, line breaking at spaces, and

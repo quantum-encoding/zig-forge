@@ -80,6 +80,10 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
             try w.int(u32, m.pid);
             try w.int(u32, m.serial);
         },
+        .launch => |m| {
+            try w.int(u32, m.pid);
+            try w.int(u32, m.serial);
+        },
     }
     return finish(&w, @intFromEnum(req), p.requestFds(req), object_id, serial);
 }
@@ -253,6 +257,7 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
         },
         .panel_activate => .{ .panel_activate = .{ .window = try r.int(u32), .serial = try r.int(u32) } },
         .panel_launch => .{ .panel_launch = .{ .pid = try r.int(u32), .serial = try r.int(u32) } },
+        .launch => .{ .launch = .{ .pid = try r.int(u32), .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };

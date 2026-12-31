@@ -29,7 +29,7 @@ fn next(s: []const u8) Piece {
     return .{ .len = n, .cp = std.unicode.utf8Decode(s[0..n]) catch return .{ .len = 1, .cp = null } };
 }
 
-fn plain(s: []const u8) bool {
+pub fn plain(s: []const u8) bool {
     var i: usize = 0;
     while (i < s.len) {
         const p = next(s[i..]);
@@ -61,6 +61,52 @@ pub fn safe(buf: []u8, name: []const u8) []const u8 {
         i += p.len;
     }
     return buf[0..w.end];
+}
+
+/// The name that `safe` shows as `text`; null: `text` has a backslash that spells nothing, or `buf`
+/// is too short.
+pub fn unsafe(buf: []u8, text: []const u8) ?[]const u8 {
+    const spelled = std.mem.indexOf(u8, text, "\\x") != null or std.mem.indexOf(u8, text, "\\u") != null or std.mem.indexOf(u8, text, "\\\\") != null;
+    var w: std.Io.Writer = .fixed(buf);
+    if (!spelled) {
+        w.writeAll(text) catch return null;
+        return w.buffered();
+    }
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] != '\\') {
+            w.writeByte(text[i]) catch return null;
+            i += 1;
+            continue;
+        }
+        const rest = text[i + 1 ..];
+        if (rest.len == 0) return null;
+        switch (rest[0]) {
+            '\\' => {
+                w.writeByte('\\') catch return null;
+                i += 2;
+            },
+            'x' => {
+                if (rest.len < 3) return null;
+                const c = std.fmt.parseInt(u8, rest[1..3], 16) catch return null;
+                // No name has it, and a system call would take the path to end there.
+                if (c == 0) return null;
+                w.writeByte(c) catch return null;
+                i += 4;
+            },
+            'u' => {
+                const end = std.mem.indexOfScalar(u8, rest, '}') orelse return null;
+                if (rest.len < 2 or rest[1] != '{' or end < 3) return null;
+                var u: [4]u8 = undefined;
+                const n = std.unicode.utf8Encode(std.fmt.parseInt(u21, rest[2..end], 16) catch return null, &u) catch return null;
+                if (u[0] == 0) return null;
+                w.writeAll(u[0..n]) catch return null;
+                i += 1 + end + 1;
+            },
+            else => return null,
+        }
+    }
+    return w.buffered();
 }
 
 pub const Bad = enum { empty, dots, slash, too_long, hidden };

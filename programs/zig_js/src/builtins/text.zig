@@ -163,15 +163,9 @@ fn lastIndexOf(rt: *Runtime, c: *const Call) Error!Value {
 fn localeCompare(rt: *Runtime, c: *const Call) Error!Value {
     const s = try self(rt, c);
     const t = try rt.toStr(c.arg(0));
-    // Canonically equivalent strings compare equal; otherwise code unit order.
-    const a = try normalized(rt, s, .nfc);
-    const b = try normalized(rt, t, .nfc);
-    try rt.tick(@min(a.len, b.len) / 4);
-    return .num(switch ((try a.view(rt)).order(try b.view(rt))) {
-        .lt => @as(i32, -1),
-        .eq => 0,
-        .gt => 1,
-    });
+    try rt.heap.root(&s.cell);
+    try rt.heap.root(&t.cell);
+    return @import("../intl/collate.zig").localeCompare(rt, s, t, c.arg(1), c.arg(2));
 }
 
 fn normalized(rt: *Runtime, s: *String, form: unicode.Form) Error!*String {
@@ -452,8 +446,10 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
 }
 
 fn changeCase(rt: *Runtime, c: *const Call) Error!Value {
-    const upper = c.native().magic == 1;
+    const upper = c.native().magic & 1 == 1;
     const s = try self(rt, c);
+    // Turkish and Azeri tell an i with a dot from one without in capitals too.
+    const dotted = c.native().magic >= 2 and try dottedLocale(rt, s, c.arg(0));
     try rt.tick(s.len);
     const w = try s.view(rt);
     var b: Builder = .init(rt);
@@ -461,7 +457,11 @@ fn changeCase(rt: *Runtime, c: *const Call) Error!Value {
     var i: usize = 0;
     while (i < w.len()) {
         const p = w.codePoint(i);
-        if (!upper and p.cp == 0x3a3) {
+        if (dotted and (p.cp == 'i' or p.cp == 'I' or p.cp == 0x130) and upper == (p.cp == 'i')) {
+            const dot = p.cp == 'I' and i + 1 < w.len() and w.codePoint(i + 1).cp == 0x307;
+            try b.codePoint(if (upper) 0x130 else if (p.cp == 'I' and !dot) 0x131 else 'i');
+            if (dot) i += 1;
+        } else if (!upper and p.cp == 0x3a3) {
             try b.unit(if (finalSigma(w, i)) 0x3c2 else 0x3c3);
         } else {
             var out: [3]u21 = undefined;
@@ -471,6 +471,20 @@ fn changeCase(rt: *Runtime, c: *const Call) Error!Value {
         i += p.len;
     }
     return str(try b.finish());
+}
+
+/// Whether the first of `locales` is Turkish or Azeri. Throws for what is no list of locales.
+fn dottedLocale(rt: *Runtime, s: *string.String, locales: Value) Error!bool {
+    const common = @import("../intl/common.zig");
+    try rt.heap.root(&s.cell);
+    var first: ?bool = null;
+    try common.eachTag(rt, locales, &first, struct {
+        fn f(at: *?bool, n: common.Name) Error!void {
+            const lang = n.text()[0 .. std.mem.indexOfScalar(u8, n.text(), '-') orelse n.len];
+            if (at.* == null) at.* = std.mem.eql(u8, lang, "tr") or std.mem.eql(u8, lang, "az");
+        }
+    }.f);
+    return first orelse false;
 }
 
 /// Final_Sigma: a cased letter before, none after, ignoring case-ignorable characters.
@@ -601,8 +615,8 @@ pub const methods = [_]Def{
     .{ .name = "startsWith", .f = search, .len = 1, .magic = @intFromEnum(Search.starts) },
     .{ .name = "substr", .f = part, .len = 2, .magic = 2 },
     .{ .name = "substring", .f = part, .len = 2, .magic = 1 },
-    .{ .name = "toLocaleLowerCase", .f = changeCase, .magic = 0 },
-    .{ .name = "toLocaleUpperCase", .f = changeCase, .magic = 1 },
+    .{ .name = "toLocaleLowerCase", .f = changeCase, .magic = 2 },
+    .{ .name = "toLocaleUpperCase", .f = changeCase, .magic = 3 },
     .{ .name = "toLowerCase", .f = changeCase, .magic = 0 },
     .{ .name = "toString", .f = valueOf },
     .{ .name = "toUpperCase", .f = changeCase, .magic = 1 },

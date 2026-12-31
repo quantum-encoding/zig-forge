@@ -23,8 +23,7 @@ def main():
         print("   Please set APCA_API_KEY_ID and APCA_API_SECRET_KEY")
         return 1
     
-    print(f"✅ API Key: {api_key[:8]}...")
-    print(f"✅ Secret: {api_secret[:8]}...")
+    print("✅ API key and secret: set")
     
     # Initialize Alpaca API client (paper trading)
     api = tradeapi.REST(

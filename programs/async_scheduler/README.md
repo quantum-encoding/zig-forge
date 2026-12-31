@@ -10,7 +10,7 @@ surface (`async_core` static library) and an Android ARM64 cross-compile target.
   threads (any thread) enqueue into and workers drain in batches.
 - **Thread pool** — worker threads owned by the scheduler.
 - **Task handles** — atomic task state (`pending`/`running`/`completed`/`cancelled`)
-  with a blocking `await`.
+  with a blocking `await_completion`.
 
 ## Usage (Zig)
 
@@ -22,10 +22,13 @@ var sched = try scheduler.Scheduler.init(allocator, .{
     .queue_size = 4096,
 });
 defer sched.deinit();
+try sched.start();
 
-const handle = try sched.spawn(myTask, .{ .arg1 = 42 });
-const result = try handle.await();
+const handle = try sched.spawn(myTask, .{42}); // the arguments of `myTask`
+handle.await_completion();
 ```
+
+`await_completion` waits; it gives no result back. Let the task write its result where the caller can read it.
 
 The library is also exposed to other in-tree projects as the `async_scheduler`
 module (root `src/main.zig`) and consumed over C via `include/async_core.h`

@@ -135,6 +135,8 @@ pub const Client = struct {
     config: Config,
     /// Filled when `resolve` fails.
     report: resolve.Report = .{},
+    /// The package and field for which a list of packages, offered or installed, is refused.
+    refused: []const u8 = "",
     /// The path when `FileConflict`.
     conflict: []const u8 = "",
     /// Configuration files that found no place in /etc.
@@ -250,7 +252,23 @@ pub const Client = struct {
         return c.parseDatabase(text) catch |e| if (e == error.OutOfMemory) e else error.DatabaseDamaged;
     }
 
+    fn parseInfo(c: *Client, o: json.ObjectMap) Error!manifest.Info {
+        const info = try manifest.Info.read(c.arena, o);
+        info.check() catch |e| {
+            const field = info.refused();
+            // Only what is known to be a name and a version is shown.
+            c.refused = switch (field) {
+                .name => "a package's name",
+                .version, .arch => try c.print("{s}: {t}", .{ info.name, field }),
+                .description, .depends => try c.print("{s} {s}: {t}", .{ info.name, info.version, field }),
+            };
+            return e;
+        };
+        return info;
+    }
+
     fn parseDatabase(c: *Client, text: []const u8) Error!Database {
+        c.refused = "";
         const o = try json.object(try json.parse(c.arena, text));
         if (try json.getInt(o, "format", 1) != 1) return error.DatabaseDamaged;
         const items = try json.getArray(o, "packages");
@@ -260,7 +278,7 @@ pub const Client = struct {
             const store = try json.getString(po, "store");
             if (!tar.safePath(store) or std.mem.indexOfScalar(u8, store, '/') != null) return error.DatabaseDamaged;
             p.* = .{
-                .info = try manifest.Info.parse(c.arena, po),
+                .info = try c.parseInfo(po),
                 .explicit = try json.getBool(po, "explicit", false),
                 .store = store,
                 .manifest_sha256 = try json.unhex(32, try json.getString(po, "manifest_sha256")),
@@ -846,10 +864,11 @@ pub const Client = struct {
     /// Every package for this machine that the top-level targets role signs for. `id` is the
     /// target's place in the metadata.
     pub fn available(c: *Client, u: *const tuf.Updater) Error![]resolve.Candidate {
+        c.refused = "";
         var out: std.ArrayList(resolve.Candidate) = .empty;
         for (u.targets.targets.values(), 0..) |t, i| {
             const custom = t.custom orelse continue;
-            const info = try manifest.Info.parse(c.arena, try json.object(custom.get("zpkg") orelse continue));
+            const info = try c.parseInfo(try json.object(custom.get("zpkg") orelse continue));
             if (!std.mem.eql(u8, info.arch, "any") and !std.mem.eql(u8, info.arch, c.config.arch)) continue;
             try out.append(c.arena, .{ .info = info, .version = version.parse(info.version) catch return error.InvalidManifest, .id = i });
         }

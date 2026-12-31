@@ -201,7 +201,9 @@ test "messages wait while keys are exchanged, and arrive in order" {
 }
 
 test "new keys when a limit is reached" {
-    for ([_]Overrides{ .{ .rekey_packets = 20 }, .{ .rekey_bytes = 1000 } }) |o| for ([_]bool{ true, false }) |by_client| {
+    const said = "\x50 only the client speaks";
+    const ignored = "\x02\x00\x00\x00\x14 only the client spea";
+    for ([_]Overrides{ .{ .rekey_packets = 20 }, .{ .rekey_bytes = 1000 } }) |o| for ([_]bool{ true, false }) |by_client| for ([_][]const u8{ said, ignored }) |message| {
         var p: Pair = undefined;
         try p.init(if (by_client) o else .{}, if (by_client) .{} else o);
         defer p.deinit();
@@ -210,8 +212,8 @@ test "new keys when a limit is reached" {
         var keys_seen: u32 = 0;
         var key = p.server.rx.state.chacha20_poly1305.packet;
         for (0..200) |_| {
-            try p.client.send("\x50 only the client speaks");
-            try p.settle(&.{"\x50 only the client speaks"}, &.{});
+            try p.client.send(message);
+            try p.settle(if (message.ptr == said) &.{said} else &.{}, &.{});
             try expect(p.server.rx.packets <= 24);
             const k = p.server.rx.state.chacha20_poly1305.packet;
             if (!std.mem.eql(u8, &k, &key)) keys_seen += 1;

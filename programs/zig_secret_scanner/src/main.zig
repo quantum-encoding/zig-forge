@@ -22,6 +22,7 @@ const std = @import("std");
 const scanner = @import("scanner.zig");
 const patterns = @import("patterns.zig");
 const entropy = @import("entropy.zig");
+const hook = @import("hook.zig");
 
 const Scanner = scanner.Scanner;
 const Config = scanner.Config;
@@ -46,6 +47,7 @@ const Options = struct {
     verbose: bool = false,
     color: bool = true,
     redact: bool = true,
+    force: bool = false,
     io: std.Io = undefined,
 
     const Command = enum {
@@ -121,6 +123,8 @@ pub fn main(init: std.process.Init) !void {
             opts.color = false;
         } else if (std.mem.eql(u8, arg, "--no-redact")) {
             opts.redact = false;
+        } else if (std.mem.eql(u8, arg, "--force")) {
+            opts.force = true;
         } else if (!std.mem.startsWith(u8, arg, "-")) {
             try opts.paths.append(allocator, arg);
         }
@@ -129,8 +133,8 @@ pub fn main(init: std.process.Init) !void {
     // Execute command
     switch (opts.command) {
         .scan => try runScan(allocator, &opts),
-        .hook_install => try installHook(opts.io),
-        .hook_uninstall => try uninstallHook(opts.io),
+        .hook_install => installHook(opts.io, opts.force),
+        .hook_uninstall => uninstallHook(opts.io),
         .list_patterns => listPatterns(opts.color),
         .version => showVersion(),
         .help => showHelp(),
@@ -374,100 +378,48 @@ fn outputSarif(allocator: std.mem.Allocator, scan: *Scanner, w: *std.Io.Writer) 
     try w.writeAll("\n");
 }
 
-fn installHook(io: std.Io) !void {
-    // Find .git directory
-    const git_dir = std.Io.Dir.cwd().openDir(io, ".git/hooks", .{}) catch {
+fn openHooks(io: std.Io) std.Io.Dir {
+    return std.Io.Dir.cwd().openDir(io, ".git/hooks", .{}) catch {
         std.debug.print("Error: Not a git repository (or .git/hooks not found)\n", .{});
         std.process.exit(1);
     };
-    defer git_dir.close(io);
+}
 
-    const hook_content =
-        \\#!/bin/sh
-        \\# Zig Secret Scanner pre-push hook
-        \\# Prevents pushing commits containing secrets
-        \\
-        \\echo "Running secret scan..."
-        \\
-        \\# Find zss binary
-        \\if command -v zss >/dev/null 2>&1; then
-        \\    ZSS="zss"
-        \\elif [ -x "./zig-out/bin/zss" ]; then
-        \\    ZSS="./zig-out/bin/zss"
-        \\else
-        \\    echo "Warning: zss not found, skipping secret scan"
-        \\    exit 0
-        \\fi
-        \\
-        \\# Run scan with high+ severity
-        \\$ZSS scan --severity high --quiet .
-        \\
-        \\if [ $? -ne 0 ]; then
-        \\    echo ""
-        \\    echo "Secret scan failed! Secrets detected in repository."
-        \\    echo "Run 'zss scan .' to see details."
-        \\    echo ""
-        \\    echo "To bypass this check (not recommended):"
-        \\    echo "  git push --no-verify"
-        \\    exit 1
-        \\fi
-        \\
-        \\echo "No secrets detected."
-        \\exit 0
-        \\
-    ;
+fn installHook(io: std.Io, force: bool) void {
+    const hooks = openHooks(io);
+    defer hooks.close(io);
 
-    const hook_file = git_dir.createFile(io, "pre-push", .{}) catch |err| {
-        std.debug.print("Error creating hook: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    defer hook_file.close(io);
-
-    var write_buf: [4096]u8 = undefined;
-    var writer = hook_file.writer(io, &write_buf);
-    writer.interface.writeAll(hook_content) catch |err| {
-        std.debug.print("Error writing hook: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    writer.interface.flush() catch |err| {
-        std.debug.print("Error writing hook: {s}\n", .{@errorName(err)});
+    const result = hook.install(io, hooks, force) catch |err| {
+        switch (err) {
+            error.OtherHook => std.debug.print("zss: .git/hooks/" ++ hook.name ++ " is not from zss, nothing changed. " ++
+                "--force keeps it as " ++ hook.backup_name ++ " and installs\n", .{}),
+            error.PathAlreadyExists => std.debug.print("zss: .git/hooks/" ++ hook.backup_name ++ " exists already, nothing changed\n", .{}),
+            else => std.debug.print("zss: .git/hooks/" ++ hook.name ++ ": {s}\n", .{@errorName(err)}),
+        }
         std.process.exit(1);
     };
 
-    // Git silently ignores non-executable hooks. createFile leaves the file at
-    // the default 0o666 (minus umask) with no exec bit, so the previously
-    // "installed" hook never ran and the tool reported success while providing
-    // zero push protection. chmod 0o755 and verify the exec bit before claiming
-    // success.
-    hook_file.setPermissions(io, .fromMode(0o755)) catch |err| {
-        std.debug.print("Error setting hook permissions: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-
-    const hook_stat = hook_file.stat(io) catch |err| {
-        std.debug.print("Error verifying hook permissions: {s}\n", .{@errorName(err)});
-        std.process.exit(1);
-    };
-    if ((hook_stat.permissions.toMode() & 0o111) == 0) {
-        std.debug.print("Error: pre-push hook is not executable after install.\n", .{});
-        std.process.exit(1);
-    }
-
+    if (result == .installed_and_kept_other)
+        std.debug.print("Kept the earlier hook as .git/hooks/" ++ hook.backup_name ++ "; it does not run\n", .{});
     std.debug.print("Installed pre-push hook at .git/hooks/pre-push\n", .{});
     std.debug.print("Secrets will be scanned before each push.\n", .{});
 }
 
-fn uninstallHook(io: std.Io) !void {
-    std.Io.Dir.cwd().deleteFile(io, ".git/hooks/pre-push") catch |err| {
-        if (err == error.FileNotFound) {
-            std.debug.print("Hook not installed.\n", .{});
-            return;
+fn uninstallHook(io: std.Io) void {
+    const hooks = openHooks(io);
+    defer hooks.close(io);
+
+    const result = hook.uninstall(io, hooks) catch |err| {
+        switch (err) {
+            error.OtherHook => std.debug.print("zss: .git/hooks/" ++ hook.name ++ " is not from zss, nothing changed\n", .{}),
+            else => std.debug.print("zss: .git/hooks/" ++ hook.name ++ ": {s}\n", .{@errorName(err)}),
         }
-        std.debug.print("Error removing hook: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
-
-    std.debug.print("Removed pre-push hook.\n", .{});
+    std.debug.print("{s}\n", .{switch (result) {
+        .removed => "Removed pre-push hook.",
+        .not_installed => "Hook not installed.",
+    }});
 }
 
 fn listPatterns(color: bool) void {
@@ -520,6 +472,8 @@ fn showHelp() void {
         \\    -v, --verbose            Show detailed output
         \\    --no-color               Disable colored output
         \\    --no-redact              Show full secrets (dangerous!)
+        \\    --force                  hook install: replace another pre-push hook,
+        \\                             kept as pre-push.before-zss
         \\
         \\EXAMPLES:
         \\    zss scan .                    Scan current directory
@@ -573,4 +527,5 @@ test {
     _ = @import("patterns.zig");
     _ = @import("entropy.zig");
     _ = @import("scanner.zig");
+    _ = @import("hook.zig");
 }

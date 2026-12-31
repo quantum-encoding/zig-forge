@@ -1,13 +1,8 @@
-# duck-agent-scribe
+# duck_agent_scribe
 
-A command-line tool that maintains an append-only "eternal log" for spawned
-agents, recording each agent's lifecycle as JSON manifests and plain-text logs
-on disk under `~/eternal-logs/agents-crucible/<batch-id>/`.
-
-## What it does
-
-`duckagent-scribe` is a CLI (single executable, no library/FFI surface). Each
-command reads/writes files beneath `$HOME/eternal-logs/agents-crucible/`:
+`duckagent-scribe` keeps a record of coding agents that you start: one folder for each agent, with a manifest in
+JSON and a text log for each turn, under `~/eternal-logs/agents-crucible/`. It starts no agents itself; your
+script calls it.
 
 | Command | Effect |
 |---|---|
@@ -19,26 +14,7 @@ command reads/writes files beneath `$HOME/eternal-logs/agents-crucible/`:
 | `lineage` | Print the retry chain (Initial, Retry-1, …) for one agent, sorted by retry number. |
 | `version` | Print the tool version. |
 
-Timestamps are UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SS.mmmZ`) derived from the wall
-clock via `clock_gettime(REALTIME)` and the standard-library proleptic
-Gregorian calendar. A per-invocation `TICK-NNNNNNNNNN` identifier is derived
-from the same clock and used in the agent directory name.
-
-All JSON is emitted with `std.json.Stringify`, so caller-controlled strings
-(task descriptions, ids, paths) are escaped rather than interpolated into a
-format string.
-
-## Build
-
-Requires Zig 0.16.0.
-
-```sh
-zig build            # build the executable
-zig build run -- version
-zig build test       # run the test suite
-```
-
-The binary is named `duckagent-scribe`.
+Times are UTC. The files are plain text that anybody can change who can write to the folder.
 
 ## Example
 
@@ -56,3 +32,5 @@ duckagent-scribe complete --agent-id 001 --batch-id batch-20251024-140812 \
 duckagent-scribe query --batch-id batch-20251024-140812 --status FAILED
 duckagent-scribe lineage --agent-id 001 --batch-id batch-20251024-140812
 ```
+
+`zig build` makes `zig-out/bin/duckagent-scribe`; `zig build test` runs the tests.

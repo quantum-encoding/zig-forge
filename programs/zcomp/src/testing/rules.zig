@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x15, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x16, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1381,7 +1381,7 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         "hello",        "window_create", "window_destroy",  "set_title",       "set_min_size",      "set_max_size",
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
         "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
-        "panel_dock",    "panel_activate", "panel_launch",
+        "panel_dock",    "panel_activate", "panel_launch",  "launch",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -1474,6 +1474,65 @@ test "panel: where there is none, nobody can make themselves it" {
     try c.send(1, .{ .panel_dock = .{ .reserve = bar, .height = 0 } });
     try expectEqual(.not_panel, try c.refusal());
     try expect(w.comp.dock == null);
+}
+
+test "activate: a window by its number, but no panel and none that shows nothing" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const comp = &t.w.comp;
+    const a = t.a.win(1);
+    const b = t.b.win(1);
+    try expect(comp.focused == b);
+    t.a.clear();
+    t.b.clear();
+    try expect(comp.activate(a.number));
+    try t.w.step();
+    try expect(comp.focused == a);
+    // Above the other, and under the panel.
+    try expectEqual(a, comp.stack.items[comp.stack.items.len - 2]);
+    try expect(t.a.count(.focus_in) == 1 and t.b.count(.focus_out) == 1);
+    try t.w.expectWhole();
+    // Once more changes nothing.
+    try expect(comp.activate(a.number));
+    try t.w.step();
+    try expect(comp.focused == a and t.a.count(.focus_in) == 1);
+
+    try t.b.send(0, .{ .window_create = .{ .new_id = 9 } });
+    for ([_]u32{ 0, t.panel.win(1).number, t.b.win(9).number, 99999 }) |n| try expect(!comp.activate(n));
+    try expect(comp.focused == a);
+}
+
+test "activate: the number of a window that has ended is no other window's" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const comp = &t.w.comp;
+    const ended = t.a.win(1).number;
+    try t.a.send(1, .window_destroy);
+    _ = try t.a.window(2, 40, 40, red);
+    try t.click(t.b);
+    try expect(t.a.win(2).number != ended);
+    try expect(!comp.activate(ended));
+    try expect(comp.focused == t.b.win(1));
+    // After the last number there is no 0, and none that is taken.
+    comp.numbers = std.math.maxInt(u32);
+    const c = try t.w.peer();
+    _ = try c.window(1, 40, 40, red);
+    const n = c.win(1).number;
+    try expect(n != 0);
+    for (comp.stack.items) |w| try expect(w == c.win(1) or w.number != n);
+}
+
+test "activate: a program that was being started does not take the keyboard from it" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = try choose(&t) } });
+    try expect(t.w.comp.launch != null);
+    try expect(t.w.comp.activate(t.a.win(1).number));
+    _ = try program(&t, 77);
+    try expect(t.w.comp.focused == t.a.win(1));
 }
 
 test "panel: one at a time, none in a kiosk, and one window" {
@@ -1816,6 +1875,164 @@ test "launch: only the panel can say so, and only for what the user did in it ju
     t.w.now += t.w.comp.opts.serial_lifetime_ns + 1;
     try t.panel.send(0, .{ .panel_launch = .{ .pid = 77, .serial = chosen } });
     try expect(t.w.comp.launch == null);
+}
+
+/// `b`, which has the keyboard, is process 60; the serial of the key it just got.
+fn chosenIn(t: *Desk) !u32 {
+    t.b.client.?.pid = 60;
+    try t.click(t.b);
+    try t.w.tap(30);
+    return (try t.b.last(.key)).serial;
+}
+
+/// A program that is process `pid`, a child of `parent`, and shows a window.
+fn childOf(t: *Desk, pid: u32, parent: u32) !*Peer {
+    const c = try t.w.connect();
+    c.client.?.pid = pid;
+    c.client.?.parent = parent;
+    try c.hello();
+    _ = try c.window(1, 50, 50, red);
+    return c;
+}
+
+test "launch: a child of the window in use gets the keyboard, for its first window alone" {
+    for ([_]bool{ true, false }) |by_key| {
+        var t: Desk = undefined;
+        try t.init();
+        defer t.w.deinit();
+        var serial = try chosenIn(&t);
+        if (!by_key) {
+            try t.click(t.b);
+            serial = (try t.b.last(.pointer_button)).serial;
+        }
+        // Without a word it does not.
+        _ = try childOf(&t, 70, 60);
+        try expectEqual(t.b.win(1), t.w.comp.focused.?);
+        try t.b.send(0, .{ .launch = .{ .pid = 77, .serial = serial } });
+        // Another child, which was not named.
+        _ = try childOf(&t, 78, 60);
+        try expectEqual(t.b.win(1), t.w.comp.focused.?);
+        const c = try childOf(&t, 77, 60);
+        try expectEqual(c.win(1), t.w.comp.focused.?);
+        const stack = t.w.comp.stack.items;
+        try expectEqual(c.win(1), stack[stack.len - 2]);
+        // Used up: with another connection it gets nothing.
+        try t.click(t.b);
+        _ = try childOf(&t, 77, 60);
+        try expectEqual(t.b.win(1), t.w.comp.focused.?);
+        try t.w.step();
+        try t.w.expectWhole();
+    }
+}
+
+test "launch: a child that is not one, or not any more, or named wrongly, gets nothing" {
+    const Row = enum { named_twice, second_name, strangers_pid, number_reused, key_between, lost_keyboard, closed, late, own_serial_old, others_serial, no_serial, no_focus, no_focus_then, unknown_self, unknown_pid, shown_before };
+    for (std.enums.values(Row)) |row| {
+        var t: Desk = undefined;
+        try t.init();
+        defer t.w.deinit();
+        const serial = try chosenIn(&t);
+        const say = struct {
+            fn f(who: *Peer, pid: u32, s: u32) !void {
+                try who.send(0, .{ .launch = .{ .pid = pid, .serial = s } });
+            }
+        }.f;
+        var pid: u32 = 77;
+        var parent: u32 = 60;
+        var old: ?*Peer = null;
+        switch (row) {
+            .named_twice => {
+                // The same child for the same key, after its window has come.
+                try say(t.b, 77, serial);
+                const first = try childOf(&t, 77, 60);
+                try expectEqual(first.win(1), t.w.comp.focused.?);
+                try first.send(1, .window_destroy);
+                try expectEqual(t.b.win(1), t.w.comp.focused.?);
+                try say(t.b, 77, serial);
+            },
+            .second_name => {
+                try say(t.b, 76, serial);
+                try say(t.b, 77, serial);
+            },
+            .strangers_pid => {
+                try say(t.b, 77, serial);
+                parent = 1;
+            },
+            .number_reused => {
+                // The child is gone, and its number somebody else's child's.
+                try say(t.b, 77, serial);
+                parent = 61;
+            },
+            .key_between => {
+                try say(t.b, 77, serial);
+                try t.w.tap(30);
+            },
+            .lost_keyboard => {
+                try say(t.b, 77, serial);
+                try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.b.send(1, .commit);
+            },
+            .closed => {
+                try say(t.b, 77, serial);
+                try t.b.send(0, .{ .panel_activate = .{ .window = 1, .serial = 1 } });
+                try expect(t.b.closed);
+                try expect(t.w.comp.launch == null);
+            },
+            .late => {
+                try say(t.b, 77, serial);
+                t.w.now += t.w.comp.opts.launch_ns + 1;
+            },
+            .own_serial_old => {
+                try t.w.tap(31);
+                try say(t.b, 77, serial);
+            },
+            .others_serial => {
+                try t.click(t.a);
+                const s = (try t.a.last(.pointer_button)).serial;
+                try say(t.b, 77, s);
+            },
+            .no_serial => try say(t.b, 77, 0),
+            .no_focus => {
+                // Its own click, but another has the keyboard since, by no press of the user's.
+                try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.b.send(1, .commit);
+                try say(t.b, 77, serial);
+            },
+            .no_focus_then => {
+                // Named without the keyboard, which comes back before the child has its window.
+                try t.b.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.b.send(1, .commit);
+                try t.b.show(1, 101, .{ .x = 0, .y = 0, .width = 200, .height = 100 });
+                try expectEqual(t.a.win(1), t.w.comp.focused.?);
+                try say(t.b, 77, serial);
+                try t.a.send(1, .{ .attach = .{ .buffer = 0 } });
+                try t.a.send(1, .commit);
+                try expectEqual(t.b.win(1), t.w.comp.focused.?);
+            },
+            .unknown_self => {
+                t.b.client.?.pid = 0;
+                parent = 0;
+                try say(t.b, 77, serial);
+            },
+            .unknown_pid => {
+                pid = 0;
+                try say(t.b, 0, serial);
+            },
+            .shown_before => {
+                old = try childOf(&t, 77, 60);
+                try say(t.b, 77, serial);
+            },
+        }
+        const had = t.w.comp.focused.?;
+        if (old) |o| _ = try o.window(2, 40, 40, red) else _ = try childOf(&t, pid, parent);
+        errdefer std.debug.print("row {s}\n", .{@tagName(row)});
+        try expectEqual(had, t.w.comp.focused.?);
+        if (row == .second_name) {
+            // The first name stands.
+            const c = try childOf(&t, 76, 60);
+            try expectEqual(c.win(1), t.w.comp.focused.?);
+        }
+    }
 }
 
 test "menu key: tapped by itself it is the panel's; no window sees it; with another key it is a modifier" {

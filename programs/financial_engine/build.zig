@@ -489,7 +489,10 @@ pub fn build(b: *std.Build) void {
     const run_http_client_tests = b.addRunArtifact(http_client_tests);
     b.step("test-http", "Run the HTTP client tests only").dependOn(&run_http_client_tests.step);
 
+    const ffi_tests = b.addTest(.{ .root_module = ffi_module });
+
     const test_step = b.step("test", "Run unit tests");
+    test_step.dependOn(&b.addRunArtifact(ffi_tests).step);
     test_step.dependOn(&run_http_client_tests.step);
     test_step.dependOn(&b.addRunArtifact(signal_tests).step);
     test_step.dependOn(&b.addRunArtifact(order_sender_tests).step);

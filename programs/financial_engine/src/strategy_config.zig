@@ -96,7 +96,7 @@ pub const StrategyConfig = struct {
     }
 
     pub fn saveToFile(self: *const StrategyConfig, allocator: std.mem.Allocator, path: []const u8) !void {
-        const json_str = try std.json.stringifyAlloc(allocator, self, .{ .whitespace = .indent_2 });
+        const json_str = try std.json.Stringify.valueAlloc(allocator, self, .{ .whitespace = .indent_2 });
         defer allocator.free(json_str);
 
         // Write file using posix APIs
@@ -212,7 +212,7 @@ test "StrategyConfig JSON serialization" {
         .min_edge = 0.15,
     };
 
-    const json = try std.json.stringifyAlloc(allocator, config, .{});
+    const json = try std.json.Stringify.valueAlloc(allocator, config, .{});
     defer allocator.free(json);
 
     const parsed = try std.json.parseFromSlice(StrategyConfig, allocator, json, .{});

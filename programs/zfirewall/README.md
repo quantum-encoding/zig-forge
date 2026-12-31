@@ -5,13 +5,12 @@ packet, its direction and the time, it answers accept or drop, and why. It comes
 language, a compiler for it, and the `zfw` command to check, load, list and explain rules.
 
 The core does no I/O, allocates nothing, reads no clock and needs no libc: the caller passes
-packets and time, and owns the memory. It is written for Zigix, which has no firewall yet; see
-[Adopting it in Zigix](#adopting-it-in-zigix). It was audited on 25 Dec 2026: [AUDIT.md](AUDIT.md)
-says what was checked and what was not.
+packets and time, and owns the memory. It is written for Zigix, which does not use it yet. It was audited on 25 Dec 2026:
+[AUDIT.md](AUDIT.md) says what was checked and what was not.
 
 ```sh
 zig build                         # zig-out/bin/zfw, and the freestanding check
-zig build test                    # everything below that needs no namespace
+zig build test                    # the tests that need no network namespace
 zig-out/bin/zfw check examples/host.zfw
 python3 -I tools/tap_demo.py zig-out/bin/zfw      # Linux: two network stacks with zfw between
 ```
@@ -124,112 +123,11 @@ if (d.accepted()) ...
 - **Rate limits per source** guard against real hosts that open connections until the inbound share
   is full; nothing else does.
 
-## What it does with a packet
+## More
 
-1. **Soundness.** Lengths, IPv4 header checksum, IPv4 options, the IPv6 extension header chain
-   (at most 8, hop-by-hop only first), TCP, UDP and ICMP headers, transport checksums (unless
-   the caller says the network card handles them), and TCP flag combinations. Source routing is
-   refused: IPv4 LSRR and SSRR, and any IPv6 routing header with segments left. So are addresses
-   no packet on a link can have, whatever the rules say: loopback, IPv4 written as IPv6, a
-   multicast or broadcast source, an unspecified destination, IPv6 multicast of scope 0 or 1.
-2. **Fragments** are not buffered. The first must hold the whole transport header; its verdict
-   covers the rest. Later ones pass only after it, in any order. A repeat is dropped, and a
-   partial overlap condemns the datagram. The transport checksum of a fragmented datagram is
-   left to the receiving host. When the table is full the oldest inbound datagram gives way;
-   inbound ones never replace the host's own. IPv6 neighbour discovery is refused in fragments
-   (RFC 6980).
-3. **Connection tracking.** TCP is followed by state and sequence window; a RST ends a
-   connection only at exactly the next expected number. UDP, ICMP queries and other protocols
-   are followed by address, port or identifier. A packet that claims to come from the wrong side
-   is dropped.
-4. **The rules**, for whatever is left.
-
-### Under a SYN flood
-
-The connection table is fixed. When it is full, a new connection takes the place of the oldest
-one that has proven nothing: half-open or finished TCP, or UDP and ICMP. Established TCP is
-never evicted. Inbound connections may hold three quarters of the table, and inbound traffic
-never evicts what the host itself started. A repeated SYN does not move back in the queue. So a
-handshake survives a flood if it finishes before the flood replaces the whole inbound share: with
-12,288 inbound slots and 100,000 SYNs a second, that is about 120 ms.
-
-What this does not stop: real hosts that complete enough handshakes to fill the inbound share
-with established connections. Then new inbound connections are refused until some end; use
-`limit ... per source`. A flood of spoofed sources can also push real sources out of the
-per-source table, which gives them a fresh allowance rather than locking them out.
-
-## Where the evidence comes from
-
-| Anchor | What runs | Where |
-|---|---|---|
-| Linux nftables verdicts on scapy's packets, recorded | 122 cases, 2574 packets, 0 mismatches; 63 of them "stricter", below | `zig build test` |
-| The same, live, any seed | `tools/oracle.py`, then `replay` | by hand: Linux, nft, scapy |
-| Linux nftables verdicts on packets made to be awkward, recorded | 55 cases, 1409 packets, 0 mismatches; 26 stricter | `zig build test` |
-| The same, live, any seed | `tools/walk.py`, then `replay` | by hand: Linux, nft |
-| RFC 9293 figures 6 to 13, 3.10.7.3, 3.10.7.4, 3.8.6.1; RFC 5961 3.2 and 5.2; RFC 7323 2.2 | 19 tests in `src/tcp_test.zig` | `zig build test` |
-| `std.Io.net`'s address parser | 200,000 strings, same answer | `zig build test` |
-| Two Linux network stacks with `zfw run` between them | 24 checks, among them 60,000 spoofed SYNs | `tools/tap_demo.py` |
-| Mutation tests | 111 mutations, 111 red | `MUTATIONS.md` |
-
-The oracle works in a network namespace of its own, with the kernel routing between two TUN
-devices. Each random rule set is written twice, for zfirewall and for nftables, and NFLOG says
-what the kernel decided and by which rule. The comparison covers the verdict and, where both
-name one, the rule. The last live run, seeds 901 to 906 on Linux 6.1 with nftables 1.0.6, was
-1500 cases and 32,489 packets with no mismatch.
-
-```sh
-python3 tools/oracle.py --seed 7 --cases 200 /tmp/a.vec     # a Python that has scapy
-zig build replay && zig-out/bin/replay /tmp/a.vec
-```
-
-`tools/walk.py` was written separately, builds its packets itself, and aims at edges: of overlapping
-prefixes and port ranges, of the TCP window, of quotations in ICMP errors, and of rule sets that
-change under open connections. It cannot know beforehand which packets this filter refuses on
-purpose, so the replay counts them by reason. Where Linux refuses and this filter accepts is a
-mismatch, except for a TCP SYN or RST: those are counted too, and explained below. The last live run
-was 5200 cases and 189,298 packets: three mismatches, all TCP, all of the last two kinds below.
-
-The packets of `oracle.py` come from scapy 2.8.0 (sha256 of the wheel
-`abf855145ee829a42b2eb28983cd6a0a52b12a31d3f861cb7be36791195ed9aa`) and Linux 7.3.10 with
-nftables 1.1.7. The RFC texts and their hashes are named in `src/tcp_test.zig`.
-
-Fuzzing: `zig build test` runs 60,000 mutated rule files and twelve mutations of every recorded
-packet. Zig's own fuzzer runs with `zig build test -Dllvm "-Dfilter=fuzz: any bytes" --fuzz=200K` (or `any text`); the last
-runs were 404,246 rule files and 203,174 packet sequences, without a failure. Another test keeps a
-model of what the host has said, sends random traffic between a few hosts, and insists that with
-no accept rule only answers come in.
-
-### Stricter than Linux, on purpose
-
-These the kernel lets through and zfirewall drops. The corpus marks each such packet when it is
-made, and the replay insists on the drop and its reason.
-
-- A datagram whose first fragment does not arrive first. Linux waits and reassembles.
-- TCP segments more than a window old, RSTs outside the window once a FIN has been seen, and a
-  RST in answer to a SYN that does not acknowledge it.
-- UDP over IPv6 with a zero checksum (RFC 8200 section 8.1).
-- IPv6 hop-by-hop options after another header; routing headers with segments left.
-- ICMP address mask requests (RFC 6918), and errors that quote fewer than eight
-  transport bytes.
-
-- Addresses no packet on a link can have; Linux leaves those to its routing.
-
-### Where Linux refuses and this does not
-
-- A SYN or SYN,ACK on a live connection passes when its sequence number is the connection's own; the
-  receiver answers it, and nothing here changes.
-- A SYN after a RST is put to the rules, from either side; Linux allows it from the opener alone.
-- A RST with exactly the next sequence number ends the connection whatever it acknowledges (RFC 9293
-  section 3.10.7.4 looks at the RST first).
-- SCTP, DCCP and GRE are judged by address here; Linux reads their headers.
-- Linux passes some segments without recording what they acknowledge or offer, so its window can be
-  narrower.
-- An empty segment one octet past a closed window passes; the receiver refuses it.
-
-Not compared with the kernel, and different: neighbour discovery needs hop limit 255 and code
-0; ICMPv4 redirects go to the rules; source quench and information requests are dropped;
-a UDP packet longer than its UDP length says is accepted when the shorter part's checksum is
-right; timeouts are this library's own.
+- [What it does with a packet](docs/DESIGN.md), and how it behaves under a SYN flood
+- [How it is tested](docs/TESTING.md) against Linux nftables
+- [The source files](docs/FILES.md)
 
 ## Not supported
 
@@ -244,53 +142,3 @@ right; timeouts are this library's own.
 - Protecting a Linux or macOS host. `zfw run` filters between two TAP devices, as a test bed.
 - `check`, `list FILE` and `explain FILE` use only `std.Io` and are meant to work on macOS too,
   but only Linux was tried.
-
-## Adopting it in Zigix
-
-Nothing here was done: `zigix_dev/kernel` belongs to another session. This is what its code
-looks like it needs, from reading `kernel/net` and `kernel/arch/aarch64`.
-
-1. **Where.** Inbound, in `ipv4.handleIpv4(data)`, before `parse`: `data` starts at the IP
-   header. Outbound, in `ipv4.send`, once the header is built and before `sendFrame`; return
-   false on a drop. `loopbackEnqueue` and `loopbackDrain` handle traffic to the host itself: do
-   not filter it, which is what `skip on lo` says elsewhere. riscv64 has its own copy.
-2. **What it does not reach.** `zcnet` hands frames straight to a process. Either filter in
-   `deliverRxPacket` and `net_ring`'s transmit, or refuse to attach a ring while rules are
-   loaded. The DHCP client at boot also sends and receives below `ipv4`.
-3. **Lock.** `net.poll` runs on one CPU, but `ipv4.send` runs in system calls on any. Put one
-   spinlock, taken with interrupts off, around `filter` and `commit`. Nothing in the filter
-   blocks. It must never be held across `sendFrame`. Only one loader at a time may compile into
-   `standby()`.
-4. **Memory.** `Memory(.{})` holds 4096 connections in 1.1 MB (240 bytes each, and two
-   rule tables of 42 KB). Make it a static.
-   `filter` keeps its state there. The largest stack frame of the x86_64 ReleaseSmall core is
-   5.5 KB, in `Firewall.init`; `load` has one of 2 KB and `explain` one of 1.2 KB. The object needs
-   `memcpy`, `memmove`, `memset` and compiler-rt's 128-bit shifts.
-5. **Randomness and time.** 16 bytes for `hash_key` from `cpurng.fill` or `hwrng.fillRandom`,
-   and a monotonic clock in nanoseconds that all CPUs agree on.
-6. **Checksums.** Zigix fills in its own, so `verify_checksum` can stay on.
-7. **Loading.** One privileged system call or file write that takes the rule *text* and compiles
-   it in the kernel. The compiler is bounded, allocates nothing and is fuzzed, and the kernel
-   then never has to trust a table made elsewhere. `describe.zig` prints problems, rules,
-   connections and explanations into any buffer for the same interface. Then `zfw load` and
-   `zfw list` need a Zigix back end beside `daemon.zig`.
-8. **At boot.** Load the rules before the first interface comes up. Loading later drops
-   connections that already exist.
-
-Two things to fix there first, filed as C9C5A833: `ipv4.parse` does not check that the total
-length covers the header, so a crafted packet can panic the kernel, and it hands later
-fragments to TCP as if they began with a header.
-
-## Files
-
-| | |
-|---|---|
-| `src/firewall.zig` | the filter: order of judgement, rule sets, `explain` |
-| `src/packet.zig` | reading packets |
-| `src/tcp.zig` | the TCP tracker, a pure function |
-| `src/conntrack.zig`, `src/fragments.zig`, `src/limit.zig` | the fixed tables |
-| `src/lang.zig`, `src/table.zig` | the language and what it compiles to |
-| `src/describe.zig` | output for people |
-| `src/main.zig`, `src/daemon.zig` | `zfw`, and its Linux TAP bridge |
-| `src/replay.zig`, `tools/oracle.py`, `tools/walk.py`, `src/testdata/` | the comparisons with Linux |
-| `src/audit_test.zig` | tests from the audit |

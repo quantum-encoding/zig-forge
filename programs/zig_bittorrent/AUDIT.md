@@ -50,7 +50,8 @@ requests for hashes, which `attack-cost` measures, and the count of connections 
 - A peer that is only idle keeps its connection for as long as it says something every three minutes. 200
   such hosts fill the port. `--closed` or `--key` is for that.
 - Who connects first with another's peer id keeps that one out: ids are not secret in BitTorrent.
-- Peers name addresses to each other (BEP 11), and `zbt` tries them, private ones too. 500 are kept.
+- Peers name addresses to each other (BEP 11), and `zbt` tries them. 500 are kept. Private ones only count from a peer
+  that is in a private network itself, since 31 December 2026.
 - A flood of uTP beginnings from made-up addresses, faster than a round trip for 50, still keeps others out.
 - One torrent whose storage fails ends the whole `zbt`.
 - Names that differ only in case, and marks without a width such as U+00AD, are accepted.

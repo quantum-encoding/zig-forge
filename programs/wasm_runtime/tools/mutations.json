@@ -382,5 +382,11 @@
   "what": "no fuel for instructions",
   "old": "            e.i.fuel -= 1;\n",
   "new": ""
+ },
+ {
+  "file": "src/wasi/wasi.zig",
+  "what": "a read into the first buffer only",
+  "old": "to[0..n_to]",
+  "new": "to[0..1]"
  }
 ]

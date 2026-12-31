@@ -175,7 +175,7 @@ See LICENSE-GPL and LICENSE-COMMERCIAL for details.
 
 Richard Tune
 Quantum Encoding Ltd
-rich@quantumencoding.io
+info@quantumencoding.io
 
 ## Acknowledgments
 

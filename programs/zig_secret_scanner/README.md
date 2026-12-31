@@ -1,185 +1,41 @@
-# Zig Secret Scanner (zss)
+# zig_secret_scanner
 
-High-performance secret detection tool for preventing credential leaks. Built in Zig for maximum speed and minimal resource usage.
+`zss` looks for passwords, keys and tokens in files: cloud and API keys, database addresses with a password,
+private keys, and random-looking strings.
 
-## Features
-
-- **75+ Detection Patterns**: AWS, GitHub, GitLab, Slack, Telegram, Stripe, Google Cloud, OpenAI, Anthropic, xAI, DeepSeek, ElevenLabs, Meshy, Alpaca, databases, private keys, JWT, and more
-- **Entropy-Based Detection**: Uses Shannon entropy to detect high-randomness strings that might be secrets
-- **Git Hook Integration**: Pre-push hook to prevent secrets from being committed
-- **Multiple Output Formats**: Text (with colors), JSON, SARIF (for CI/CD integration)
-- **Configurable Severity**: Filter by critical, high, medium, or low severity
-- **Secret Redaction**: Masks secrets in output for safe display
-- **Smart Exclusions**: Automatically skips binary files, images, build directories
-
-## Building
-
-```bash
+```sh
 zig build
+./zig-out/bin/zss scan .
+./zig-out/bin/zss scan -s high src/ config/
+./zig-out/bin/zss patterns                     # what it knows
 ```
 
-The scanner binary will be at `./zig-out/bin/zss`.
+Exit code 0: nothing found. 1: something found. 2: error.
 
-## Usage
+| Option of `scan` | |
+|---|---|
+| `-s`, `--severity` | Lowest level to report: `critical`, `high`, `medium`, `low` |
+| `-f`, `--format` | `text`, `json` or `sarif` |
+| `-o`, `--output` | Writes to a file |
+| `-q`, `--quiet` | Exit code only |
+| `--no-color` | Plain text |
+| `--no-redact` | Shows the secrets in full. Without it the middle is masked |
 
-### Basic Scanning
+## Before each push
 
-```bash
-# Scan current directory
-zss scan .
+`zss hook install`, in the top folder of a repository, writes `.git/hooks/pre-push`, which stops a push when the
+folder holds a secret of level high or above. If there is a `pre-push` hook of another kind, it changes nothing;
+with `--force` it keeps that one as `pre-push.before-zss`, which then no longer runs. `zss hook uninstall` removes
+only the hook from zss. Where `zss` is not found, the hook prints a warning and lets the push through.
 
-# Scan specific paths
-zss scan src/ config/ .env
+## Limits
 
-# Scan with high severity only
-zss scan -s high .
+- It reads the files as they are now, not the history of the repository.
+- It skips files over 10 MB, images, archives and other binary types, and folders such as `.git`, `node_modules`,
+  `vendor`, `build`, `dist`, `target` and `zig-out`.
+- It can miss a secret and can report a harmless string.
 
-# JSON output for CI/CD
-zss scan -f json .
-
-# SARIF output for GitHub/GitLab
-zss scan -f sarif . > results.sarif
-```
-
-### Git Hook
-
-```bash
-# Install pre-push hook
-zss hook install
-
-# Remove hook
-zss hook uninstall
-```
-
-The pre-push hook will scan your repository before each push and block if secrets are detected.
-
-### View Patterns
-
-```bash
-# List all detection patterns
-zss patterns
-```
-
-## Command Line Options
-
-```
-USAGE:
-    zss <command> [options] [path...]
-
-COMMANDS:
-    scan [path]         Scan directory or file for secrets (default: .)
-    hook install        Install git pre-push hook
-    hook uninstall      Remove git pre-push hook
-    patterns            List all detection patterns
-    version             Show version information
-    help                Show this help message
-
-OPTIONS:
-    -s, --severity <level>   Minimum severity to report
-                             (critical, high, medium, low)
-    -f, --format <fmt>       Output format (text, json, sarif)
-    -o, --output <file>      Write output to file
-    -q, --quiet              Suppress output, exit code only
-    -v, --verbose            Show detailed output
-    --no-color               Disable colored output
-    --no-redact              Show full secrets (dangerous!)
-```
-
-## Exit Codes
-
-- `0`: No secrets found
-- `1`: Secrets detected
-- `2`: Error occurred
-
-## Detected Secret Types
-
-### API Keys & Tokens
-- AWS Access Keys and Secret Keys
-- GitHub Personal Access Tokens (ghp_, gho_, ghs_, ghr_, github_pat_)
-- GitLab Personal Access Tokens (glpat-)
-- Slack Tokens (xoxb-, xoxp-, xapp-)
-- Stripe API Keys (sk_live_, pk_live_, rk_live_)
-- Google API Keys (AIza...)
-- OpenAI API Keys (sk-...)
-- Anthropic/Claude API Keys (sk-ant-...)
-- SendGrid API Keys (SG.)
-- Twilio Auth Tokens
-
-### Database Credentials
-- PostgreSQL connection strings
-- MySQL connection strings
-- MongoDB connection strings (including SRV)
-- Redis connection strings
-
-### Private Keys
-- RSA Private Keys
-- OpenSSH Private Keys
-- EC Private Keys
-- DSA Private Keys
-- PGP Private Key Blocks
-- PKCS#8 Encrypted Private Keys
-
-### Other
-- JWT Tokens
-- NPM/PyPI Tokens
-- Discord Bot Tokens and Webhooks
-- Azure Storage Keys and Connection Strings
-- Generic API keys, secrets, tokens, and passwords
-
-## CI/CD Integration
-
-### GitHub Actions
-
-```yaml
-- name: Check for secrets
-  run: |
-    zss scan -f sarif -o results.sarif .
-
-- name: Upload SARIF
-  uses: github/codeql-action/upload-sarif@v2
-  with:
-    sarif_file: results.sarif
-```
-
-### GitLab CI
-
-```yaml
-secret-scan:
-  script:
-    - zss scan -f json . > secrets.json
-  artifacts:
-    reports:
-      sast: secrets.json
-```
-
-## Example Output
-
-```
-[HIGH] GitHub Personal Access Token
-  src/config.js:15:21
-  Secret: ghp_**********************************9012
-
-[CRITICAL] AWS Secret Access Key
-  .env:3:22
-  Secret: wJal****************xyz9
-
-Found 2 secret(s): 1 critical 1 high
-Scanned 42 files (128456 bytes)
-```
-
-## Running Tests
-
-```bash
-zig build test
-```
-
-## Performance
-
-The scanner is optimized for speed:
-- Direct file reading without external dependencies
-- Efficient pattern matching using Zig's comptime features
-- Minimal memory allocations
-- Parallel-ready architecture
+In a pipeline: `zss scan -f sarif -o results.sarif .`, then upload the file. `zig build test` runs the tests.
 
 ## License
 

@@ -41,4 +41,4 @@ zig build test
 - **SHA-256** — NIST FIPS 180-2 / CAVP known-answer vectors (empty string, `"abc"`, and the 448-bit and 896-bit multi-block messages).
 - **HMAC-SHA256** — all seven RFC 4231 §4 test cases, driven through the exported `hmac_sha256` entry point (not `std.crypto` directly), so they validate the actual FFI path a webhook verifier calls.
 
-Plus FFI behaviour tests for the verify path, result-buffer hygiene, and input-bounds rejection. Per the repository's golden rule #1, weakening `tier1_anchors.zig` requires a re-audit, not a refactor.
+Plus FFI behaviour tests for the verify path, result-buffer hygiene, and input-bounds rejection.

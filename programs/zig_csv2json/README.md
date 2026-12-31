@@ -2,7 +2,7 @@
 
 Structured-text → JSON CLI formatter for CSV, TSV, key-value, and line-based input.
 
-> **One-way only.** This is a JSON **writer**. It cannot read JSON. If you need to parse JSON, use Zig's `std.json` or (Rust side) `serde_json` — see `CLAUDE.md` at the repo root for the in-tree library standardization rule.
+> **One-way only.** This is a JSON **writer**. It cannot read JSON. If you need to parse JSON, use Zig's `std.json` or `serde_json` in Rust.
 
 Originally named `zig_json`, which led at least one audit to assume a bidirectional JSON parser existed in-tree when it did not. Renamed for honesty in 2025 along with grammar fixes — see "Audit-driven changes" below.
 

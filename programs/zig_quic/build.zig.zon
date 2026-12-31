@@ -9,6 +9,7 @@
         "src",
         "testdata",
         "README.md",
+        "docs",
     },
     .dependencies = .{
         .zig_tls = .{ .path = "../zig_tls" },

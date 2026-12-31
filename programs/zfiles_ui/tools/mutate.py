@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zfiles_ui", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
-N, T, J, R, V, W = ("src/%s.zig" % n for n in ("names", "trash", "jobs", "rows", "reader", "window"))
+N, T, J, R, V, W, A = ("src/%s.zig" % n for n in ("names", "trash", "jobs", "rows", "reader", "window", "address"))
 
 
 def m(id, what, file, find, replace=""):
@@ -29,6 +29,19 @@ MUTATIONS = [
     m("escape-shown", "control characters in a name are not spelled out", N, "0...0x1f, 0x7f...0x9f => true", "0x7f...0x9f => true"),
     m("bidi-shown", "direction overrides are shown as they are", N, "0x2028...0x202e, ", ""),
     m("two-alike", "a name with the letters \\x1B looks like one with the character", N, "std.mem.indexOf(u8, name, \"\\\\x\") == null and", "true and"),
+    m("spelled-nul", "a path that is typed may have a NUL", N, "                if (c == 0) return null;\n"),
+    m("spelled-loose", "a backslash that spells nothing is taken", N, "            else => return null,\n        }\n    }\n    return w", "            else => i += 1,\n        }\n    }\n    return w"),
+    m("address-to-wrong", "a folder of the address goes to the whole of it", A, ".part => |end| self.cb.go(self.ctx, end)", ".part => self.cb.go(self.ctx, self.path.len)"),
+    m("address-slides", "letting go on another folder goes there", A, "        if (!std.meta.eql(was, at)) return true;\n", "        if (was == .none) return true;\n"),
+    m("address-no-fold", "folders that have no room are not folded", A, "        if (all <= self.room()) return 0;\n", "        if (all > 0) return 0;\n"),
+    m("address-trash-path", "the trash is shown as the folders it is kept in", A, "if (names.within(p.path, t))", "if (false and names.within(p.path, t))"),
+    m("address-climbs", "\"..\" is taken for a name", A, "            if (std.mem.eql(u8, c, \"..\")) {", "            if (false) {"),
+    m("address-one-over", "a path may be one byte too long", A, "if (p.len + 1 + c.len >= max) return false;", "if (p.len + 1 + c.len > max) return false;"),
+    m("address-trims", "a blank that is of the name is dropped", A, "if (from[0] == '/' or from[0] == '~') text = from;", "text = std.mem.trim(u8, from, \" \");"),
+    m("address-raw-paste", "what does not show in a pasted path is dropped", W, "if (names.plain(line)) line else names.safe(buf, line)", "if (names.plain(line)) line else line"),
+    m("address-leaks", "keys in the address get to the files", W, "                else => return false,\n            }\n            return true;\n        }\n        if (self.naming", "                else => {},\n            }\n        }\n        if (self.naming"),
+    m("address-stays", "the field stays when one is there", W, "        of(ctx).endAddress();\n        of(ctx).count();\n", "        of(ctx).count();\n"),
+    m("address-copies-files", "Ctrl+C in the address copies files", W, "if (k.mods.ctrl and letter == 'c') self.copyAddress()", "if (k.mods.ctrl and letter == 'c') self.do(.copy)"),
     m("dots-ok", "\"..\" will do as a name", N, " or std.mem.eql(u8, name, \"..\")", ""),
     m("slash-ok", "a name may have a slash", N, "    if (std.mem.indexOfScalar(u8, name, '/') != null) return .slash;\n"),
     m("hidden-ok", "a new name may have what does not show", N, "    if (!plain(name)) return .hidden;\n"),
@@ -80,6 +93,12 @@ MUTATIONS = [
     m("two-jobs", "a second job begins while one runs", W, "const locked = self.busy or self.ui.n_overlays > 0;", "const locked = self.ui.n_overlays > 0;"),
     m("deep-trash", "what is deeper in the trash can be changed", W, "if (n > 0 and !self.underTrash()) self.hold", "if (n > 0) self.hold"),
     m("name-elsewhere", "a name being typed stays for another folder", W, "        // A name being typed is for something in the folder that was shown.\n        self.endNaming();\n"),
+    m("terminal-here", "a terminal opens in the folder shown, not in the one it was asked for on", W, "return self.terminal(self.menu_folder);", "return self.terminal(null);"),
+    m("terminal-trash", "a terminal opens in the trash", W, ".terminal => if (!self.underTrash()) self.terminal(null)", ".terminal => self.terminal(null)"),
+    m("terminal-safe", "a terminal gets a folder's name as it is shown", W, "self.host.vt.terminal(self.host.ctx, path)", "self.host.vt.terminal(self.host.ctx, names.safe(self.read_buf, path))"),
+    m("terminal-silent", "a terminal that does not open is not told of", W, "            self.tell(\"Terminal did not open\", path, if (e == error.NoTools) \"The terminal program is missing.\" else jobs.explain(&b, e, \"\"));\n", "            _ = &b;\n            if (e == error.OutOfMemory) return;\n"),
+    m("terminal-file", "a file's menu offers a terminal", W, "n == 1 and isFolder(self.list.entries[i])", "n == 1 and i < self.list.entries.len"),
+    m("menu-keeps", "what is selected stays so for a menu on the empty part", R, "                    } else self.none();\n                    self.cb.menu", "                    }\n                    self.cb.menu"),
     m("bad-name", "a name that will not do is used", W, "if (names.wrong(text)) |bad| return self.tell(\"That name will not do\", text, names.why(bad));", ""),
     m("bad-offered", "a name that cannot be typed is offered", W, "if (names.wrong(text) == null) text else \"\"", "text"),
     m("close-leaves", "closing the window leaves the job alone", W, "        if (self.busy) self.host.vt.stop(self.host.ctx);\n        self.quit", "        self.quit"),
@@ -87,7 +106,7 @@ MUTATIONS = [
     m("failure-silent", "what went wrong is not told", W, "        if (self.failures == 0) return;\n", "        if (self.failures == 0 or self.failures > 0) return;\n"),
     m("failure-raw", "the name in a failure is not made safe", W, "names.safe(&s, text), 250, b)", "std.fmt.bufPrint(&s, \"{s}\", .{text}) catch \"\", 250, b)"),
     m("stale-reader", "scrolling a text repaints nothing", W, "        self.reader.node.ui = &self.ui;\n"),
-    m("button-keeps", "a button that was clicked keeps the keys", W, "        if (self.ui.n_overlays == 0 and self.naming == .none) self.ui.setFocus(self.kids[1]);\n", "        _ = self;\n"),
+    m("button-keeps", "a button that was clicked keeps the keys", W, "        if (self.ui.n_overlays == 0 and self.naming == .none and !self.typing_address) self.ui.setFocus(self.kids[1]);\n", "        _ = self;\n"),
     m("jumps-up", "what goes leaves the first selected", W, "const place = if (same) self.list.cursor else 0;", "const place = if (same) self.list.cursor * 0 else 0;"),
     m("stays-reading", "keys change files while a text is shown", W, "            if (k.sym != sym.escape and k.sym != sym.backspace) return false;\n            self.closeReader();\n            return true;\n", "            if (k.sym == sym.escape or k.sym == sym.backspace) {\n                self.closeReader();\n                return true;\n            }\n"),
 ]

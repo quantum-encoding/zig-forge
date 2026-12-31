@@ -4,7 +4,7 @@ A Zig parser for exchange market-data WebSocket feeds: a zero-dependency C-ABI
 static library (`market_data_core`) plus a higher-level Zig module that reads
 JSON price/quantity/field values and maintains a fixed-size order book.
 
-## What actually works today
+## What it has
 
 - **JSON field parser** (`src/parsers/json_parser.zig`) — scans JSON structural
   characters with `@Vector` (SIMD) chunks, finds fields by key, and parses
@@ -13,20 +13,17 @@ JSON price/quantity/field values and maintains a fixed-size order book.
 - **Order book** (`src/orderbook/book.zig`) — top 100 levels per side, stored in
   cache-line-aligned (`align(64)`) arrays, with binary-search insertion and
   mid-price / spread helpers. Single-threaded: the update path uses no locks or
-  atomics, so it is **not** safe for concurrent mutation despite the historical
-  "lock-free" comment in the source.
+  atomics,atomics, so it is **not** safe for concurrent mutation.
 - **C ABI / FFI** (`src/market_data_core.zig`) — `mdc_*` exports for parser,
   price/quantity parsing, and order-book operations. Zero external dependencies.
   Cross-compiles to Android ARM64 (`zig build android`).
 - **Coinbase protocol module** (`src/protocols/coinbase.zig`) — message-type
   scaffolding; compiles and is covered by the test step.
 
-## Not yet working
+## Limits
 
-- **Binance protocol module** (`src/protocols/binance.zig`) and the **SBE binary
-  decoder** (`src/parsers/sbe_parser.zig`) currently **do not compile** (API
-  drift against Zig 0.16) and are excluded from `zig build test`. Do not rely on
-  them until fixed.
+- The **Binance** messages (`src/protocols/binance.zig`) are run by `zig build example` only, and
+  the **SBE** decoder (`src/parsers/sbe_parser.zig`) by nothing: `zig build test` covers neither.
 - FIX protocol, multi-threading, and shared-memory order books are unimplemented.
 
 ## Build
@@ -66,9 +63,9 @@ pub fn main() !void {
 ```
 src/market_data_core.zig       C-ABI FFI surface (mdc_*)
 src/parsers/json_parser.zig    SIMD-assisted JSON field/number parser
-src/parsers/sbe_parser.zig     SBE binary decoder (does not compile yet)
+src/parsers/sbe_parser.zig     SBE binary decoder (not tested)
 src/orderbook/book.zig         fixed top-100 order book
-src/protocols/binance.zig      Binance depth/trade (does not compile yet)
+src/protocols/binance.zig      Binance depth/trade (example only)
 src/protocols/coinbase.zig     Coinbase message scaffolding
 src/benchmarks/main_bench.zig  local micro-benchmarks
 include/                       C header for the FFI library

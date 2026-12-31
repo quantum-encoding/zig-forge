@@ -208,5 +208,17 @@
   "what": "connection kept after an error",
   "old": "            self.drop();\n            return err;",
   "new": "            return err;"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "no end to waiting",
+  "old": "if (self.timeout_ms == 0)",
+  "new": "if (true)"
+ },
+ {
+  "file": "src/client.zig",
+  "what": "connect has no time limit",
+  "old": "return self.within(connectNow, .{ self, url });",
+  "new": "return self.connectNow(url);"
  }
 ]

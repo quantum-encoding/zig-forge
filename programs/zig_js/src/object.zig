@@ -376,6 +376,9 @@ pub const Data = union(enum) {
     /// Iterator helper objects and `Iterator.from` wrappers.
     helper: *Helper,
     for_in: *ForIn,
+    intl: *@import("intl/common.zig").Box,
+    /// What `Intl.Segmenter.segment` returns, and the iterators over it.
+    segments: struct { string: *String, by: @import("intl/words.zig").Segmenter.By, iterator: bool = false, at: u32 = 0 },
     host: Host,
 };
 
@@ -1157,6 +1160,8 @@ pub const Object = struct {
             .array_iter => |i| if (i.target) |x| h.visit(&x.cell),
             .map_iter => |i| if (i.target) |x| h.visit(&x.cell),
             .string_iter => |i| h.visit(&i.string.cell),
+            .segments => |i| h.visit(&i.string.cell),
+            .intl => |x| if (x.bound) |f| h.visit(&f.cell),
             .regexp_iter => |i| {
                 h.visit(&i.regexp.cell);
                 h.visit(&i.string.cell);
@@ -1232,7 +1237,7 @@ pub const Object = struct {
                 gpa.destroy(f);
             },
             .host => |h| if (h.tag.finalize) |f| f(h.ptr),
-            inline .typed_array, .data_view, .regexp_iter, .helper => |p| gpa.destroy(p),
+            inline .typed_array, .data_view, .regexp_iter, .helper, .intl => |p| gpa.destroy(p),
             else => {},
         }
     }

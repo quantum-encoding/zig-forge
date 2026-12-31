@@ -7,18 +7,15 @@ error correction over GF(256), multi-block interleaving, all 8 mask patterns wit
 selection, and three renderers (raw RGB, path-merged SVG, uncompressed PNG). It ships as a
 C-ABI static/dynamic library, a WASM module, a CLI, and an in-tree Rust `-sys` crate.
 
-## Direction and naming
+## Scope
 
-This library is **encode-only**. Per `zig-forge/CLAUDE.md` rule 2 the directory name reads
-bidirectional, but the C header, this README, and the `zigqr_*` symbol prefix all describe a
-generator. There is no decoder in this tree; verification against external decoders (zbar, segno)
-is done in the test/audit process, not at runtime.
+This library is **encode-only**; there is no decoder here.
 
 ## Build
 
 ```sh
 zig build                 # static lib (zigqr), shared lib (zigqr_shared), CLI (zigqr)
-zig build test            # unit + external-anchor tests (see below)
+zig build test            # unit tests and those against the standard
 zig build cross           # 7 cross targets (macOS arm64/x86_64, Windows, Linux, iOS, Android)
 zig build wasm            # wasm32-freestanding ReleaseSmall module
 zig build gen-header      # regenerate include/zigqr.h from src/ffi.zig
@@ -44,10 +41,9 @@ Any change to the exported symbol names, signatures, out-params, the RGB 8-byte 
 or free semantics is FFI-breaking and must be updated in lockstep across `src/ffi.zig`,
 `include/zigqr.h`, and `zigqr-sys/src/bindings.rs`.
 
-## Correctness / promotion status
+## Tests
 
-This library is **not** on the `zig-forge/CLAUDE.md` canonical promoted list. It handles
-payment URIs (there is a `bitcoin:` test), so it is money-adjacent and held to the golden rule.
+This library is unaudited. Scan a code before you print or pay with it.
 
 Externally-anchored tests (inputs and expected outputs from the standard, not this
 implementation) live in `src/qrcode.zig`:
@@ -57,8 +53,3 @@ implementation) live in `src/qrcode.zig`:
   codewords (`A5 24 D4 C1 ED 36 C7 87 2C 55`).
 - All 32 format-information bit strings from ISO/IEC 18004 Table C.1.
 - The Adler-32 "Wikipedia" known-answer test in `src/png.zig`.
-
-Generated symbols are additionally verified end-to-end by decoding them with an external
-decoder (zbar) during audit. These anchors caught two ship-blocking bugs that pure round-trip
-tests missed (a reversed Reed-Solomon generator polynomial and a broken format-information
-BCH/EC-level mapping) — both made every produced symbol undecodable.

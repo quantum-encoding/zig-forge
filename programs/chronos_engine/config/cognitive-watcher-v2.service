@@ -7,7 +7,7 @@ Requires=chronosd-cognitive.service
 
 [Service]
 Type=simple
-WorkingDirectory=/home/founder/github_public/guardian-shield/src/chronos-engine
+WorkingDirectory=/var/lib/cognitive-watcher
 ExecStart=/usr/local/bin/cognitive-watcher
 Restart=on-failure
 RestartSec=5s
@@ -17,7 +17,7 @@ NoNewPrivileges=false
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/sys/fs/bpf /home/founder/github_public/guardian-shield/src/chronos-engine
+ReadWritePaths=/sys/fs/bpf /var/lib/cognitive-watcher
 
 # Capabilities needed for eBPF
 AmbientCapabilities=CAP_BPF CAP_PERFMON CAP_NET_ADMIN CAP_SYS_ADMIN

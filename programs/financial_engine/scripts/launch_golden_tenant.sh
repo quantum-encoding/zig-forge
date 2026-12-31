@@ -7,7 +7,7 @@ echo "🏛️ OPERATION MIDAS TOUCH: Launching the Golden Tenant..."
 export APCA_API_KEY_ID="${ALPACA_API_KEY:?"Set ALPACA_API_KEY"}"
 export APCA_API_SECRET_KEY="${ALPACA_API_SECRET:?"Set ALPACA_API_SECRET"}"
 export APCA_API_BASE_URL="https://paper-api.alpaca.markets"
-export LD_LIBRARY_PATH="/home/rich/productions/zig-financial-engine/go-bridge:$LD_LIBRARY_PATH"
+export LD_LIBRARY_PATH="${GO_BRIDGE_DIR:-go-bridge}:$LD_LIBRARY_PATH"
 
 # Build if needed
 echo "⚙️ Building the Nanosecond Predator..."

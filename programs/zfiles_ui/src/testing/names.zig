@@ -43,8 +43,40 @@ test "names: what does not show is spelled out, and no two names look the same" 
         var it = (try std.unicode.Utf8View.init(s)).iterator();
         while (it.nextCodepoint()) |cp| try expect(cp >= 0x20 and !(cp >= 0x7f and cp < 0xa0) and !(cp >= 0x2028 and cp <= 0x202e));
         const got = try seen.getOrPut(a, try a.dupe(u8, s));
+        if (std.mem.indexOfScalar(u8, name, 0) == null) {
+            var back: [names.max]u8 = undefined;
+            try eq(name, names.unsafe(&back, s).?);
+        }
         if (got.found_existing) try eq(got.value_ptr.*, name) else got.value_ptr.* = try a.dupe(u8, name);
     }
+}
+
+test "names: one that is typed spells what does not show; what spells nothing is no name" {
+    const Case = struct { []const u8, ?[]const u8 };
+    for ([_]Case{
+        .{ "", "" },
+        .{ "a\\b", "a\\b" },
+        .{ "a\\\\b", "a\\b" },
+        .{ "a\\x0Ab", "a\nb" },
+        .{ "a\\x0ab\\u{202E}", "a\nb\u{202e}" },
+        .{ "a\\\\x0A", "a\\x0A" },
+        .{ "\\x00", null },
+        .{ "\\u{0}", null },
+        .{ "\\x1", null },
+        .{ "\\xZZ", null },
+        .{ "\\u{}", null },
+        .{ "\\u{D800}", null },
+        .{ "\\u{110000}", null },
+        .{ "\\u202E", null },
+        .{ "\\x41\\n", null },
+        .{ "\\x41\\", null },
+    }) |c| {
+        var b: [16]u8 = undefined;
+        const got = names.unsafe(&b, c[0]);
+        if (c[1]) |want| try eq(want, got.?) else try expect(got == null);
+    }
+    var short: [3]u8 = undefined;
+    for ([_][]const u8{ "abcd", "\\x41bcd", "ab\\u{20AC}" }) |t| try expect(names.unsafe(&short, t) == null);
 }
 
 test "names: a new one is refused if it cannot be, or would not show" {

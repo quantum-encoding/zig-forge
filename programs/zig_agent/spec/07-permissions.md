@@ -1023,7 +1023,7 @@ error lines start `ESC[31merror:ESC[0m `; goldens should strip ANSI):
 
 ## 7. Sources (reviewer only)
 
-Rust at `3ff2cfd4`, `~/work/baton_group/rust_agent`.
+Rust at `3ff2cfd4`, `rust_agent`.
 
 - 1.1–1.3: `crates/agent-core/src/agent_loop.rs:2794-3238` (classification pass; `stage_card`
   3112-3118; card-less deny 3125-3163; `ActionStaged` 3194; auto run 3240-3442; `Done` 3445-3457);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Damaged logs and full disks, checked by a second reading of README.md's "File format".
+"""Damaged logs and full disks, checked by a second reading of docs/FORMAT.md.
 
     zig build -Doptimize=safe && python3 -I tools/fuzz_damage.py zig-out/bin [seconds] [seed]
     sudo python3 -I tools/fuzz_damage.py zig-out/bin [seconds] [seed] full

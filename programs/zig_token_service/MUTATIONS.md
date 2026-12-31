@@ -42,3 +42,4 @@ time, and runs `zig build test`. Run on 26 December 2026, Zig 0.17.0-p2, Debug, 
 | `wasm_ffi` | `if (diff != 0) { => if (false) {` | verify_token: tampered signature is rejected; verify_token: wrong secret is rejected |
 | `wasm_ffi` | `if (expected_len != provided_sig.len) { => if (false) {` | verify_token: a signature of another length |
 | `wasm_ffi` | `fn refuse(code: i32) i32 {\n    g_error_code = code;\n    g_result_len = 0; => fn refuse(code: i32) i32 {\n    g_error_code = code;` | verify_token: claims count where RFC 7519 has them |
+| `lib` | `try self.revocation_filter.unionWith(&other); => self.revocation_filter.clear();\n        try self.revocation_filter.unionWith(&other);` | revoked tokens stay so after a restart |
