@@ -17,7 +17,7 @@ run on that system. A pass says that the step ran, not that the program is audit
 | `duck_agent_scribe` | `duckagent-scribe` keeps a record of coding agents that you start | pass | 11/11 | pass |  |  |  |
 | `duck_cache_scribe` | A daemon that watches one git repository and commits what changes, by itself; after every fifth commit it pushes | pass | 2/2 |  | pass | 2/2 |  |
 | `electrum_ffi` | A C-ABI static library of Electrum wallet-protocol helpers — scripthash computation, JSON-RPC 2.0 request framing, and response parsing — … | pass | 63/63 |  |  |  |  |
-| `financial_engine` | Parts of a trading system in Zig | pass | 39/39 | pass |  |  |  |
+| `financial_engine` | Parts of a trading system in Zig | pass | 56/56 | pass |  |  |  |
 | `gcp_auth` | Pure-Zig Google Cloud OAuth2 authentication library | pass | 49/49 |  |  |  |  |
 | `graphics_lab` | Four pieces that show what Zig can do with a picture, each a program with one window | pass | 16/16 |  | pass | 16/16 |  |
 | `guardian_shield` | Guardian Shield v9 keeps AI coding agents and the build tools they start away from the files you name | pass | 35/35 |  |  |  |  |
@@ -168,4 +168,4 @@ run on that system. A pass says that the step ran, not that the program is audit
 - `chronos-installer`
 - `cross-bin`
 
-Results from 7 commits: 2a0feafc, 98479f62, c1d74e1e, cc6c609d, ceb4832f, d4ced104, fbbe4b72.
+Results from 7 commits: 2a0feafc, 98479f62, b2804e8d, c1d74e1e, cc6c609d, d4ced104, fbbe4b72.
