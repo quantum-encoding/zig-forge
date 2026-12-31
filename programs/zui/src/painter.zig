@@ -11,6 +11,9 @@ const Ui = @import("ui.zig").Ui;
 
 pub const FontKind = enum(u1) { ui, mono };
 
+/// Of one text; the rest of it is not drawn.
+pub const max_glyphs = 256;
+
 pub const Painter = struct {
     canvas: zr.Canvas,
     ui: *Ui,
@@ -56,7 +59,7 @@ pub const Painter = struct {
     pub fn text(p: Painter, x: f32, baseline: i32, s: []const u8, kind: FontKind, size: f32, c: Pixel) void {
         const ui = p.ui;
         const face = ui.face(kind, size);
-        var out: [256]zfont.text.Positioned = undefined;
+        var out: [max_glyphs]zfont.text.Positioned = undefined;
         const sc: f32 = @floatFromInt(ui.scale);
         const l = zfont.text.layout(face, s, x * sc, &out);
         const by = baseline * @as(i32, ui.scale);

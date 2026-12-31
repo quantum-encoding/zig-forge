@@ -20,6 +20,7 @@ const Painter = @import("painter.zig").Painter;
 const FontKind = @import("painter.zig").FontKind;
 const layout_mod = @import("layout.zig");
 const Edit = @import("edit.zig").Edit;
+const View = @import("describe.zig").View;
 
 fn isActivate(e: Event) bool {
     return e == .key and (e.key.sym == sym.@"return" or e.key.sym == sym.kp_enter or e.key.sym == sym.space);
@@ -28,6 +29,13 @@ fn isActivate(e: Event) bool {
 fn inside(n: *const Node, x: f32, y: f32) bool {
     return x >= @as(f32, @floatFromInt(n.bounds.x)) and y >= @as(f32, @floatFromInt(n.bounds.y)) and
         x < @as(f32, @floatFromInt(n.bounds.right())) and y < @as(f32, @floatFromInt(n.bounds.bottom()));
+}
+
+/// The label of a button at `b`.
+fn centred(v: View, b: Rect, label: []const u8) @import("describe.zig").Text {
+    const px = v.ui.theme.font_size;
+    const w = v.ui.textWidth(.ui, px, label);
+    return v.within(b).line(.ui, px, label, @as(f32, @floatFromInt(b.x)) + @round((@as(f32, @floatFromInt(b.w)) - w) / 2));
 }
 
 // ---- box ------------------------------------------------------------------------------
@@ -128,6 +136,11 @@ pub const Label = struct {
         p.text(@floatFromInt(b.x), p.ui.baseline(self.font, s, b), self.text, self.font, s, self.ink orelse p.ui.theme.ink);
     }
 
+    pub fn describe(self: *Label, v: View) View {
+        const b = self.node.bounds;
+        return v.add(.{ .role = .text, .at = b, .name = v.line(self.font, self.fontSize(v.ui), self.text, @floatFromInt(b.x)) });
+    }
+
     pub fn setText(self: *Label, t: []const u8) void {
         self.text = t;
         self.node.invalidate();
@@ -163,6 +176,11 @@ pub const Button = struct {
             .w = @as(u32, @intFromFloat(@ceil(ui.textWidth(.ui, ui.theme.font_size, self.label)))) + 3 * pad,
             .h = ui.lineHeight(.ui, ui.theme.font_size) + pad + pad / 2,
         };
+    }
+
+    pub fn describe(self: *Button, v: View) View {
+        const b = self.node.bounds;
+        return v.add(.{ .role = .button, .at = b, .name = centred(v, b, self.label), .focused = self.node.focused });
     }
 
     fn click(self: *Button, ui: *Ui) void {
@@ -228,6 +246,9 @@ pub const TextField = struct {
     placeholder: []const u8 = "",
     /// Show a bullet per character instead of the text.
     password: bool = false,
+    /// It holds a password, a key or a token: `describe` gives neither the text nor its length. A field with `password`
+    /// does not need it, but one that can show its password for a while does.
+    secret: bool = false,
     on_submit: ?Callback = null,
     submits: u32 = 0,
     /// Logical pixels the text is scrolled left to keep the cursor in view.
@@ -274,6 +295,22 @@ pub const TextField = struct {
         const n = @min(std.unicode.utf8CountCodepoints(self.edit.text()) catch 0, buf.len / bullet.len);
         for (0..n) |i| @memcpy(buf[i * bullet.len ..][0..bullet.len], bullet);
         return buf[0 .. n * bullet.len];
+    }
+
+    /// Its name is the placeholder, also while a text is there instead: it is the program's word for the field, and that it
+    /// is missing would tell that a secret is not empty.
+    pub fn describe(self: *TextField, v: View) View {
+        const pad = v.ui.theme.padding;
+        const inner = self.node.bounds.inset(@intCast(pad));
+        const secret = self.password or self.secret;
+        return v.add(.{
+            .role = .field,
+            .at = self.node.bounds,
+            .name = .{ .text = self.placeholder },
+            .value = if (secret) .{} else v.within(inner).line(.ui, v.ui.theme.font_size, self.edit.text(), @as(f32, @floatFromInt(inner.x)) - self.scroll),
+            .focused = self.node.focused,
+            .secret = secret,
+        });
     }
 
     pub fn measure(_: *TextField, ui: *Ui) Size {
@@ -443,6 +480,21 @@ pub const List = struct {
         return .{ .w = 160, .h = @intCast(@min(self.items.len, 8) * rowHeight(ui)) };
     }
 
+    pub fn describe(self: *List, v: View) View {
+        const t = v.ui.theme;
+        const b = self.node.bounds;
+        const rh: i32 = @intCast(rowHeight(v.ui));
+        const rows = v.add(.{ .role = .list, .at = b, .focused = self.node.focused }).within(b.inset(1));
+        var i = self.top;
+        var y = b.y + 1;
+        while (i < self.items.len and y < b.bottom()) : (i += 1) {
+            const at = Rect.init(b.x + 1, y, b.w - 2, rh);
+            _ = rows.add(.{ .role = .row, .at = at, .name = rows.line(.ui, t.font_size, self.items[i], @floatFromInt(at.x + @as(i32, t.padding))), .chosen = self.selected == i });
+            y += rh;
+        }
+        return rows;
+    }
+
     /// Select `i` (clamped) and scroll it into view.
     pub fn select(self: *List, ui: *Ui, i: usize) void {
         if (self.items.len == 0) return;
@@ -607,6 +659,17 @@ pub const Menu = struct {
         return ui.lineHeight(.ui, ui.theme.font_size) + 10;
     }
 
+    pub fn describe(self: *Menu, v: View) View {
+        const b = self.node.bounds;
+        const rh: i32 = @intCast(rowHeight(v.ui));
+        const rows = v.add(.{ .role = .menu, .at = b, .focused = self.node.focused });
+        for (self.items, 0..) |it, i| {
+            const at = Rect.init(b.x + 4, b.y + 4 + @as(i32, @intCast(i)) * rh, b.w - 8, rh);
+            _ = rows.add(.{ .role = .menu_item, .at = at, .name = rows.within(at).line(.ui, v.ui.theme.font_size, it.label, @floatFromInt(at.x + @as(i32, v.ui.theme.padding))), .disabled = !it.enabled, .chosen = self.highlight == i });
+        }
+        return rows;
+    }
+
     /// Show the menu with its lower left corner at (`x`, `bottom`), kept inside the window.
     pub fn openAbove(self: *Menu, ui: *Ui, x: i32, bottom: i32) void {
         self.open(ui, x, bottom - @as(i32, @intCast(self.items.len * rowHeight(ui) + 8)));
@@ -766,6 +829,30 @@ pub const Dialog = struct {
             x -= @as(i32, t.padding);
         }
         return .{};
+    }
+
+    pub fn describe(self: *Dialog, v: View) View {
+        const t = v.ui.theme;
+        const pad: i32 = @as(i32, t.padding) * 2;
+        const title = v.line(.ui, t.font_size + 3, self.title, @floatFromInt(self.card.x + pad));
+        const card = v.add(.{ .role = .dialog, .at = self.card, .name = title, .focused = self.node.focused });
+        const top: i32 = self.card.y + pad + @as(i32, @intCast(v.ui.lineHeight(.ui, t.font_size + 3))) + 6;
+        var lines: [6]zfont.text.Line = undefined;
+        const width = self.card.w - 2 * pad;
+        const n = zfont.text.wrap(v.ui.logicalFace(.ui, t.font_size), self.message, @floatFromInt(@max(1, width)), &lines);
+        if (n != 0) {
+            const shown = self.message[0..lines[n - 1].end];
+            _ = card.add(.{
+                .role = .text,
+                .at = Rect.init(self.card.x + pad, top, width, @intCast(n * v.ui.lineHeight(.ui, t.font_size))),
+                .name = .{ .text = shown, .cut = shown.len != self.message.len },
+            });
+        }
+        for (self.buttons, 0..) |label, i| {
+            const at = self.buttonRect(v.ui, i);
+            _ = card.add(.{ .role = .button, .at = at, .name = centred(v, at, label), .focused = self.focused_button == i });
+        }
+        return card;
     }
 
     fn answer(self: *Dialog, ui: *Ui, i: usize) void {

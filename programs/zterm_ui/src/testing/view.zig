@@ -67,6 +67,28 @@ const T = struct {
     }
 };
 
+test "describe: the lines that can be read, and neither what is hidden nor what has scrolled away" {
+    var t: T = undefined;
+    try t.init(20, 4);
+    defer t.deinit();
+    const S = struct {
+        var memory: [zui.elements.size]u8 align(8) = @splat(0);
+    };
+    try t.lines(0, 6);
+    // Hidden, and black on black.
+    t.win.view.feed("a\x1b[8mxyzzy\x1b[0mb\x1b[38;2;1;2;3;48;2;1;2;3mplugh\x1b[0mc \u{4e2d}");
+    zui.describe.window(&t.win.ui, &S.memory);
+    const r = try zui.elements.Reader.init(&S.memory);
+    try testing.expectEqual(5, r.count);
+    try expect((try r.get(0, t.s.width, t.s.height)).role == .terminal);
+    for ([_][]const u8{ "line 3", "line 4", "line 5", "a     b     c \u{4e2d}" }, 1..) |want, i| {
+        const e = try r.get(@intCast(i), t.s.width, t.s.height);
+        try expect(e.role == .line and e.parent.? == 0);
+        try testing.expectEqualStrings(want, e.value);
+    }
+    for ([_][]const u8{ "xyzzy", "plugh", "line 2" }) |no| try expect(std.mem.indexOf(u8, &S.memory, no) == null);
+}
+
 test "keys reach the program, Tab too, and the terminal's answers do" {
     var t: T = undefined;
     try t.init(40, 10);

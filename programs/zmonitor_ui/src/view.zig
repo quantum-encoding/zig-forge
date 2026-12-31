@@ -246,6 +246,37 @@ pub const View = struct {
         return if (n == 0) null else sum / n / 1000;
     }
 
+    /// The parts by their titles, and the newest number of each processor. The curves are not told.
+    pub fn describe(self: *View, v: zui.describe.View) zui.describe.View {
+        var buf: [most_parts]Part = undefined;
+        for (self.parts(&buf)) |x| {
+            var safe: [names.max_shown]u8 = undefined;
+            var name: [16]u8 = undefined;
+            var value: [16]u8 = undefined;
+            const title: []const u8 = switch (x.kind) {
+                .back => continue,
+                .total => "CPUs",
+                .cpu => std.fmt.bufPrint(&name, "CPU {d}", .{x.i}) catch "",
+                .memory => "Memory",
+                .disks => "Disks",
+                .network => "Network",
+                .heat => "Temperature",
+                .busiest => "Busiest programs",
+                .largest => "Most memory",
+                .disk => names.safe(&safe, self.past.disks.all[x.i].name()),
+                .card => names.safe(&safe, self.past.cards.all[x.i].name()),
+                .space => "Space on the system's disk",
+            };
+            const load = switch (x.kind) {
+                .total => self.past.all.last(),
+                .cpu => self.past.cpus[x.i].busy.last(),
+                else => null,
+            };
+            _ = v.add(.{ .role = .text, .at = x.r, .name = .{ .text = title }, .value = .{ .text = if (load) |l| std.fmt.bufPrint(&value, "{d:.0} %", .{l}) catch "" else "" } });
+        }
+        return v;
+    }
+
     pub fn paint(self: *View, p: *zui.Painter) void {
         var buf: [most_parts]Part = undefined;
         for (self.parts(&buf)) |x| if (p.visible(x.r)) self.part(p, x);

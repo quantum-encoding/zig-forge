@@ -536,6 +536,34 @@ pub const View = struct {
         return first[0..t.grid.cols];
     }
 
+    /// The lines as they can be read: what is hidden, or has the colour of its ground, is a space.
+    pub fn describe(v: *View, d: zui.describe.View) zui.describe.View {
+        const inner = d.add(.{ .role = .terminal, .at = v.node.bounds, .focused = v.node.focused });
+        for (0..v.term.grid.rows) |row| {
+            var buf: [zui.elements.max_value + 4]u8 = undefined;
+            defer std.crypto.secureZero(u8, &buf);
+            var n: usize = 0;
+            var cut = false;
+            for (v.line(row)) |*c| {
+                // The right half of a wide character.
+                if (c.width == 0) continue;
+                const ink = v.colors(c);
+                const char: u21 = if (c.attrs.invisible or ink.fg == ink.bg or c.char <= ' ') ' ' else c.char;
+                if (n + 4 > buf.len) {
+                    cut = true;
+                    break;
+                }
+                n += std.unicode.utf8Encode(char, buf[n..]) catch blk: {
+                    buf[n] = '?';
+                    break :blk 1;
+                };
+            }
+            const text = std.mem.trimEnd(u8, buf[0..n], " ");
+            if (text.len != 0) _ = inner.add(.{ .role = .line, .at = v.rowRect(row), .value = .{ .text = text, .cut = cut } });
+        }
+        return inner;
+    }
+
     pub fn paint(v: *View, p: *zui.Painter) void {
         const b = v.node.bounds;
         p.fill(b, rgb(v.theme.bg));

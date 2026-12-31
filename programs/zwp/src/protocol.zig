@@ -9,8 +9,8 @@ const std = @import("std");
 /// lower of the two in `welcome`, and refuses a client below `version_min`.
 pub const version_min: u32 = 1;
 /// 2 adds `close` and `ack_close`; 3 the panel's messages; 4 the panel's
-/// `panel_launch` and `panel_menu`; 5 `launch`.
-pub const version_max: u32 = 5;
+/// `panel_launch` and `panel_menu`; 5 `launch`; 6 `describe`.
+pub const version_max: u32 = 6;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -79,6 +79,7 @@ pub const EventOp = enum(u16) {
     panel_window = 0x8011,
     panel_window_gone = 0x8012,
     panel_menu = 0x8013,
+    describe = 0x8014,
 };
 
 pub fn requestOp(v: u16) ?RequestOp {
@@ -90,7 +91,7 @@ pub fn requestOp(v: u16) ?RequestOp {
 
 pub fn eventOp(v: u16) ?EventOp {
     return switch (v) {
-        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.panel_menu) => @enumFromInt(v),
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.describe) => @enumFromInt(v),
         else => null,
     };
 }
@@ -111,6 +112,7 @@ pub fn eventSince(op: EventOp) u32 {
         .close => 2,
         .panel_window, .panel_window_gone => 3,
         .panel_menu => 4,
+        .describe => 6,
         else => 1,
     };
 }
@@ -125,7 +127,7 @@ pub fn requestFds(op: RequestOp) u16 {
 
 pub fn eventFds(op: EventOp) u16 {
     return switch (op) {
-        .clipboard_send => 1,
+        .clipboard_send, .describe => 1,
         else => 0,
     };
 }
@@ -143,7 +145,7 @@ pub fn eventTarget(op: EventOp) ObjectKind {
     return switch (op) {
         .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone, .panel_menu => .connection,
         .buffer_release => .buffer,
-        .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close => .window,
+        .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close, .describe => .window,
     };
 }
 
@@ -302,6 +304,9 @@ pub const Event = union(EventOp) {
     panel_window_gone: PanelWindowGone,
     /// The user pressed the key for the panel's menu.
     panel_menu: Serial,
+    /// The process that runs the server asks what this window shows: the client writes it into the
+    /// memory whose descriptor comes with this, as `zui.describe` has it. No client can ask for it.
+    describe: void,
 };
 
 test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
@@ -316,5 +321,5 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0016));
-    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8014));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8015));
 }

@@ -7,7 +7,7 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red.
+Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red. The two `describe-` rows were added and run that day.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -38,3 +38,5 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 27 mutations, 27 red.
 | `scale-low` | a scale leaves no room from top to bottom | a scale leaves room on the screen, whatever is asked for |
 | `zone-west` | west of Greenwich is east | time: another day by the zone, west of Greenwich, and a clock that was never set |
 | `used-free` | the bar shows what is free | goldens: each page, and a setting that was not saved; pages: by keys and by clicks, and what each says |
+| `describe-below` | a line is said to be where the first one is | describe: the open page as it is shown, and what is set |
+| `describe-set` | all of a few are said to be set | describe: the open page as it is shown, and what is set |

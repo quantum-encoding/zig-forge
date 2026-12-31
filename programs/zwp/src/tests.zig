@@ -162,6 +162,7 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
         } },
         .panel_window_gone => .{ .panel_window_gone = .{ .window = rng.int(u32) } },
         .panel_menu => .{ .panel_menu = .{ .serial = rng.int(u32) } },
+        .describe => .describe,
     };
 }
 
@@ -170,7 +171,7 @@ fn anyRequestOp(rng: std.Random) p.RequestOp {
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_menu)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.describe)));
 }
 
 // ---- property: round trip ----

@@ -74,6 +74,21 @@ pub const Tabs = struct {
         return true;
     }
 
+    pub fn describe(self: *Tabs, v: zui.describe.View) zui.describe.View {
+        for (titles, 0..) |title, i| {
+            const r = self.place(v.ui, i);
+            const chosen = i == @backingInt(self.page);
+            _ = v.add(.{
+                .role = .tab,
+                .at = r,
+                .name = v.line(.ui, v.ui.theme.font_size, title, @floatFromInt(r.x + 30)),
+                .chosen = chosen,
+                .focused = chosen and self.node.focused,
+            });
+        }
+        return v;
+    }
+
     pub fn paint(self: *Tabs, p: *zui.Painter) void {
         const t = p.ui.theme;
         const px = t.font_size;

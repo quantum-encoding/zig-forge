@@ -207,3 +207,4 @@ looked. All are red.
 | `list-area-end` | the list stays where it was when the panel goes | the panel comes while the list is there: the list is drawn where it belongs now, and nowhere else |
 | `switch-gone` | a window that goes stays in the list | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen |
 | `bar-half-character` | a title is cut inside a character | bar: a title too long for its button ends in an ellipsis, after a whole character |
+| `describe-hidden` | a minimised window tells what it would show | describe: only a client whose version has it, and a window that shows something |

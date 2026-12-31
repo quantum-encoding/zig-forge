@@ -1524,6 +1524,97 @@ test "activate: the number of a window that has ended is no other window's" {
     for (comp.stack.items) |w| try expect(w == c.win(1) or w.number != n);
 }
 
+test "describe: a program writes what its window shows, and nobody waits for it" {
+    const zui = @import("zui");
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var notes: @import("zcomp_demo").Notes = undefined;
+    try notes.init(testing.allocator);
+    defer notes.deinit();
+    const quit = false;
+    const g = try w.launch(&notes.ui, notes.options(), &quit);
+    const number = g.client.windows.get(1).?.number;
+    const fds = w.plat.openFds();
+
+    const f = try w.plat.file(zui.elements.size);
+    const h: *const zui.elements.Header = @ptrCast(f.bytes);
+    try expect(w.comp.describe(number, try w.plat.fdFor(f)));
+    // The compositor has sent it on, and that is all it does.
+    try expectEqual(.asked, h.state);
+    try w.run();
+    const r = try zui.elements.Reader.init(f.bytes[0..zui.elements.size]);
+    var found = false;
+    for (0..r.count) |i| {
+        const e = try r.get(@intCast(i), 360, 260);
+        found = found or (e.role == .field and std.mem.eql(u8, e.name, "New note"));
+    }
+    try expect(found);
+    // Memory that can still shrink, or of another size, is left alone.
+    for ([_]bool{ true, false }) |sealed| {
+        const bad = try w.plat.file(if (sealed) 4096 else zui.elements.size);
+        bad.sealed = sealed;
+        try expect(w.comp.describe(number, try w.plat.fdFor(bad)));
+        try w.run();
+        try expectEqual(0, std.mem.bytesToValue(u32, bad.bytes[0..4]));
+        try expect(!g.exited);
+    }
+    try expect(!w.comp.describe(99999, try w.plat.fdFor(f)));
+    try expectEqual(fds, w.plat.openFds());
+
+    // While a frame is on its way what changed is not drawn, and not told: only after it is.
+    // Two who ask are both answered.
+    const one = try w.plat.file(zui.elements.size);
+    const two = try w.plat.file(zui.elements.size);
+    try expect(notes.ui.dirty.isEmpty());
+    g.app.frame_pending = true;
+    notes.ui.relayout();
+    for ([_]@TypeOf(one){ one, two }) |x| try expect(w.comp.describe(number, try w.plat.fdFor(x)));
+    try g.app.turn();
+    for ([_]@TypeOf(one){ one, two }) |x| try expectEqual(0, std.mem.bytesToValue(u32, x.bytes[0..4]));
+    g.app.frame_pending = false;
+    try w.run();
+    for ([_]@TypeOf(one){ one, two }) |x| _ = try zui.elements.Reader.init(x.bytes[0..zui.elements.size]);
+    // More than are kept at once: closed, not lost.
+    g.app.frame_pending = true;
+    notes.ui.relayout();
+    for (0..6) |_| try expect(w.comp.describe(number, try w.plat.fdFor(one)));
+    try g.app.turn();
+    g.app.frame_pending = false;
+    try w.run();
+    try expectEqual(fds, w.plat.openFds());
+}
+
+test "describe: only a client whose version has it, and a window that shows something" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const f = try w.plat.file(4096);
+    for ([_]u32{ 5, 6 }) |version| {
+        const c = try w.connect();
+        try c.send(0, .{ .hello = .{ .protocol_version = version, .client_name = "x" } });
+        try c.send(0, .{ .window_create = .{ .new_id = 9 } });
+        try expect(!w.comp.describe(c.win(9).number, try w.plat.fdFor(f)));
+        const win = try c.window(1, 40, 40, red);
+        try expectEqual(version == 6, win.tells());
+        try expectEqual(version == 6, w.comp.describe(win.number, try w.plat.fdFor(f)));
+        try w.step();
+        try expectEqual(@as(usize, version - 5), c.count(.describe));
+        // Minimised it shows nobody anything, until it is back.
+        try expect(w.comp.activate(win.number));
+        try w.key(key.left_meta, true);
+        try w.tap(key.down);
+        try w.key(key.left_meta, false);
+        try expect(win.hidden);
+        try expect(!w.comp.describe(win.number, try w.plat.fdFor(f)));
+        try w.step();
+        try expectEqual(@as(usize, version - 5), c.count(.describe));
+        try expect(w.comp.activate(win.number));
+        try expectEqual(version == 6, w.comp.describe(win.number, try w.plat.fdFor(f)));
+        try expect(!c.closed);
+    }
+}
+
 test "activate: a program that was being started does not take the keyboard from it" {
     var t: Desk = undefined;
     try t.init();

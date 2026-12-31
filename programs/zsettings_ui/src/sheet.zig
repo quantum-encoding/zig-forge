@@ -35,6 +35,25 @@ pub const Sheet = struct {
         self.node.invalidate();
     }
 
+    pub fn describe(self: *Sheet, v: zui.describe.View) zui.describe.View {
+        const b = self.node.bounds;
+        const px = v.ui.theme.font_size;
+        const all = v.add(.{ .role = .table, .at = b });
+        var y = b.y;
+        for (self.lines) |l| {
+            const at = Rect.init(b.x, y, b.w, height(v.ui, l));
+            const names = all.within(Rect.init(b.x, y, name_width - 10, at.h));
+            _ = all.add(.{
+                .role = .row,
+                .at = at,
+                .name = names.line(.ui, px, l.name, @floatFromInt(b.x)),
+                .value = all.within(at).line(.ui, px, l.value, @floatFromInt(b.x + name_width)),
+            });
+            y += at.h;
+        }
+        return all;
+    }
+
     pub fn paint(self: *Sheet, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;

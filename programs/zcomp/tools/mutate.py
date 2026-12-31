@@ -260,6 +260,7 @@ MUTATIONS = [
     m("bring-pointer", "a window brought back under the pointer does not know of it", C, "        // It may be on top already, and the pointer over it.\n        c.pointer_stale = true;\n", ""),
     m("minimise-order", "what was minimised last comes last", C, "        while (to < i and c.stack.items[to].hidden) to += 1;\n", "        while (to < i and to > i) to += 1;\n"),
     m("activate-hidden", "a minimised window named by its number has the keyboard and stays away", C, "            c.bring(w);\n            return true;", "            c.raise(w);\n            c.setFocus(w);\n            return true;"),
+    m("describe-hidden", "a minimised window tells what it would show", C, "w.number == number and w.shown() and !w.client.doomed and w.tells()", "w.number == number and w.mapped() and !w.client.doomed and w.tells()"),
     m("raise-hidden", "a program gives the keyboard to its minimised window, which stays away", C, "c.mayAct(cl, m.serial, now)) c.bring(w);", "c.mayAct(cl, m.serial, now)) {\n                    c.raise(w);\n                    c.setFocus(w);\n                }"),
     m("drag-want", "a size that is still to be asked for moves the window that is dragged", C, "        if (w.want) |*n| n.to = null;\n", ""),
     m("drag-sent", "a size that was asked for moves the window that is dragged", C, "        if (w.sent) |*n| n.to = null;\n", ""),

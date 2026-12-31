@@ -173,6 +173,55 @@ pub const Table = struct {
         return found;
     }
 
+    pub fn describe(self: *Table, v: zui.describe.View) zui.describe.View {
+        const b = self.node.bounds;
+        const inner = v.add(.{ .role = .table, .at = b, .focused = self.node.focused }).within(b.inset(1));
+        const head = Rect.init(b.x + 1, b.y + 1, b.w - 2, row_h);
+        const right: i32 = @intCast(head.right());
+        const px = v.ui.theme.font_size;
+        const first = Rect.init(head.x, head.y, @max(0, right - places[0].from_right - head.x), row_h);
+        _ = inner.add(.{ .role = .button, .at = first, .name = inner.line(.ui, px, "Program", @floatFromInt(head.x + 10)), .chosen = self.by == .name });
+        for (places) |c| {
+            if (c.column == .cpu and !self.has_cpu) continue;
+            const text = if (c.column == .memory and !self.has_resident) "Reserved" else c.head;
+            const at = Rect.init(right - c.from_right, head.y, c.width, row_h);
+            _ = inner.add(.{ .role = .button, .at = at, .name = .{ .text = text }, .chosen = self.by == c.column });
+        }
+        for (0..self.visible()) |k| {
+            const i = self.top + k;
+            if (i >= self.rows.len) break;
+            const x = self.rows[i];
+            const r = Rect.init(b.x + 1, b.y + 1 + row_h * @as(i32, @intCast(k + 1)), b.w - 2, row_h);
+            var safe: [names.max_shown]u8 = undefined;
+            var owner: [names.max_shown]u8 = undefined;
+            var n: [32]u8 = undefined;
+            var buf: [names.max_shown + 128]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&buf);
+            w.print("{d}, {s}", .{ x.pid, names.safe(&owner, x.owner) }) catch {};
+            if (self.has_cpu) if (x.share) |s| w.print(", {d}.{d} %", .{ s / 10, s % 10 }) catch {};
+            w.print(", {s}, {s}", .{ bytes(&n, self.memory(x)), stateWord(x) }) catch {};
+            _ = inner.add(.{
+                .role = .row,
+                .at = r,
+                .name = inner.within(Rect.init(r.x, r.y, first.w, r.h)).line(.ui, px, names.safe(&safe, x.name), @floatFromInt(r.x + 10)),
+                .value = .{ .text = w.buffered() },
+                .chosen = if (self.selected) |s| s.pid == x.pid and s.started == x.started else false,
+            });
+        }
+        return inner;
+    }
+
+    fn stateWord(x: Process) []const u8 {
+        return switch (x.state) {
+            .running => "running",
+            .sleeping => "sleeping",
+            .waiting => "for a disk",
+            .stopped => "stopped",
+            .zombie => "ended",
+            .other => "",
+        };
+    }
+
     pub fn paint(self: *Table, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;
@@ -203,14 +252,7 @@ pub const Table = struct {
             self.word(q, r, .owner, names.safe(&safe, x.owner), y, t.ink2);
             if (self.has_cpu) if (x.share) |s| self.word(q, r, .cpu, std.fmt.bufPrint(&n, "{d}.{d} %", .{ s / 10, s % 10 }) catch "", y, if (s >= 100) t.ink else t.ink2);
             self.word(q, r, .memory, bytes(&n, self.memory(x)), y, t.ink2);
-            self.word(q, r, .state, switch (x.state) {
-                .running => "running",
-                .sleeping => "sleeping",
-                .waiting => "for a disk",
-                .stopped => "stopped",
-                .zombie => "ended",
-                .other => "",
-            }, y, t.ink2);
+            self.word(q, r, .state, stateWord(x), y, t.ink2);
         }
         ground.border(p.*, b, if (self.node.focused) t.accent else t.rule);
     }

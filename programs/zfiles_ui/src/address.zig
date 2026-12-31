@@ -177,6 +177,20 @@ pub const Address = struct {
         return true;
     }
 
+    pub fn describe(self: *Address, v: zui.describe.View) zui.describe.View {
+        const b = self.node.bounds;
+        const inner = v.within(b.inset(1));
+        var it = self.buttons(v.ui);
+        while (it.next()) |x| {
+            var safe_buf: [names.max_shown]u8 = undefined;
+            var cut: [names.max_shown + 3]u8 = undefined;
+            const name = names.safe(&safe_buf, x.name);
+            const seen = fit(v.ui, name, @floatFromInt(@max(0, x.r.w - 2 * pad)), &cut);
+            _ = inner.add(.{ .role = .button, .at = x.r, .name = .{ .text = seen, .cut = seen.ptr != name.ptr }, .chosen = x.last });
+        }
+        return inner;
+    }
+
     pub fn paint(self: *Address, p: *zui.Painter) void {
         const t = p.ui.theme;
         const b = self.node.bounds;
