@@ -73,21 +73,22 @@ pub fn hashToken(raw: []const u8) [32]u8 {
 }
 
 // The fields of a token's row, from what a caller asked for. Cut short, one may name another
-// repository, user or token, so one that has no room is an error.
+// repository, user or token, so one that has no room is an error, and so is one left out.
 
-pub fn repoPattern(text: []const u8) error{TooLong}!strings.FixedStr128 {
+pub fn repoPattern(text: []const u8) error{ Empty, TooLong }!strings.FixedStr128 {
     return whole(strings.FixedStr128, text);
 }
 
-pub fn userHandle(text: []const u8) error{TooLong}!strings.FixedStr64 {
+pub fn userHandle(text: []const u8) error{ Empty, TooLong }!strings.FixedStr64 {
     return whole(strings.FixedStr64, text);
 }
 
-pub fn publicId(text: []const u8) error{TooLong}!strings.FixedStr16 {
+pub fn publicId(text: []const u8) error{ Empty, TooLong }!strings.FixedStr16 {
     return whole(strings.FixedStr16, text);
 }
 
-fn whole(comptime Field: type, text: []const u8) error{TooLong}!Field {
+fn whole(comptime Field: type, text: []const u8) error{ Empty, TooLong }!Field {
+    if (text.len == 0) return error.Empty;
     if (text.len > @typeInfo(@FieldType(Field, "buf")).array.len) return error.TooLong;
     return .fromSlice(text);
 }

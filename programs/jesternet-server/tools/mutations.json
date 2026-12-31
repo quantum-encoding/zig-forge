@@ -322,5 +322,23 @@
   "what": "the end of the connection as `std` sees it",
   "old": "and stays_open and",
   "new": "and (stays_open or request.head.keep_alive) and"
+ },
+ {
+  "file": "src/auth/tokens.zig",
+  "what": "a token row's field that has no room",
+  "old": "    if (text.len > @typeInfo(@FieldType(Field, \"buf\")).array.len) return error.TooLong;\n",
+  "new": ""
+ },
+ {
+  "file": "src/auth/tokens.zig",
+  "what": "a token row's field one byte too long",
+  "old": "text.len > @typeInfo(@FieldType(Field, \"buf\")).array.len",
+  "new": "text.len > @typeInfo(@FieldType(Field, \"buf\")).array.len + 1"
+ },
+ {
+  "file": "src/auth/tokens.zig",
+  "what": "a token row's empty field",
+  "old": "    if (text.len == 0) return error.Empty;\n",
+  "new": ""
  }
 ]
