@@ -6,7 +6,6 @@ const json = @import("json.zig");
 const keys = @import("keys.zig");
 const time = @import("time.zig");
 const limits = @import("limits.zig");
-const tar = @import("tar.zig");
 const Allocator = std.mem.Allocator;
 
 pub const Policy = keys.Policy;
@@ -299,11 +298,12 @@ fn showableId(id: []const u8) bool {
     return true;
 }
 
+/// Printable ASCII too.
 fn parseRepository(signed: json.ObjectMap) Error!?[]const u8 {
     if (!signed.contains(repository_field)) return null;
     const name = try json.getString(signed, repository_field);
     if (name.len == 0 or name.len > limits.max_repository) return error.NotShowable;
-    if (tar.hasControl(name)) return error.NotShowable;
+    for (name) |c| if (c < ' ' or c > '~') return error.NotShowable;
     return name;
 }
 

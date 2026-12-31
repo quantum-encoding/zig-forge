@@ -160,15 +160,15 @@ if (part.len > 200)
 --->
 
 === c1-path tar.zig a path may have U+0080 to U+009F
-    if (hasC1(path)) return false;
+    if (hasHidden(path)) return false;
 --->
 
 === c1-link tar.zig a link's target may have U+0080 to U+009F
-    if (hasC1(target)) return false;
+    if (hasHidden(target)) return false;
 --->
 
 === c1-description manifest.zig a description may have U+0080 to U+009F
-        if (tar.hasC1(i.description)) return error.InvalidManifest;
+        if (tar.hasHidden(i.description)) return error.InvalidManifest;
 --->
 
 === c1-first tar.zig U+0080 passes
@@ -1483,14 +1483,22 @@ if (running) |r| !c.sameSystem(r, new) else false;
     if (!sameRepository(trusted.repository, root.repository)) return error.OtherRepository;
 --->
 
-=== root-name-control tuf.zig a repository's name may have control characters
-    if (tar.hasControl(name)) return error.NotShowable;
+=== root-name-plain tuf.zig a repository's name may be any text
+    for (name) |c| if (c < ' ' or c > '~') return error.NotShowable;
 --->
 
-=== root-name-c0 tar.zig only U+0080 to U+009F count as control characters
-    for (s) |c| if (c < 0x20 or c == 0x7f) return true;
+=== hidden-order tar.zig what turns the order round is taken
+            0x808e, 0x808f, 0x80a8...0x80ae, 0x81a6...0x81a9 => return true,
+--->
+            0x808e, 0x808f, 0x80a8, 0x80a9 => return true,
+=== hidden-arabic tar.zig U+061C is taken
+        0xd8 => if (std.mem.startsWith(u8, s[i..], "\u{61c}")) return true,
 --->
 
+=== hidden-end tar.zig the last character of a text is not looked at
+s.len - i >= 3
+--->
+s.len - i > 3
 === root-name-empty tuf.zig a repository's name may be empty
 if (name.len == 0 or name.len > limits.max_repository)
 --->

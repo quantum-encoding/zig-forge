@@ -60,7 +60,7 @@ pub const Info = struct {
         if (i.description.len > limits.max_description) return error.InvalidManifest;
         // It is printed on terminals.
         for (i.description) |c| if (c < 0x20 or c == 0x7f) return error.InvalidManifest;
-        if (tar.hasC1(i.description)) return error.InvalidManifest;
+        if (tar.hasHidden(i.description)) return error.InvalidManifest;
         if (i.depends.len > limits.max_depends) return error.InvalidManifest;
         for (i.depends, 0..) |d, n| {
             if (!validName(d.name) or std.mem.eql(u8, d.name, i.name)) return error.InvalidManifest;

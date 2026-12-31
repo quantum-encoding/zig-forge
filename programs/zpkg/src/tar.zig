@@ -45,15 +45,24 @@ fn slice(h: *const [block]u8, f: Field) []const u8 {
     return h[f.at..][0..f.len];
 }
 
-/// Whether UTF-8 text has a control character.
-pub fn hasControl(s: []const u8) bool {
-    for (s) |c| if (c < 0x20 or c == 0x7f) return true;
-    return hasC1(s);
-}
-
 /// Whether UTF-8 text has one of U+0080 to U+009F, which terminals take for commands.
 pub fn hasC1(s: []const u8) bool {
     for (s, 1..) |c, next| if (c == 0xc2 and next < s.len and s[next] >= 0x80 and s[next] < 0xa0) return true;
+    return false;
+}
+
+/// Whether UTF-8 text has something that changes how the rest is shown: U+0080 to U+009F, U+061C, U+200E, U+200F,
+/// U+2028 to U+202E or U+2066 to U+2069. They break lines or turn the order round.
+pub fn hasHidden(s: []const u8) bool {
+    if (hasC1(s)) return true;
+    for (s, 0..) |c, i| switch (c) {
+        0xd8 => if (std.mem.startsWith(u8, s[i..], "\u{61c}")) return true,
+        0xe2 => if (s.len - i >= 3) switch (std.mem.readInt(u16, s[i + 1 ..][0..2], .big)) {
+            0x808e, 0x808f, 0x80a8...0x80ae, 0x81a6...0x81a9 => return true,
+            else => {},
+        },
+        else => {},
+    };
     return false;
 }
 
@@ -62,7 +71,7 @@ pub fn safePath(path: []const u8) bool {
     if (path.len == 0 or path.len > limits.max_path) return false;
     for (path) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
     if (!std.unicode.utf8ValidateSlice(path)) return false;
-    if (hasC1(path)) return false;
+    if (hasHidden(path)) return false;
     var depth: usize = 0;
     var it = std.mem.splitScalar(u8, path, '/');
     while (it.next()) |part| {
@@ -79,7 +88,7 @@ pub fn safeLink(path: []const u8, target: []const u8) bool {
     if (target.len == 0 or target.len > limits.max_link or target[0] == '/') return false;
     for (target) |c| if (c < 0x20 or c == 0x7f or c == '\\') return false;
     if (!std.unicode.utf8ValidateSlice(target)) return false;
-    if (hasC1(target)) return false;
+    if (hasHidden(target)) return false;
     var depth: usize = std.mem.count(u8, path, "/");
     var it = std.mem.splitScalar(u8, target, '/');
     var named = false;
