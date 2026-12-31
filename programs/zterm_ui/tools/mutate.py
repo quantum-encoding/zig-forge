@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEPS = ["zterm_ui", "zterm_plex", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
+DEPS = ["zterm_ui", "zfiles_ui", "zterm_plex", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
 V, K, M, W, P = ("src/%s.zig" % n for n in ("view", "keys", "mouse", "window", "paste"))
 
 
@@ -100,6 +100,7 @@ MUTATIONS = [
       "\"Close\", \"Cancel\" }, .default = 0"),
     m("close-any", "any answer closes", W, "        if (button == 0) self.quit = true;",
       "        if (button < 2) self.quit = true;"),
+    m("folder-raw", "the name of a folder that did not open is obeyed", W, "self.view.feed(names.safe(&b, folder));", "self.view.feed(folder);"),
     m("title-again", "a title is told again and again", W, "        if (std.mem.eql(u8, now, self.title[0..self.title_len])) return null;\n",
       ""),
     m("title-broken", "a broken title is passed on", W, "        if (!std.unicode.utf8ValidateSlice(now)) return null;\n",

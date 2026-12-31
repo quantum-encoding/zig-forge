@@ -176,6 +176,10 @@ pub const Client = struct {
     cookie: usize,
     /// SO_PEERCRED's process, for the caller to set; 0: not known, and nobody's.
     pid: u32 = 0,
+    /// The parent of `pid` as the connection was made, for the caller to set; 0: not known.
+    parent: u32 = 0,
+    /// A window of it has been on the screen.
+    seen: bool = false,
     conn: zwp.Transport,
     session: zwp.ServerSession,
     windows: std.AutoHashMapUnmanaged(u32, *Window) = .empty,
@@ -235,9 +239,11 @@ pub const Compositor = struct {
     listed: usize = 0,
     next_list_at: u64 = 0,
     focused: ?*Window = null,
-    /// The program the panel started last: its next window to appear takes the keyboard, if the
-    /// user has pressed nothing since.
-    launch: ?struct { pid: u32, until: u64 } = null,
+    /// The program the panel, or the client `by`, started last: its next window to appear takes the
+    /// keyboard, if the user has pressed nothing since.
+    launch: ?struct { pid: u32, until: u64, by: ?*Client = null } = null,
+    /// `pressed_at` when a client that is not the panel named one: each press is good for one.
+    launch_press: ?u32 = null,
     /// The serial just before the last key or button that went down, wherever it went.
     pressed_at: u32 = 0,
     /// The serial of the last key that means "paste": whoever got it may read the clipboard, once.
@@ -453,6 +459,9 @@ pub const Compositor = struct {
                     zwp.transport.sendEvent(cl.conn, &buf, 0, cl.out_serial, ev, &.{}) catch {};
                 }
                 if (c.clip_owner == cl) c.clearClipboard();
+                if (c.launch) |l| if (l.by == cl) {
+                    c.launch = null;
+                };
                 if (c.panel == cl) {
                     c.panel = null;
                     c.gone.clearRetainingCapacity();
@@ -673,6 +682,12 @@ pub const Compositor = struct {
                 // The choice must be the last thing the user did.
                 if (m.pid == 0 or !c.acted(cl, m.serial, now) or m.serial -% c.pressed_at > 1 << 31) return;
                 c.launch = .{ .pid = m.pid, .until = now + c.opts.launch_ns };
+            },
+            .launch => |m| {
+                if (m.pid == 0 or cl.pid == 0 or !c.mayAct(cl, m.serial, now) or m.serial -% c.pressed_at > 1 << 31) return;
+                if (c.launch_press == c.pressed_at) return;
+                c.launch_press = c.pressed_at;
+                c.launch = .{ .pid = m.pid, .until = now + c.opts.launch_ns, .by = cl };
             },
             .clipboard_offer => |m| {
                 if (!c.mayAct(cl, m.serial, now)) return;
@@ -965,18 +980,27 @@ pub const Compositor = struct {
 
     /// A window appeared, for the first time or again: it takes neither the focus nor the top from
     /// anybody but its own client, so a program in the background cannot cover the one in use. The
-    /// exception is the program the user just started from the panel.
+    /// exception is the program the user just started from the panel or from the window in use.
     fn focusNew(c: *Compositor, w: *Window, now: u64) void {
-        if (!c.launched(w.client, now)) if (c.holder(w)) |f| if (f.client != w.client) return c.putUnder(w, f);
+        defer w.client.seen = true;
+        if (!c.launched(w, now)) if (c.holder(w)) |f| if (f.client != w.client) return c.putUnder(w, f);
         c.raise(w);
         if (!c.panelHasKeys()) c.setFocus(w);
     }
 
-    /// Whether the panel started this client and it may take the keyboard; true once.
-    fn launched(c: *Compositor, cl: *const Client, now: u64) bool {
+    /// Whether this window's client was started for the user and may take the keyboard; true once.
+    fn launched(c: *Compositor, w: *const Window, now: u64) bool {
+        const cl = w.client;
         const l = c.launch orelse return false;
         if (now > l.until) c.launch = null;
         if (now > l.until or cl.pid != l.pid) return false;
+        if (l.by) |by| {
+            // The number may be another process's by now: a child is what the kernel says is one.
+            if (cl.parent != by.pid or cl.seen) return false;
+            // It passes on the keyboard, so it must still have it.
+            const f = c.holder(w) orelse return false;
+            if (f.client != by) return false;
+        }
         c.launch = null;
         return true;
     }

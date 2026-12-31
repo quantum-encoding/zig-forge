@@ -9,8 +9,8 @@ const std = @import("std");
 /// lower of the two in `welcome`, and refuses a client below `version_min`.
 pub const version_min: u32 = 1;
 /// 2 adds `close` and `ack_close`; 3 the panel's messages; 4 the panel's
-/// `panel_launch` and `panel_menu`.
-pub const version_max: u32 = 4;
+/// `panel_launch` and `panel_menu`; 5 `launch`.
+pub const version_max: u32 = 5;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -56,6 +56,7 @@ pub const RequestOp = enum(u16) {
     panel_dock = 0x0012,
     panel_activate = 0x0013,
     panel_launch = 0x0014,
+    launch = 0x0015,
 };
 
 pub const EventOp = enum(u16) {
@@ -82,7 +83,7 @@ pub const EventOp = enum(u16) {
 
 pub fn requestOp(v: u16) ?RequestOp {
     return switch (v) {
-        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.panel_launch) => @enumFromInt(v),
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.launch) => @enumFromInt(v),
         else => null,
     };
 }
@@ -100,6 +101,7 @@ pub fn requestSince(op: RequestOp) u32 {
         .ack_close => 2,
         .panel_dock, .panel_activate => 3,
         .panel_launch => 4,
+        .launch => 5,
         else => 1,
     };
 }
@@ -131,7 +133,7 @@ pub fn eventFds(op: EventOp) u16 {
 /// The kind of object a request's header `object_id` must name. Id 0 is the connection.
 pub fn requestTarget(op: RequestOp) ObjectKind {
     return switch (op) {
-        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate, .panel_launch => .connection,
+        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate, .panel_launch, .launch => .connection,
         .buffer_destroy => .buffer,
         .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock => .window,
     };
@@ -181,6 +183,10 @@ pub const PanelActivate = struct { window: u32, serial: u32 };
 /// The panel started the process `pid` because its user chose so with the input event `serial`:
 /// that process's first window may take the keyboard, unless the user does something else first.
 pub const PanelLaunch = struct { pid: u32, serial: u32 };
+/// The client, whose window has the keyboard, started the process `pid` because its user chose so
+/// with the input event `serial`: that child's first window may take the keyboard, unless the user
+/// does something else first. One for each key or click.
+pub const Launch = struct { pid: u32, serial: u32 };
 /// `buffer` 0 hides the cursor.
 pub const SetCursor = struct { buffer: u32, hot_x: i32, hot_y: i32 };
 
@@ -207,6 +213,7 @@ pub const Request = union(RequestOp) {
     panel_dock: PanelDock,
     panel_activate: PanelActivate,
     panel_launch: PanelLaunch,
+    launch: Launch,
 };
 
 // ---- event payloads ----

@@ -7,7 +7,7 @@ step.
 
 ```zig
 var win: zfiles_ui.Window = undefined;
-try win.init(allocator, host, home, trash_files);   // Host: list, read, start, stop, now
+try win.init(allocator, host, home, trash_files);   // Host: list, read, start, stop, terminal, now
 // client.App.init(..., &win.ui, win.options()). `start` gets a Job, to be done in a process of its
 // own by a jobs.Runner over a jobs.Sys; what that reports goes back to
 win.begun(i); win.failed(i, why); win.finished(stopped);
@@ -42,12 +42,14 @@ Builds and tests with Zig 0.16 and 0.17.
 - **Names** with control characters, direction marks or bytes that are no UTF-8 are shown spelled
   out (`\x1B`, `\u{202E}`), and a new name may not have them. So is the text in a file and what a
   program says.
+- **Open in Terminal**, in the menu of a folder, on the empty part of the list and under Actions, gives
+  the program that uses it the folder's path, as it is.
 - **Text files** open to read, the first 256 KiB. Nothing is run or handed to another program.
 
 Keys: arrows, Page Up and Down, Home, End and first letters move; Shift extends and Ctrl+click adds.
 Enter opens, Backspace or Alt+Up goes up, Alt+Home goes home. Ctrl+C, X, V copy, cut and paste, Ctrl+A
 selects all, Delete trashes, F2 renames, Ctrl+N makes a folder, Ctrl+H shows hidden files, F5 reads the
-folder again. The other button of the mouse opens the menu.
+folder again, Ctrl+Alt+T opens a terminal in it. The other button of the mouse opens the menu.
 
 ## How it is tested
 

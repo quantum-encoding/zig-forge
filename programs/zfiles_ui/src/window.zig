@@ -42,12 +42,14 @@ pub const Host = struct {
         start: *const fn (*anyopaque, jobs.Job) jobs.Fault!void,
         /// Have it stop soon, and tidy up. `finished(true)` is called when it has.
         stop: *const fn (*anyopaque) void,
+        /// Open a terminal in this folder.
+        terminal: *const fn (*anyopaque, path: []const u8) jobs.Fault!void,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
     };
 };
 
-const Act = enum { open, up, home, trash, new_folder, rename, copy, cut, paste, delete, restore, erase, empty, all, hidden, refresh };
+const Act = enum { open, terminal, up, home, trash, new_folder, rename, copy, cut, paste, delete, restore, erase, empty, all, hidden, refresh };
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
@@ -79,6 +81,8 @@ pub const Window = struct {
     asking: enum { none, conflict, erase, told } = .none,
     naming: enum { none, new_folder, rename } = .none,
     renaming: []const u8 = "",
+    /// The folder the menu was opened on, by its row; null: the one that is shown.
+    menu_folder: ?usize = null,
 
     /// Paths copied or cut, for pasting.
     held: std.ArrayList([]u8) = .empty,
@@ -229,7 +233,7 @@ pub const Window = struct {
         self.endNaming();
         const e = self.list.entries[i];
         const path = names.join(self.listing.arena.allocator(), self.path.items, e.name) catch return;
-        if (e.kind == .folder or e.enters) return self.enter(path, null);
+        if (isFolder(e)) return self.enter(path, null);
         if (e.kind == .other) return self.tell("This cannot be shown", e.name, "It is a device or a pipe, not a file.");
         const got = self.host.vt.read(self.host.ctx, path, self.read_buf) catch |x| {
             var b: [200]u8 = undefined;
@@ -306,7 +310,8 @@ pub const Window = struct {
 
     // ---- what can be done ------------------------------------------------------------------
 
-    fn openMenu(self: *Window, x: i32, y: i32) void {
+    /// `row`: the one it was asked for on, if any.
+    fn openMenu(self: *Window, x: i32, y: i32, row: ?usize) void {
         if (self.reading or self.ui.n_overlays > 0) return;
         const n = self.list.count();
         var k: usize = 0;
@@ -319,6 +324,12 @@ pub const Window = struct {
         }.f;
         const idle = !self.busy;
         add(self, &k, .open, "Open", n == 1);
+        self.menu_folder = null;
+        const folder = if (row) |i| n == 1 and isFolder(self.list.entries[i]) else true;
+        if (folder and !self.underTrash()) {
+            self.menu_folder = row;
+            add(self, &k, .terminal, "Open in Terminal", true);
+        }
         if (self.inTrash()) {
             add(self, &k, .restore, "Put back", n > 0 and idle);
             add(self, &k, .erase, "Delete for good\u{2026}", n > 0 and idle);
@@ -346,6 +357,7 @@ pub const Window = struct {
         const n = self.list.count();
         switch (act) {
             .open => if (n == 1) opened(self, self.firstSelected().?),
+            .terminal => if (!self.underTrash()) self.terminal(null),
             .up => self.goUp(),
             .home => self.enter(self.home, null),
             .trash => if (self.trash_files) |t| self.enter(t, null),
@@ -367,6 +379,19 @@ pub const Window = struct {
             .erase => if (!locked and n > 0 and self.inTrash()) self.askErase(false),
             .empty => if (!locked and self.inTrash() and self.list.entries.len > 0) self.askErase(true),
         }
+    }
+
+    /// A terminal in the folder of row `on`, or in the one that is shown.
+    fn terminal(self: *Window, on: ?usize) void {
+        const path = if (on) |i| names.join(self.listing.arena.allocator(), self.path.items, self.list.entries[i].name) catch return else self.path.items;
+        self.host.vt.terminal(self.host.ctx, path) catch |e| {
+            var b: [200]u8 = undefined;
+            self.tell("Terminal did not open", path, if (e == error.NoTools) "The terminal program is missing." else jobs.explain(&b, e, ""));
+        };
+    }
+
+    fn isFolder(e: Entry) bool {
+        return e.kind == .folder or e.enters;
     }
 
     fn firstSelected(self: *const Window) ?usize {
@@ -620,13 +645,14 @@ pub const Window = struct {
         }
         if (self.reading) return self.closeReader();
         const r = self.actions.node.bounds;
-        self.openMenu(r.x, @intCast(r.bottom() + 4));
+        self.openMenu(r.x, @intCast(r.bottom() + 4), null);
     }
-    fn menuAt(ctx: *anyopaque, x: i32, y: i32) void {
-        of(ctx).openMenu(x, y);
+    fn menuAt(ctx: *anyopaque, row: ?usize, x: i32, y: i32) void {
+        of(ctx).openMenu(x, y, row);
     }
     fn menuChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
         const self = of(ctx.?);
+        if (self.acts[i] == .terminal) return self.terminal(self.menu_folder);
         self.do(self.acts[i]);
     }
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
@@ -670,7 +696,7 @@ pub const Window = struct {
             return true;
         }
         const f1 = 0xffbe;
-        const act: Act = if (k.mods.ctrl) switch (std.ascii.toLower(@truncate(if (k.sym < 128) k.sym else 0))) {
+        const act: Act = if (k.mods.ctrl and k.mods.alt and (k.sym == 't' or k.sym == 'T')) .terminal else if (k.mods.ctrl) switch (std.ascii.toLower(@truncate(if (k.sym < 128) k.sym else 0))) {
             'a' => .all,
             'c' => .copy,
             'x' => .cut,

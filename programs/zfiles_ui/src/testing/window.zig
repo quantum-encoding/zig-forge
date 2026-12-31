@@ -25,6 +25,8 @@ pub const Disk = struct {
     job: std.ArrayList(u8) = .empty,
     started: usize = 0,
     stopped: usize = 0,
+    /// Where terminals were opened, each in its brackets.
+    terminals: std.ArrayList(u8) = .empty,
     refuses: ?jobs.Fault = null,
     text: []const u8 = "hello\n",
 
@@ -34,7 +36,7 @@ pub const Disk = struct {
     pub fn initIn(d: *Disk, gpa: std.mem.Allocator, home_dir: []const u8, trash: []const u8, entries: []const []const u8) !void {
         d.* = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         for (entries) |e| try d.files.append(d.arena.allocator(), e);
-        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .now = now } }, home_dir, trash);
+        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .terminal = terminal, .now = now } }, home_dir, trash);
         d.win.ui.resize(720, 480);
     }
     pub fn deinit(d: *Disk) void {
@@ -84,6 +86,11 @@ pub const Disk = struct {
         d.stopped += 1;
         d.win.finished(true);
     }
+    fn terminal(ctx: *anyopaque, path: []const u8) jobs.Fault!void {
+        const d = of(ctx);
+        if (d.refuses) |r| return r;
+        try d.terminals.print(d.arena.allocator(), "[{s}]", .{path});
+    }
     fn now(ctx: *anyopaque) u64 {
         return of(ctx).ms;
     }
@@ -122,7 +129,13 @@ pub const Disk = struct {
         return out.items;
     }
     pub fn choose(d: *Disk, label: []const u8) !void {
-        d.click(0, .{}, zui.event.button_right);
+        return d.chooseOn(0, label);
+    }
+    fn chooseOn(d: *Disk, row: usize, label: []const u8) !void {
+        d.click(row, .{}, zui.event.button_right);
+        try d.pick(label);
+    }
+    fn pick(d: *Disk, label: []const u8) !void {
         if (!d.win.ui.isOpen(d.win.menu.widget())) return error.NoMenu;
         const i = for (d.win.menu.items, 0..) |m, i| {
             if (std.mem.startsWith(u8, m.label, label)) break i;
@@ -381,6 +394,88 @@ test "a click on a button leaves the keys with the files, and what goes leaves t
             try eq("pics Zeta A.txt *dev old\x1b[2J pipe ", d.shown());
         }
     }
+}
+
+test "a terminal: in the folder it was asked for on, else in the one that is shown" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    const t = "Open in Terminal";
+    const said = struct {
+        fn f(x: *Disk, want: []const u8) !void {
+            try eq(want, x.terminals.items);
+            x.terminals.clearRetainingCapacity();
+        }
+    }.f;
+    // A folder, and a link to one.
+    try d.chooseOn(1, t);
+    try said(&d, "[/home/u/Zeta]");
+    try d.chooseOn(4, t);
+    try said(&d, "[/home/u/dev]");
+    // Below the last: nothing is selected then, and it is this folder.
+    try d.chooseOn(12, t);
+    try said(&d, "[/home/u]");
+    try testing.expectEqual(@as(usize, 0), d.win.list.count());
+    // By the button and by the keys too, whatever is selected.
+    d.press(sym.home);
+    const b = d.win.actions.node.bounds;
+    for ([_]bool{ true, false }) |down| d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(b.x + 5), .y = @floatFromInt(b.y + 5), .pressed = down } });
+    try d.pick(t);
+    try said(&d, "[/home/u]");
+    d.key('t', .{ .ctrl = true, .alt = true }, "");
+    try said(&d, "[/home/u]");
+    // Neither Ctrl+T nor Alt+T is that.
+    d.key('t', .{ .ctrl = true }, "");
+    d.key('t', .{ .alt = true }, "");
+    try said(&d, "");
+    // Not on a file, nor on several.
+    try testing.expectError(error.NoSuchChoice, d.chooseOn(3, t));
+    d.press(sym.escape);
+    d.ctrl('a');
+    try testing.expectError(error.NoSuchChoice, d.chooseOn(0, t));
+    d.press(sym.escape);
+    // While a job runs it opens all the same.
+    d.press(sym.home);
+    d.press(sym.delete);
+    try d.chooseOn(0, t);
+    try said(&d, "[/home/u/pics]");
+    d.win.finished(false);
+    // One that does not open is told of.
+    d.refuses = error.NoTools;
+    d.key('t', .{ .ctrl = true, .alt = true }, "");
+    try expect(d.asks());
+    try eq("Terminal did not open", d.win.dialog.title);
+    try eq("/home/u\nThe terminal program is missing.", d.win.dialog.message);
+}
+
+test "a terminal gets the folder's name as it is, whatever is in it; the trash has none" {
+    const hostile = [_][]const u8{ "two words", "it's \"quoted\" $(x) `x` ;", "line\nbreak", "-rf", "--dir", "\x1b[2J", "\xff\xfe", " ", "~", "*" };
+    for (hostile) |name| {
+        var d: Disk = undefined;
+        var line: [64]u8 = undefined;
+        try d.init(&.{ "/home/u|d", try std.fmt.bufPrint(&line, "/home/u/{s}|d", .{name}) });
+        defer d.deinit();
+        var want: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&want, "[/home/u/{s}]", .{name});
+        try d.choose("Open in Terminal");
+        try eq(path, d.terminals.items);
+        // Inside it, too.
+        d.terminals.clearRetainingCapacity();
+        d.press(sym.@"return");
+        d.key('t', .{ .ctrl = true, .alt = true }, "");
+        try eq(path, d.terminals.items);
+    }
+    var d: Disk = undefined;
+    try d.init(&(home ++ [_][]const u8{ trash_of_u ++ "|d", trash_of_u ++ "/x|d" }));
+    defer d.deinit();
+    try d.choose("Trash");
+    for (0..2) |_| {
+        try testing.expectError(error.NoSuchChoice, d.choose("Open in Terminal"));
+        d.press(sym.escape);
+        d.key('t', .{ .ctrl = true, .alt = true }, "");
+        d.press(sym.@"return");
+    }
+    try eq("", d.terminals.items);
 }
 
 test "names: a new folder, another name, and names that will not do" {
