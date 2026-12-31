@@ -23,7 +23,7 @@
 # streams: needs writable, transform or byte streams
 # surrogates: half a surrogate pair cannot be stored: text is UTF-8
 # encodings: needs an encoding other than UTF-8 in this place
-# animation: needs CSS animations, transitions or view transitions
+# animation: needs the steps of an animation, a smooth scroll or a view transition: zbrowse shows the end at once
 # layout: needs layout or CSS that zbrowse does not have
 # sync: needs synchronous XMLHttpRequest, which would hold up the browser
 # touch: needs touch or motion events
