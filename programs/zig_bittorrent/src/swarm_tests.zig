@@ -79,6 +79,7 @@ const Node = struct {
     found: std.ArrayList(bt.address.Address) = .empty,
     nodes: std.ArrayList(bt.address.Address) = .empty,
     closed: [std.enums.values(bt.swarm.Reason).len]u32 = @splat(0),
+    public: bool = false,
 
     fn storage(n: *Node) bt.swarm.Storage {
         return .{ .ctx = n, .readFn = read, .writeFn = write };
@@ -106,7 +107,7 @@ const Node = struct {
         try n.swarm.start(n.storage(), &have, n.net.now);
     }
     fn where(n: *const Node) bt.address.Address {
-        return .{ .ip4 = .{ .bytes = .{ 10, 0, 0, n.index + 1 }, .port = 7000 } };
+        return .{ .ip4 = .{ .bytes = .{ if (n.public) 8 else 10, 0, 0, n.index + 1 }, .port = 7000 } };
     }
 };
 
@@ -426,6 +427,27 @@ test "peers are told about peers, and never those of a private torrent" {
             try testing.expect(bt.address.eql(x.found.items[0], y.where()));
             try testing.expect(bt.address.eql(y.found.items[0], x.where()));
         }
+    }
+}
+
+test "a peer from outside names no address of our own network" {
+    for ([_]struct { bool, bool, bool }{ .{ true, false, false }, .{ true, true, true }, .{ false, true, true }, .{ false, false, true } }) |case| {
+        const teller_public, const named_public, const found = case;
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const t = try torrent(arena.allocator(), .{});
+        var net: Net = .init(arena.allocator(), &t, 5);
+        defer net.deinit();
+        const s = try net.add(.seed, .{});
+        const x = try net.add(.leech, .{});
+        const y = try net.add(.leech, .{});
+        s.public = teller_public;
+        y.public = named_public;
+        try net.connect(x, s);
+        try net.connect(y, s);
+        for (0..3000) |_| try net.step();
+        try net.expectAll();
+        try testing.expectEqual(found, x.found.items.len != 0);
     }
 }
 
