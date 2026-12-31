@@ -106,7 +106,7 @@ fn run(args: []const []const u8) u8 {
     const zone: core.time.Zone = .local();
     var r = login.Reader.open(null) catch |e| core.dieErr(1, e, "cannot read login records", .{});
     while (r.next() catch null) |e| {
-        if (!e.isUser()) continue;
+        if (!e.isPresent()) continue;
         if (names.len > 0) for (names) |n| {
             if (std.mem.eql(u8, n, e.user)) break;
         } else continue;

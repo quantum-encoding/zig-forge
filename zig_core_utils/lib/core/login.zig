@@ -41,6 +41,11 @@ pub const Entry = struct {
         return false;
     }
 
+    /// Somebody who is logged in now, by a record of now: what a session that was killed has left is none.
+    pub fn isPresent(e: *const Entry) bool {
+        return e.isUser() and !e.isStale();
+    }
+
     /// The last part of the line, which names the terminal.
     pub fn terminal(e: *const Entry) []const u8 {
         return if (std.mem.lastIndexOfScalar(u8, e.line, ' ')) |i| e.line[i + 1 ..] else e.line;
@@ -349,7 +354,7 @@ pub fn countUsers() usize {
     var r = Reader.open(null) catch return 0;
     defer r.close();
     var n: usize = 0;
-    while (r.next() catch null) |e| n += @intFromBool(e.isUser());
+    while (r.next() catch null) |e| n += @intFromBool(e.isPresent());
     return n;
 }
 
@@ -484,6 +489,23 @@ test "a session as systemd 257 writes it" {
     try std.testing.expectEqual(null, session("UID=1\nCLASS=manager\nUSER=x\n"));
     try std.testing.expectEqual(null, session("CLASS=user\n"));
     try std.testing.expectEqual(null, session(""));
+}
+
+test "who has left is not counted" {
+    const me: i32 = @intCast(if (sys.is_linux) std.os.linux.getpid() else std.c.getpid());
+    // Above every process number there is.
+    const nobody = std.math.maxInt(i32);
+    const cases = [_]struct { e: Entry, present: bool }{
+        .{ .e = .{ .kind = .user, .user = "u", .pid = me }, .present = true },
+        .{ .e = .{ .kind = .user, .user = "u", .pid = nobody }, .present = false },
+        // Another's process, which may not be sent a signal.
+        .{ .e = .{ .kind = .user, .user = "u", .pid = 1 }, .present = true },
+        // No process is told.
+        .{ .e = .{ .kind = .user, .user = "u" }, .present = true },
+        .{ .e = .{ .kind = .user, .pid = me }, .present = false },
+        .{ .e = .{ .kind = .dead, .user = "u", .pid = me }, .present = false },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.present, c.e.isPresent());
 }
 
 test "what a record may not do" {
