@@ -444,7 +444,7 @@ pub const Parser = struct {
         // A script may have moved open elements into one another.
         if (p.scripting and p.node(id).first != none and p.doc.contains(id, loc.parent)) return;
         p.doc.insert(loc.parent, id, loc.before);
-        if (p.noting) try p.puts.append(p.gpa, .{ .parent = loc.parent, .id = id, .prev = p.node(id).prev, .next = p.node(id).next });
+        if (p.noting or p.scripting and p.doc.has_autofocus) try p.puts.append(p.gpa, .{ .parent = loc.parent, .id = id, .prev = p.node(id).prev, .next = p.node(id).next });
     }
 
     fn createElement(p: *Parser, ns: Ns, t: *const TagToken) Error!NodeId {

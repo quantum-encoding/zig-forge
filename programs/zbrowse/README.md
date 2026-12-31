@@ -133,8 +133,8 @@ React's own server rendering and SvelteKit 3 (`testdata/frameworks`):
   intersection observers;
 - custom elements with `ElementInternals`, as form controls too; shadow trees, open, closed and in the
   markup, with slots, `:host`, `::slotted`, `::part` and focus that a host hands on;
-- events with capture and bubbling, clicks, keys, input, focus, forms and their validation, dialogs,
-  the history API and `popstate`;
+- events with capture and bubbling, clicks, the wheel, keys, the Tab key in the standard's
+  order, input, focus, forms and their validation, dialogs, the history API and `popstate`;
 - timers, animation frames, `requestIdleCallback`, promises and microtasks in the HTML standard's
   order; `MessageChannel`, `structuredClone`, `AbortController`;
 - scripts inline and from files, `async`, `defer`, modules, `import()`, import maps, `integrity`;
@@ -149,8 +149,9 @@ Two refusals are stricter than in other browsers, each one value in `src/script/
 - a page cannot reach any other port of this computer, not even where CORS would let it.
 
 Limits for each page: 256 MiB of script memory, a time limit for each task and for all of them,
-which counts processor time and, more generously, the clock, a limit on nested calls, and limits on requests, timers, nodes and what is written to the console. A
-page that breaks one loses its scripts and stays readable. Scripts reach no programs, and these files:
+which counts processor time and, more generously, the clock, a limit on nested calls, and limits on
+requests, timers, nodes and what is written to the console. A page that breaks one loses its scripts
+and stays readable. Scripts reach no programs, and these files:
 
 - with a folder as the target, all of it is one origin: scripts on its pages can read every file in
   it that is not hidden, and send what they read to the public web;
@@ -169,8 +170,9 @@ A form finds its fields by name (`form.email`), but its own properties come firs
 `action` is `form.elements.action`. Files get into a file field only from
 scripts, through `DataTransfer`.
 `pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
-knows `::before` and `::after`. The Tab key goes through a shadow tree in the order it is shown, with one
-order of `tabindex` for the whole page. The sheets of all shadow trees count up to 12 MB, each, with
+knows `::before` and `::after`. Input comes from a mouse with its
+wheel and a keyboard: no touch, no dragging, no `showPicker()`
+or `navigator.userActivation`. The sheets of all shadow trees count up to 12 MB, each, with
 what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
 UTF-8, so half a surrogate pair cannot be stored in the document.
 
@@ -188,7 +190,7 @@ call). Pages of random markup whose scripts change the tree from inside of every
 back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,514 files of web-platform-tests on the DOM, shadow trees, events, timers, modules, forms,
-history, `fetch` and more: 1,799 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+history, `fetch` and more: 1,934 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

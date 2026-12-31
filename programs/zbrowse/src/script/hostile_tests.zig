@@ -612,10 +612,22 @@ test "a part is looked for by its name" {
     try expectQuick("<div id=h></div>", "const n = document.createElement('style'); n.textContent = '::part(a){top:0}'.repeat(2e5); document.head.append(n); h.attachShadow({ mode: 'open' }).innerHTML = '<i part=b></i>'.repeat(2e4)", "document.body.offsetWidth");
 }
 
+const most_read = @import("../page.zig").limits.max_css + @import("../page.zig").limits.max_scoped_css;
+
+fn expectRead(html: []const u8, make: []const u8, script: []const u8, most: usize) !void {
+    const l = try made(html, make, script);
+    defer l.close();
+    try callGo(l);
+    try testing.expect(l.engine.ended == null);
+    const n = l.engine.page.css_read;
+    errdefer std.debug.print("{s}\n{d} bytes read\n", .{ script, n });
+    try testing.expect(n > 0 and n <= most);
+}
+
 test "a sheet that a tree names many times is read once" {
-    try expectQuick("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 300; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t) => { t.adoptedStyleSheets = Array(256).fill(s) }); document.body.offsetWidth");
+    try expectRead("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 300; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t) => { t.adoptedStyleSheets = Array(256).fill(s) }); document.body.offsetWidth", 2 * 13 * 2e4);
     // Each with one of its own beside it.
-    try expectQuick("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 400; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t, i) => { const own = new CSSStyleSheet(); own.replaceSync('b{top:' + i + 'px}'); t.adoptedStyleSheets = [s, own] }); document.body.offsetWidth");
+    try expectRead("", "const s = new CSSStyleSheet(); s.replaceSync('p{color:red}'.repeat(2e4)); const trees = []; for (let i = 0; i < 400; i++) trees.push(document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }))", "trees.forEach((t, i) => { const own = new CSSStyleSheet(); own.replaceSync('b{top:' + i + 'px}'); t.adoptedStyleSheets = [s, own] }); document.body.offsetWidth", most_read);
 }
 
 test "a sheet that sheets of many trees import counts for each list of sheets" {
@@ -628,12 +640,8 @@ test "a sheet that sheets of many trees import counts for each list of sheets" {
     defer l.close();
     l.files = &.{.{ "/big.css", big, "text/css" }};
     try l.finish();
-    const from = std.Io.Clock.awake.now(testing.io);
     l.engine.world.version += 1;
-    _ = try l.engine.view.fresh();
-    const ms = from.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds();
-    errdefer std.debug.print("{d} ms\n", .{ms});
-    try testing.expect(ms < 3_000);
+    try testing.expect((try l.engine.view.fresh()).css_read <= most_read);
     // The first tree has it.
     l.engine.task({}, struct {
         fn f(_: void, w: *@import("world.zig").World) bind.Error!void {
@@ -645,6 +653,24 @@ test "a sheet that sheets of many trees import counts for each list of sheets" {
 
 test "shadow trees to write are looked up in what is given" {
     try expectQuick("", "const r = document.createElement('div').attachShadow({ mode: 'open' }), l = Array(2e5).fill(r); for (let i = 0; i < 2e4; i++) document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })", "document.body.getHTML({ shadowRoots: l })");
+}
+
+test "a state is looked for by its name" {
+    try expectQuick("<style id=s></style>", "let i; customElements.define('x-a', class extends HTMLElement { constructor() { super(); i = this.attachInternals() } }); document.body.append(document.createElement('x-a')); for (let k = 0; k < 1e5; k++) i.states.add('s' + k); s.textContent = Array.from({ length: 2e3 }, (_, k) => `x-a:state(n${k}) { top: 0 }`).join('') + 'x-a:state(s99999) { color: rgb(1, 2, 3) }'", "const c = getComputedStyle(document.querySelector('x-a')).color; if (c !== 'rgb(1, 2, 3)') for (;;);");
+}
+
+test "a search that ends in the middle of slots leaves nothing behind" {
+    const h = try Hostile.open(
+        \\<body><script>
+        \\const r = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }); r.innerHTML = '<slot></slot>'; r.host.append('x');
+        \\let deep = document.createElement('i'); const low = deep; for (let i = 0; i < 2e4; i++) { const e = document.createElement('i'); e.append(deep); deep = e } deep = low;
+        \\console.log('made')</script><script>for (;;) deep.querySelector('u:has-slotted')</script>
+    , false);
+    h.live.engine.task_ms = 300;
+    try h.live.finish();
+    const ended = h.live.engine.ended;
+    try h.close();
+    try testing.expect(ended == .time);
 }
 
 /// Every node that is there is linked the same way from all sides, and nothing is under itself.

@@ -639,6 +639,8 @@ test "hostile scripts cost their page its scripts, and nothing else" {
         .{ "for (;;);", "ended:Scripts stopped: they ran for too long\n" },
         .{ "try { for (;;); } finally { for (;;); }", "ended:Scripts stopped: they ran for too long\n" },
         .{ "var a = []; for (;;) a.push(new Array(1000).fill(a));", "ended:Scripts stopped: they used too much memory\n" },
+        // Down to the last bytes: the page is laid out all the same.
+        .{ "var a = []; for (let n = 1e6; n >= 1; n = n / 2 | 0) try { for (;;) a.push(new Uint8Array(n)) } catch {} for (;;) a.push({})", "ended:Scripts stopped: they used too much memory\n" },
         .{ "var s = 'xxxxxxxx'; for (;;) { s += s; document.body.append(s) }", "" },
         .{ "for (;;) document.body.append(document.createElement('p'))", "e1:Uncaught RangeError: The page has too many nodes\n" },
         .{ "(function f() { f() })()", "e1:Uncaught RangeError: Maximum call stack size exceeded\n" },
@@ -1066,6 +1068,17 @@ test "resize and intersection observers" {
         l.run();
     }
     try l.expect("0px 0px 0px 0px 0,0.5,1 null|a 100 50 5 112 50|seen a true 1 0|seen low false 0 572|seen in false 0 82|margin true 600|a 60 50 5 72 50|seen a false 0 -300|seen low true 0.35 272|");
+}
+
+test "what is hidden gives the focus up at the next frame, though nothing else asks for one" {
+    const l = try Live.serve("<!doctype html><style>.off { display: none }</style><button id=a>a</button><button id=b>b</button>" ++ to_console ++
+        \\<script>const a = $('a'); a.onblur = () => log('blur', document.activeElement.localName); a.focus();
+        \\setTimeout(() => { a.className = 'off'; log(getComputedStyle(a).display, document.activeElement.id) }, 10);</script>
+    , &.{});
+    defer l.close();
+    l.pass(60);
+    try l.expect("none a|blur body|");
+    try testing.expect(!l.engine.wantsFrame());
 }
 
 test "animations take their time and tell of their end" {
@@ -2485,6 +2498,173 @@ test "markup for an element out of the page is upgraded too, and controls hear t
     );
     defer l.close();
     try testing.expectEqualStrings("0|true|false|false|true|true|in|in,reset,out|", try l.plain());
+}
+
+test "Tab goes through shadow trees where they stand, and to one radio button of a group" {
+    const l = try Live.open(
+        \\<!doctype html><body><input id=a><div id=h><i id=light tabindex=0 slot=s>l</i><i id=lost tabindex=0>n</i></div><div id=skip tabindex=-1></div><input id=z>
+        \\<form><input type=radio name=r id=r1><input type=radio name=r id=r2><input type=radio name=r id=r3 disabled></form><button id=off tabindex=0>x</button><button id=end>e</button><script>
+        \\h.attachShadow({ mode: 'open' }).innerHTML = '<b id=two tabindex=2>2</b><b id=one tabindex=1>1</b><slot name=s tabindex=1></slot><b id=no tabindex=-1>x</b><b id=last tabindex=0>3</b>';
+        \\skip.attachShadow({ mode: 'open' }).innerHTML = '<b id=in tabindex=0>x</b><b id=in2 tabindex=0>x</b>';
+        \\const at = () => { let e = document.activeElement; while (e.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return e.id || e.localName };
+        \\addEventListener('keyup', (e) => { if (e.key === 'Tab') console.log(at()) });
+        \\const [H, S, Z, R2, OFF] = [h, skip, z, r2, off];
+        \\addEventListener('keyup', (e) => { if (e.key === 'n') H.shadowRoot.getElementById('no').focus(); if (e.key === 'i') S.shadowRoot.getElementById('in').focus(); if (e.key === 'c') R2.checked = true; if (e.key === 'd') OFF.disabled = true });
+        \\</script>
+    );
+    defer l.close();
+    const tab = struct {
+        fn f(x: *Live, n: usize, back: bool) !void {
+            for (0..n) |_| {
+                _ = x.engine.give(.{ .key_down = .{ .key = "Tab", .mods = .{ .shift = back } } });
+                _ = x.engine.give(.{ .key_up = .{ .key = "Tab" } });
+                x.run();
+            }
+        }
+        fn on(x: *Live, k: []const u8) void {
+            _ = x.engine.give(.{ .key_up = .{ .key = k } });
+            x.run();
+        }
+    };
+    try tab.f(l, 10, false);
+    try testing.expectEqualStrings("a|one|light|two|last|z|r1|off|end|body|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try tab.f(l, 9, true);
+    try testing.expectEqualStrings("end|off|r1|z|last|two|light|one|a|", try l.plain());
+    l.log.clearRetainingCapacity();
+    tab.on(l, "n");
+    try tab.f(l, 1, false);
+    tab.on(l, "n");
+    try tab.f(l, 1, true);
+    tab.on(l, "i");
+    try tab.f(l, 2, false);
+    tab.on(l, "i");
+    try tab.f(l, 1, true);
+    tab.on(l, "c");
+    try tab.f(l, 3, false);
+    tab.on(l, "d");
+    try tab.f(l, 1, false);
+    // `light` stands in a scope of its own before `no`.
+    try testing.expectEqualStrings("last|light|in2|z|last|z|r2|off|end|", try l.plain());
+}
+
+test "the wheel: listeners first, then the box under it, then the page" {
+    const l = try Live.open(
+        \\<!doctype html><style>body { margin: 0; height: 2000px } #b { width: 100px; height: 100px; overflow: auto } #c { height: 150px }</style><div id=b><div id=c></div></div><script>
+        \\const B = b; let stop = false;
+        \\const say = (e) => { if (stop) e.preventDefault(); console.log(e.type, e.target.id, e.deltaY, e.deltaX, e.clientX, e.ctrlKey, e.cancelable) };
+        \\B.addEventListener('wheel', say);
+        \\B.addEventListener('scroll', () => console.log('box', B.scrollTop)); addEventListener('scroll', () => console.log('page', scrollY));
+        \\addEventListener('keyup', () => { if (!stop) return stop = true; B.removeEventListener('wheel', say); B.addEventListener('wheel', say, { passive: true }) });
+        \\</script>
+    );
+    defer l.close();
+    const roll = struct {
+        fn f(x: *Live) void {
+            _ = x.engine.give(.{ .wheel = .{ .x = 10, .y = 20, .dx = 1, .dy = 40, .mods = .{ .ctrl = true } } });
+            x.run();
+            x.engine.frame();
+            x.run();
+        }
+    }.f;
+    for (0..3) |_| roll(l);
+    _ = l.engine.give(.{ .key_up = .{ .key = "x" } });
+    roll(l);
+    _ = l.engine.give(.{ .key_up = .{ .key = "x" } });
+    roll(l);
+    const one = "wheel c 40 1 10 true true|";
+    try testing.expectEqualStrings(one ++ "box 40|" ++ one ++ "box 50|" ++ one ++ "page 40|" ++ one ++ "wheel c 40 1 10 true false|page 80|", try l.plain());
+}
+
+test "autofocus: the first that came into the page and can have it, once, before the frame's callbacks" {
+    const page = struct {
+        fn at(comptime body: []const u8, want: []const u8) !void {
+            const l = try Live.open("<!doctype html><body><script>addEventListener('focusin', (e) => console.log(e.target.id)); const show = () => console.log('at', document.activeElement.id || document.activeElement.localName);</script>" ++ body);
+            defer l.close();
+            if (l.engine.wantsFrame()) l.engine.frame();
+            if (l.engine.wantsFrame()) l.engine.frame();
+            l.run();
+            try testing.expectEqualStrings(want, try l.plain());
+        }
+    };
+    try page.at("<input id=a disabled autofocus><p id=p autofocus>x</p><input id=b autofocus><input id=c autofocus><script>show(); requestAnimationFrame(show)</script>", "at body|b|at b|");
+    // Order of arrival, not of the tree; one put in again has come later.
+    try page.at("<i id=i></i><script>for (const id of ['x', 'y', 'z']) { const e = document.createElement('input'); e.id = id; e.autofocus = true; i.prepend(e) } i.append(x); requestAnimationFrame(show)</script>", "y|at y|");
+    try page.at("<div id=d></div><script>d.innerHTML = '<b><input id=in autofocus></b>'; requestAnimationFrame(show)</script>", "in|at in|");
+    // Not when the attribute comes later, the element has gone, or something has the focus.
+    try page.at("<input id=a><input id=b autofocus><script>a.autofocus = true; b.remove(); requestAnimationFrame(show)</script>", "at body|");
+    try page.at("<input id=a><input id=b autofocus><script>a.focus(); requestAnimationFrame(() => { a.blur(); show(); requestAnimationFrame(show) })</script>", "a|at body|at body|");
+    // What could not have it does not stand in the way of what comes later.
+    try page.at("<input id=a hidden autofocus><script>requestAnimationFrame(() => { const e = document.createElement('input'); e.id = 'n'; e.autofocus = true; document.body.append(e); requestAnimationFrame(show) })</script>", "n|at n|");
+}
+
+test "keypress goes to the body when nothing has the focus" {
+    const l = try Live.open("<!doctype html><body><p>x</p><script>for (const n of ['keydown', 'keypress', 'keyup']) document.addEventListener(n, (e) => console.log(n, e.target.localName, e.key))</script>");
+    defer l.close();
+    l.@"type"("a");
+    try testing.expect(std.mem.indexOf(u8, try l.plain(), "keypress body a|") != null);
+}
+
+test "the space bar makes its button alone :active, Enter sends the form from any field" {
+    const l = try Live.open(
+        \\<!doctype html><body><p><button id=b>b</button><input type=checkbox id=k></p><form id=f><input type=date id=t><input type=range id=r></form><script>
+        \\const says = (e) => console.log(e.type, [...document.querySelectorAll(':active')].map((x) => x.id || x.localName).join());
+        \\for (const n of ['keyup', 'focusin', 'click']) addEventListener(n, says);
+        \\document.addEventListener('keydown', (e) => { setTimeout(says, 0, { type: 'held' }); if (e.target.id === 'k') e.target.disabled = true });
+        \\f.addEventListener('submit', (e) => { e.preventDefault(); console.log('submit') });
+        \\const [B, K, T, R] = [b, k, t, r]; const go = (x) => x.focus();
+        \\B.addEventListener('focus', () => {}); go(B);
+        \\</script>
+    );
+    defer l.close();
+    l.log.clearRetainingCapacity();
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    l.run();
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    try l.expect("held b|keyup |click |");
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    _ = l.engine.give(.{ .key_down = .{ .key = "Tab" } });
+    _ = l.engine.give(.{ .key_up = .{ .key = "Tab" } });
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    try l.expect("focusin |keyup |keyup |held |held |");
+    // The listener switches the box off: the key has nothing left to press.
+    _ = l.engine.give(.{ .key_down = .{ .key = " ", .text = " " } });
+    l.run();
+    try l.expect("held |");
+    _ = l.engine.give(.{ .key_up = .{ .key = " " } });
+    l.run();
+    l.log.clearRetainingCapacity();
+    for ([_][]const u8{ "t", "r" }) |id| {
+        try l.click(id);
+        l.log.clearRetainingCapacity();
+        l.press("Enter");
+        try testing.expect(std.mem.indexOf(u8, try l.plain(), "submit|") != null);
+    }
+}
+
+test "a number is typed sign by sign, and is a value once it is one" {
+    const l = try Live.open(
+        \\<!doctype html><input type=number id=n required maxlength=2><input type=email id=e><label id=l>x<input type=checkbox id=k></label><script>
+        \\const [N, E, K] = [n, e, k];
+        \\addEventListener('input', (x) => console.log(x.target.value, N.validity.badInput, N.validity.valueMissing));
+        \\addEventListener('mousedown', () => console.log(K.matches(':active'))); addEventListener('mouseup', () => console.log(K.matches(':active')));
+        \\</script>
+    );
+    defer l.close();
+    try l.click("n");
+    l.log.clearRetainingCapacity();
+    l.@"type"("-1x.5e-+3");
+    try testing.expectEqualStrings(" true true|-1 false false|-1 false false|-1.5 false false| true true| true true|-1.5e-3 false false|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("e");
+    l.log.clearRetainingCapacity();
+    l.@"type"(" a");
+    try testing.expectEqualStrings(" false false|a false false|", try l.plain());
+    l.log.clearRetainingCapacity();
+    try l.click("l");
+    try testing.expect(std.mem.startsWith(u8, try l.plain(), "true|"));
 }
 
 test "a sheet that a script made imports nothing" {

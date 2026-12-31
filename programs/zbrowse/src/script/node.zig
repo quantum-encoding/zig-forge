@@ -254,6 +254,7 @@ fn placeFor(w: *World, parent: NodeId, node: NodeId, before: NodeId, replaced: [
     }
     try range.arrived(w, parent, first, count);
     if (first != none) try forms.arrived(w, first, last);
+    if (first != none and d.has_autofocus) try @import("input.zig").arrived(w, first, last);
     if (watched) try observer.children(w, parent, added.items, replaced, if (first == none) (if (before == none) d.get(parent).last else d.get(before).prev) else d.get(first).prev, before);
     if (moved) try custom.removed(w, node);
     if (adopts) try custom.adopted(w, node, from, try documentOf(w, parent));

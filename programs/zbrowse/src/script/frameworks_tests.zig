@@ -4,7 +4,9 @@
 const std = @import("std");
 const testing = std.testing;
 const run = @import("../agent/tests.zig").run;
-const Engine = @import("zbrowse_core").script_engine.Engine;
+const Scratch = @import("../agent/tests.zig").Scratch;
+const core = @import("zbrowse_core");
+const Engine = core.script_engine.Engine;
 
 const folder = "testdata/frameworks/";
 
@@ -67,4 +69,65 @@ test "pages rendered on a server and taken over by the client" {
     try act("sveltekit", &.{}, &.{ "Hydrated", "Hello world", "!From the server" });
     try act("sveltekit", &.{ "click #count", "click #count", "click input", "type !" }, &.{ "Clicked 2", "Hello world!" });
     try act("sveltekit", &.{ "click a[href='/notes']", "click #second" }, &.{ "Loaded as data by the client.", "All notes" });
+}
+
+/// The picture `zbrowse shot` makes of an application after `steps`, and one pixel of it.
+const Picture = struct {
+    image: core.image.Image,
+
+    fn of(a: std.mem.Allocator, comptime app: []const u8, comptime steps: []const [:0]const u8) !Picture {
+        const file = try (try Scratch.init(a)).at("app-" ++ app ++ ".png");
+        const line = comptime blk: {
+            var l: [3 + 2 * steps.len][:0]const u8 = undefined;
+            l[0..3].* = .{ "shot", folder ++ app ++ "/dist", "--scripts" };
+            for (steps, 0..) |s, i| l[3 + 2 * i ..][0..2].* = .{ "--do", s };
+            break :blk l;
+        };
+        Engine.patience = 4;
+        defer Engine.patience = 1;
+        const r = try run(&(line ++ .{ "--out", file }));
+        defer r.deinit();
+        if (r.exit != .ok or !r.has("1280x800 px") or r.has("console error") or r.has("not done")) {
+            std.debug.print("{s}:\n{s}\n", .{ app, r.text });
+            return error.TestUnexpectedResult;
+        }
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, file, a, .limited(16 << 20));
+        return .{ .image = try core.decode.decode(a, bytes) };
+    }
+
+    fn at(p: *const Picture, x: usize, y: usize) u32 {
+        const s = &p.image.surface;
+        return s.pixels[y * s.stride + x];
+    }
+};
+
+test "pictures of built applications: the colours of their sheets, and the same page from React and Svelte" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The two have the same markup and sheet, but nothing of their scripts in common.
+    inline for (.{
+        &[_][:0]const u8{},
+        &[_][:0]const u8{ "click #more", "click #theme" },
+        &[_][:0]const u8{ "click a[href='/tasks']", "click #reverse", "click li[data-id='3'] input" },
+        &[_][:0]const u8{ "click a[href='/form']", "click input[name='title']", "type water plants", "click input[value='large']" },
+    }, 0..) |steps, i| {
+        const x = try Picture.of(a, "react", steps);
+        const y = try Picture.of(a, "svelte", steps);
+        try testing.expectEqualSlices(u32, x.image.surface.pixels, y.image.surface.pixels);
+        // `:root` and `.app.dark`.
+        try testing.expectEqual(@as(u32, 0xfff8fafc), x.at(5, 5));
+        try testing.expectEqual(@as(u32, if (i == 1) 0xff1f2937 else 0xfff8fafc), x.at(640, 10));
+    }
+    // `.about` comes in a sheet of its own, loaded with the page's script.
+    inline for (spa) |app| {
+        const x = try Picture.of(a, app, &.{"click a[href='/about']"});
+        try testing.expectEqual(@as(u32, 0xffdcfce7), x.at(960, 180));
+    }
+    inline for (.{ "react-ssr", "sveltekit" }) |app| {
+        const x = try Picture.of(a, app, &.{});
+        var inked: usize = 0;
+        for (x.image.surface.pixels) |p| inked += @intFromBool(p != x.at(1270, 790));
+        try testing.expect(inked > 500);
+    }
 }

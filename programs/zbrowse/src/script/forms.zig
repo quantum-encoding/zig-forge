@@ -58,7 +58,7 @@ pub const InputType = enum {
     }
 
     /// Any text will do, so its length and pattern can be asked for.
-    fn isFree(t: InputType) bool {
+    pub fn isFree(t: InputType) bool {
         return switch (t) {
             .text, .search, .tel, .url, .email, .password => true,
             else => false,
@@ -313,6 +313,19 @@ fn firstChild(d: *const Document, id: NodeId, tag: dom.Tag) NodeId {
 
 /// The value a script or a form sees. Owned by the caller, from `w.a`.
 pub fn valueOf(w: *World, id: NodeId) Error![]u8 {
+    const v = try typedOf(w, id);
+    const d = w.doc;
+    if (d.get(id).tag != .input or d.liveValue(id) == null) return v;
+    const t = InputType.of(d, id);
+    if (t != .number and t != .email and t != .url) return v;
+    defer w.a.free(v);
+    // What stands in the field may be a number in the making.
+    const end = v.len - @intFromBool(t == .number and std.mem.endsWith(u8, v, "."));
+    return clean(w, id, t, v[0..end]);
+}
+
+/// What stands in a field, which for some kinds is not yet a value. Owned by the caller, from `w.a`.
+pub fn typedOf(w: *World, id: NodeId) Error![]u8 {
     const d = w.doc;
     switch (d.get(id).tag) {
         .input => {
@@ -549,7 +562,7 @@ pub fn oneBreak(w: *World, out: *std.ArrayList(u8), s: []const u8) Error!void {
 
 fn store(w: *World, id: NodeId, v: []const u8) Error!void {
     const d = w.doc;
-    const was = try valueOf(w, id);
+    const was = try typedOf(w, id);
     defer w.a.free(was);
     const same = std.mem.eql(u8, was, v);
     if (same and d.liveValue(id) != null) return;
@@ -813,7 +826,7 @@ pub fn byteAt(s: []const u8, at: u32) usize {
 
 /// Until something sets it, the cursor stands at the start.
 pub fn selection(w: *World, id: NodeId) Error![2]u32 {
-    const v = try valueOf(w, id);
+    const v = try typedOf(w, id);
     defer w.a.free(v);
     const end = units(v);
     const s = (if (w.doc.controls.get(id)) |c| c.selection else null) orelse return .{ 0, 0 };
@@ -829,7 +842,7 @@ pub fn setSelection(w: *World, id: NodeId, from: u32, to: u32) Error!void {
 /// Put the cursor behind the text, where a click on a field leaves it, or select all of it, as the
 /// Tab key does.
 pub fn enter(w: *World, id: NodeId, all: bool) Error!void {
-    const v = try valueOf(w, id);
+    const v = try typedOf(w, id);
     defer w.a.free(v);
     const end = units(v);
     try setSelection(w, id, if (all) 0 else end, end);
@@ -837,7 +850,7 @@ pub fn enter(w: *World, id: NodeId, all: bool) Error!void {
 
 /// "Set the selection range", which tells the page.
 fn selectRange(w: *World, id: NodeId, from: u32, to: u32, direction: dom.Direction) Error!void {
-    const v = try valueOf(w, id);
+    const v = try typedOf(w, id);
     defer w.a.free(v);
     const end = units(v);
     const was = try selection(w, id);
@@ -857,7 +870,7 @@ fn selected(w: *World, target: Value, _: Value) Error!void {
 
 /// Replace the selected text, as typing does.
 pub fn replaceSelection(w: *World, id: NodeId, with: []const u8) Error!void {
-    const v = try valueOf(w, id);
+    const v = try typedOf(w, id);
     defer w.a.free(v);
     const s = try selection(w, id);
     const a = byteAt(v, s[0]);
@@ -933,6 +946,7 @@ fn faults(w: *World, id: NodeId) Error!std.EnumSet(Fault) {
         },
         else => {},
     };
+    if (t == .number and v.len == 0) if (d.liveValue(id)) |typed| if (typed.len > 0) f.insert(.badInput);
     if (v.len == 0) return f;
     if ((tag == .textarea or tag == .input and t.isFree()) and (if (d.controls.get(id)) |c| c.typed else false)) {
         const n = units(v);
@@ -1072,7 +1086,7 @@ pub fn hasState(ctx: *anyopaque, id: NodeId, s: dom.State) bool {
         },
         .@"placeholder-shown" => {
             if (!text or d.attr(id, "placeholder") == null) return false;
-            const v = valueOf(w, id) catch return false;
+            const v = typedOf(w, id) catch return false;
             defer w.a.free(v);
             return v.len == 0;
         },
@@ -1378,7 +1392,7 @@ pub fn reset(w: *World, form: NodeId) Error!void {
         c.checked = null;
         c.dirty = false;
         if (c.selection) |*s| {
-            const text = try valueOf(w, id);
+            const text = try typedOf(w, id);
             defer w.a.free(text);
             const n = units(text);
             s.* = .{ @min(s[0], n), @min(s[1], n) };
@@ -1940,7 +1954,7 @@ fn act(rt: *Runtime, c: *const Call) Error!Value {
             const was = try selection(w, id);
             if (c.args.len < 3) from, to = was;
             if (from > to) return exception.throw(w, .IndexSizeError, "The start is after the end", .{});
-            const v = try valueOf(w, id);
+            const v = try typedOf(w, id);
             defer w.a.free(v);
             const end = units(v);
             from = @min(from, end);
