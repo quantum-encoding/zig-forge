@@ -10,6 +10,12 @@ const Modifiers = zwp.protocol.Modifiers;
 pub const name = "us";
 
 pub const key = struct {
+    pub const escape: u16 = 1;
+    pub const tab: u16 = 15;
+    pub const up: u16 = 103;
+    pub const left: u16 = 105;
+    pub const right: u16 = 106;
+    pub const down: u16 = 108;
     pub const left_ctrl: u16 = 29;
     pub const left_shift: u16 = 42;
     pub const right_shift: u16 = 54;

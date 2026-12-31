@@ -1,12 +1,12 @@
 # zig-forge
 
-145 programs and libraries, 143 core utilities, a DOOM port and an operating system, written in Zig by QUANTUM ENCODING LTD.
+146 programs and libraries, 143 core utilities, a DOOM port and an operating system, written in Zig by QUANTUM ENCODING LTD.
 
 Each directory under `programs/` stands alone: its own build file, its own tests, and in most cases a README that says what it does, what it doesn't, and how it was checked. Take the one you need.
 
 | Directory | Contents |
 |---|---|
-| [`programs/`](programs) | The 145 programs and libraries [listed below](#programs-and-libraries) |
+| [`programs/`](programs) | The 146 programs and libraries [listed below](#programs-and-libraries) |
 | [`zig_core_utils/`](zig_core_utils) | `ls`, `grep`, `sed`, `tar` and [143 in all](#core-utilities) |
 | [`zigix_dev/`](zigix_dev) | [Zigix](#zigix), an operating system for x86_64, ARM64 and RISC-V |
 | [`zig_doom/`](zig_doom) | DOOM |
@@ -164,6 +164,7 @@ The code ranges from audited libraries to experiments, so read a program's READM
 | [zterm_ui](programs/zterm_ui) | A terminal as a window |
 | [zfiles_ui](programs/zfiles_ui) | A file browser as a window |
 | [zmonitor_ui](programs/zmonitor_ui) | A system monitor as a window |
+| [zsettings_ui](programs/zsettings_ui) | The settings as a window |
 | [zwp](programs/zwp) | Zigix window protocol |
 | [zcomp](programs/zcomp) | Core of the Zigix compositor |
 | [zig_flight](programs/zig_flight) | Avionics display for X-Plane 12 |

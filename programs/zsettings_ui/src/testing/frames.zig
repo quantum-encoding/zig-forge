@@ -1,0 +1,57 @@
+//! Golden frames of the pages and of a setting that was not saved.
+
+const std = @import("std");
+const zr = @import("zraster");
+const zui = @import("zui");
+const harness = @import("zraster_testing");
+const goldens = @import("goldens");
+const build_options = @import("build_options");
+const System = @import("window.zig").System;
+const sym = zui.event.sym;
+
+const width = 680;
+const height = 440;
+const What = enum { time, display, sound, network, disks, about, unsaved };
+
+fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var d: System = .{};
+            try d.init(a);
+            defer d.win.deinit();
+            d.win.ui.scale = scale;
+            d.win.ui.theme.scale = scale;
+            d.win.ui.resize(width, height);
+            switch (what) {
+                .time => {},
+                .display => d.key(sym.down),
+                .sound => for (0..2) |_| d.key(sym.down),
+                .network => for (0..3) |_| d.key(sym.down),
+                .disks => for (0..4) |_| d.key(sym.down),
+                .about => d.key(sym.end),
+                .unsaved => {
+                    d.fault = error.DiskFull;
+                    d.key(sym.tab);
+                    d.key(sym.right);
+                },
+            }
+            d.win.ui.paintAll(s);
+        }
+    }.render;
+}
+
+test "goldens: each page, and a setting that was not saved" {
+    const w = width;
+    const h = height;
+    const scenes = [_]harness.Scene{
+        .{ .name = "time@1x", .width = w, .height = h, .render = scene(1, .time) },
+        .{ .name = "display@1x", .width = w, .height = h, .render = scene(1, .display) },
+        .{ .name = "sound@1x", .width = w, .height = h, .render = scene(1, .sound) },
+        .{ .name = "network@1x", .width = w, .height = h, .render = scene(1, .network) },
+        .{ .name = "disks@1x", .width = w, .height = h, .render = scene(1, .disks) },
+        .{ .name = "disks@2x", .width = 2 * w, .height = 2 * h, .render = scene(2, .disks) },
+        .{ .name = "about@1x", .width = w, .height = h, .render = scene(1, .about) },
+        .{ .name = "unsaved@1x", .width = w, .height = h, .render = scene(1, .unsaved) },
+    };
+    try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
+}

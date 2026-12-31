@@ -8,6 +8,7 @@ pub const input = @import("input.zig");
 pub const keymap = @import("keymap.zig");
 pub const access = @import("access.zig");
 pub const chrome = @import("chrome.zig");
+pub const arrange = @import("arrange.zig");
 
 pub const Compositor = compositor.Compositor;
 pub const Client = compositor.Client;
@@ -25,4 +26,5 @@ test {
     _ = keymap;
     _ = access;
     _ = chrome;
+    _ = arrange;
 }

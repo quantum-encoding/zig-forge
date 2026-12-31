@@ -170,8 +170,7 @@ changes shows its end at once. Text a script gives to
 A form finds its fields by name (`form.email`), but its own properties come first: a field called
 `action` is `form.elements.action`. Files get into a file field only from
 scripts, through `DataTransfer`.
-`pattern` is read with the `u` flag, as the engine has no `v`. Of pseudo-elements `getComputedStyle`
-knows `::before` and `::after`. Input comes from a mouse with its
+Of pseudo-elements `getComputedStyle` knows `::before` and `::after`. Input comes from a mouse with its
 wheel and a keyboard: no touch, no dragging, no `showPicker()`
 or `navigator.userActivation`. The sheets of all shadow trees count up to 12 MB, each, with
 what it imports, once for every different list of sheets it is in; a tree past that goes without. Text is
@@ -191,7 +190,7 @@ call). Pages of random markup whose scripts change the tree from inside of every
 back (`src/script/hostile_tests.js`; `-Dfilter="random calls" -Drounds=5000 -Dseed=9`). `goldens/` locks drift only; it does not say the picture is right.
 
 For scripts, 3,514 files of web-platform-tests on the DOM, shadow trees, events, timers, modules, forms,
-history, `fetch` and more: 1,934 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
+history, `fetch` and more: 1,937 pass whole, the rest stand in `testdata/wpt/results.txt` with a reason each.
 `zig build wpt` runs them alone, `-Dwpt=dom/events/` some of them with what fails, `-Dupdate-wpt`
 rewrites the list (`testdata/wpt/README.md`).
 

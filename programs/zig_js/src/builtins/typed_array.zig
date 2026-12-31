@@ -18,6 +18,7 @@ pub const Kind = enum(u8) {
     u16,
     i32,
     u32,
+    f16,
     f32,
     f64,
     i64,
@@ -26,7 +27,7 @@ pub const Kind = enum(u8) {
     pub fn size(k: Kind) usize {
         return switch (k) {
             .i8, .u8, .u8c => 1,
-            .i16, .u16 => 2,
+            .i16, .u16, .f16 => 2,
             .i32, .u32, .f32 => 4,
             .f64, .i64, .u64 => 8,
         };
@@ -45,6 +46,7 @@ pub const Kind = enum(u8) {
             .u16 => "Uint16Array",
             .i32 => "Int32Array",
             .u32 => "Uint32Array",
+            .f16 => "Float16Array",
             .f32 => "Float32Array",
             .f64 => "Float64Array",
             .i64 => "BigInt64Array",
@@ -63,7 +65,17 @@ pub fn length(t: *const obj.Typed) ?usize {
 }
 
 pub fn isFixedLength(t: *const obj.Typed) bool {
-    return t.len != null and t.buffer.data.array_buffer.max_len == null;
+    const b = t.buffer.data.array_buffer;
+    return t.len != null and (b.max_len == null or b.shared);
+}
+
+/// Bytes in range of a DataView, or null as for `length`.
+pub fn viewLength(d: *const obj.DataView) ?usize {
+    const b = d.buffer.data.array_buffer;
+    if (b.detached or d.offset > b.len) return null;
+    const room = b.len - d.offset;
+    const n = d.len orelse return room;
+    return if (n <= room) n else null;
 }
 
 /// The index a canonical numeric key names: any number spelled canonically counts, so "-0"
@@ -123,6 +135,7 @@ pub fn numberToRaw(k: Kind, n: f64) ?u64 {
             const d = n - f;
             break :blk if (d > 0.5 or (d == 0.5 and i & 1 == 1)) i + 1 else i;
         },
+        .f16 => @as(u16, @bitCast(@as(f16, @floatCast(n)))),
         .f32 => @as(u32, @bitCast(@as(f32, @floatCast(n)))),
         .f64 => @bitCast(n),
         .i64, .u64 => null,
@@ -182,6 +195,7 @@ fn rawNumber(k: Kind, raw: u64) ?Value {
         .u16 => .num(@as(u16, @truncate(raw))),
         .i32 => .num(@as(i32, @bitCast(@as(u32, @truncate(raw))))),
         .u32 => .num(@as(u32, @truncate(raw))),
+        .f16 => .{ .number = @as(f16, @bitCast(@as(u16, @truncate(raw)))) },
         .f32 => .{ .number = @as(f32, @bitCast(@as(u32, @truncate(raw)))) },
         .f64 => .{ .number = @bitCast(raw) },
         .i64, .u64 => null,

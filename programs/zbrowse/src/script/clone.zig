@@ -63,11 +63,13 @@ const Copier = struct {
                 if (b.detached or b.shared) return c.refuse(.{ .object = o });
                 try rt.tick(b.len / 64);
                 const n = try js.binary.newBuffer(rt, realm.get(.array_buffer_prototype), b.len, false);
+                n.data.array_buffer.max_len = b.max_len;
                 @memcpy(n.data.array_buffer.slice(), b.slice());
                 try c.keep(o, n);
                 return n;
             },
             .typed_array => |t| {
+                if (js.typed_array.length(t) == null) return c.refuse(.{ .object = o });
                 const buffer = try c.object(t.buffer);
                 const own = try rt.gpa.create(obj.Typed);
                 own.* = t.*;
@@ -80,6 +82,7 @@ const Copier = struct {
                 return n;
             },
             .data_view => |t| {
+                if (js.typed_array.viewLength(t) == null) return c.refuse(.{ .object = o });
                 const buffer = try c.object(t.buffer);
                 const own = try rt.gpa.create(obj.DataView);
                 own.* = t.*;

@@ -3,6 +3,7 @@ const std = @import("std");
 const v = @import("../value.zig");
 const obj = @import("../object.zig");
 const string = @import("../string.zig");
+const chars = @import("../unicode.zig");
 const convert = @import("../convert.zig");
 const bytecode = @import("../bytecode.zig");
 const regexp = @import("../regexp.zig");
@@ -164,11 +165,14 @@ fn builtinExec(rt: *Runtime, o: *Object, s: *String) Error!?*Object {
         const x: Value = if (a == unset) .undefined else .{ .string = try string.fromView(rt, w.slice(a, b)) };
         try array.append(rt, out, x);
         const name = prog.group_names[i];
-        if (name) |n| try groups.object.put(rt, try rt.toKeyString(n), x, .all);
+        // Of several groups with one name, the one that took part.
+        const key = if (name) |n| try rt.toKeyString(n) else null;
+        const tell = if (key) |k| a != unset or groups.object.shape.lookup(k) == null else false;
+        if (tell) try groups.object.put(rt, key.?, x, .all);
         if (indices) |ix| {
             const pair: Value = if (a == unset) .undefined else .{ .object = try rt.newArray(&.{ .num(a), .num(b) }) };
             try array.append(rt, ix, pair);
-            if (name) |n| try igroups.object.put(rt, try rt.toKeyString(n), pair, .all);
+            if (tell) try igroups.object.put(rt, key.?, pair, .all);
         }
     }
     try out.put(rt, rt.key(.index), .num(caps[0]), .all);
@@ -300,14 +304,13 @@ fn sourceGetter(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .string = try b.finish() };
 }
 
-const flag_names = [_][]const u8{ "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "sticky" };
-const flag_chars = "dgimsuy";
+const flag_names = [_][]const u8{ "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky" };
+const flag_chars = "dgimsuvy";
 
 fn flagsGetter(rt: *Runtime, c: *const Call) Error!Value {
     const o = try thisObject(rt, c);
     var buf: [flag_names.len + 1]u8 = undefined;
     var n: usize = 0;
-    // `unicodeSets` sits between unicode and sticky in the specification's order.
     for (flag_names, flag_chars) |name, ch| {
         if (rt.toBoolean(try o.get(rt, .{ .string = try rt.intern(.{ .latin1 = name }) }))) {
             buf[n] = ch;
@@ -336,6 +339,10 @@ fn hasFlag(rt: *Runtime, flags: *String, ch: u8) Error!bool {
     return try string.find(rt, try flags.view(rt), .{ .latin1 = &.{ch} }, 0) != null;
 }
 
+fn isUnicode(rt: *Runtime, flags: *String) Error!bool {
+    return try hasFlag(rt, flags, 'u') or try hasFlag(rt, flags, 'v');
+}
+
 fn flagsOf(rt: *Runtime, o: *Object) Error!*String {
     return rt.toStr(try o.get(rt, rt.key(.flags)));
 }
@@ -350,7 +357,7 @@ fn match(rt: *Runtime, c: *const Call) Error!Value {
     try rt.heap.root(&s.cell);
     const flags = try flagsOf(rt, o);
     if (!try hasFlag(rt, flags, 'g')) return Value.from(try execAny(rt, o, s));
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     try setLastIndex(rt, o, 0);
     const out = try rt.newArray(&.{});
     const m = rt.heap.mark();
@@ -390,7 +397,7 @@ fn matchAll(rt: *Runtime, c: *const Call) Error!Value {
     const T = std.meta.Child(@FieldType(obj.Data, "regexp_iter"));
     const d = try rt.gpa.create(T);
     errdefer rt.gpa.destroy(d);
-    d.* = .{ .regexp = re, .string = s, .global = try hasFlag(rt, flags, 'g'), .unicode = try hasFlag(rt, flags, 'u'), .done = false };
+    d.* = .{ .regexp = re, .string = s, .global = try hasFlag(rt, flags, 'g'), .unicode = try isUnicode(rt, flags), .done = false };
     return .{ .object = try Object.create(rt, rt.realm.get(.regexp_iterator_prototype), .{ .regexp_iter = d }) };
 }
 
@@ -429,7 +436,7 @@ fn replace(rt: *Runtime, c: *const Call) Error!Value {
     try rt.rootValue(with);
     const flags = try flagsOf(rt, o);
     const global = try hasFlag(rt, flags, 'g');
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     if (global) try setLastIndex(rt, o, 0);
     const w = try s.view(rt);
     if (direct(rt, o, global, uni)) |prog| {
@@ -554,7 +561,7 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
     try rt.heap.root(&s.cell);
     const k = try convert.speciesConstructor(rt, o, rt.realm.get(.regexp));
     const flags = try flagsOf(rt, o);
-    const uni = try hasFlag(rt, flags, 'u');
+    const uni = try isUnicode(rt, flags);
     const nf = if (try hasFlag(rt, flags, 'y')) flags else try string.concat(rt, flags, try rt.charString('y'));
     const re = (try rt.construct(k, &.{ .{ .object = o }, .{ .string = nf } }, k)).object;
     const out = try rt.newArray(&.{});
@@ -597,6 +604,47 @@ fn split(rt: *Runtime, c: *const Call) Error!Value {
     return .{ .object = out };
 }
 
+/// `RegExp.escape`: text that a pattern matches as it is.
+fn escape(rt: *Runtime, c: *const Call) Error!Value {
+    if (c.arg(0) != .string) return rt.throwType("{f} is not a string", .{rt.fmtValue(c.arg(0))});
+    const w = try c.arg(0).string.view(rt);
+    try rt.tick(w.len());
+    var b: string.Builder = .init(rt);
+    defer b.deinit();
+    var i: usize = 0;
+    while (i < w.len()) {
+        const p = w.codePoint(i);
+        const first = i == 0;
+        i += p.len;
+        const x: u8 = if (p.cp < 0x80) @intCast(p.cp) else 0;
+        const control: ?u8 = switch (x) {
+            '\t' => 't',
+            '\n' => 'n',
+            0x0b => 'v',
+            0x0c => 'f',
+            '\r' => 'r',
+            else => null,
+        };
+        if (control) |e| {
+            try b.latin1(&.{ '\\', e });
+        } else if (x != 0 and std.mem.indexOfScalar(u8, "^$\\.*+?()[]{}|/", x) != null) {
+            try b.latin1(&.{ '\\', x });
+        } else if (first and std.ascii.isAlphanumeric(x) or x != 0 and std.mem.indexOfScalar(u8, ",-=<>#&!%:;@~'`\" ", x) != null or
+            p.cp >= 0xd800 and p.cp <= 0xdfff or p.cp > 0x7f and chars.isSpace(p.cp))
+        {
+            // White space and lone surrogates, so four digits are enough.
+            const digits: usize = if (p.cp <= 0xff) 2 else 4;
+            try b.latin1(if (digits == 2) "\\x" else "\\u");
+            for (0..digits) |k| {
+                const d: u4 = @truncate(p.cp >> @intCast(4 * (digits - 1 - k)));
+                try b.latin1("0123456789abcdef"[d..][0..1]);
+            }
+        } else try b.codePoint(p.cp);
+    }
+    return .{ .string = try b.finish() };
+}
+
+pub const statics = [_]Def{.{ .name = "escape", .f = escape, .len = 1 }};
 pub const methods = blk: {
     const base = [_]Def{
         .{ .name = "compile", .f = compile, .len = 2 },

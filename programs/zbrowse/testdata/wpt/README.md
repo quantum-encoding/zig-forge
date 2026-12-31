@@ -85,8 +85,8 @@ itself, not percentages of the total.
 | `dom/nodes` | 220 of 310 | 7,979 of 10,382 |
 | `dom/ranges` | 37 of 45 | 40,276 of 40,816 |
 | `dom/traversal` | 15 of 18 | 1,602 of 1,610 |
-| `fetch` | 92 of 170 | 1,942 of 2,405 |
-| `FileAPI` | 40 of 65 | 740 of 853 |
+| `fetch` | 94 of 170 | 1,945 of 2,405 |
+| `FileAPI` | 40 of 65 | 741 of 853 |
 | `html/browsers/history` | 54 of 147 | 102 of 416 |
 | `html/dom/elements` | 46 of 61 | 1,661 of 1,820 |
 | `html/interaction/focus` | 33 of 60 | 211 of 268 |
@@ -97,15 +97,15 @@ itself, not percentages of the total.
 | `html/webappapis/scripting` | 61 of 109 | 1,417 of 1,646 |
 | `html/webappapis/timers` | 15 of 18 | 25 of 26 |
 | `intersection-observer` | 51 of 168 | 226 of 430 |
-| `resize-observer` | 20 of 36 | 83 of 105 |
+| `resize-observer` | 21 of 36 | 84 of 105 |
 | `shadow-dom` | 154 of 242 | 8,840 of 9,000 |
 | `url` | 18 of 33 | 7,557 of 9,327 |
 | `webmessaging` | 72 of 139 | 147 of 235 |
 | `xhr` | 155 of 332 | 975 of 1,456 |
-| all | 1,934 of 3,514 | 84,553 of 95,314 |
+| all | 1,937 of 3,514 | 84,558 of 95,314 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 651, newer 243, sync 93, gap 62, layout 54, workers 49, builtins 47, xml 34, referrer 31, whole 31, svg
+frames 651, newer 241, sync 93, gap 61, layout 54, workers 49, builtins 47, xml 34, referrer 31, whole 31, svg
 29, animation 27, touch 26, origin 18, disputed 14, cache 14, picker 14, write 12, password 11, idna 11,
 import 11, legacy 10, drag 10, streams 8, media 7, cookies 7, method 6, quota 6, charset 6, idl 5, surrogates
 5, server 5, editing 4, tls 4, nonce 4, bytes 3, carry 3, address 2, driver 1, range 1, names 1.

@@ -1741,6 +1741,22 @@ test "a pattern that the flag v refuses is ignored" {
     try p.run("[a, b, c].map(x => x.validity.patternMismatch).join()", "false,true,false");
 }
 
+test "a buffer that grows while it is copied, with a view on the new part" {
+    const l = try Live.open(
+        \\<!doctype html><script>
+        \\for (const make of [b => new Uint8Array(b, 8, 4), b => new Uint8Array(b, 8), b => new DataView(b, 8, 4)]) {
+        \\  const b = new ArrayBuffer(8, { maxByteLength: 64 });
+        \\  const c = structuredClone({ b, get v() { b.resize(64); return make(b) } });
+        \\  const n = () => { try { return c.v.byteLength } catch (e) { return e.name } };
+        \\  const before = n(); try { c.v instanceof DataView ? c.v.setUint8(0, 1) : c.v[0] = 1 } catch (e) {}
+        \\  const bytes = [...new Uint8Array(c.b)].join(''); c.b.resize(16); console.log(c.b.maxByteLength, bytes, before, n());
+        \\}
+        \\const b = new ArrayBuffer(8, { maxByteLength: 64 }), v = new Uint8Array(b, 4, 4); b.resize(4); try { structuredClone(v) } catch (e) { console.log(e.name) }</script>
+    );
+    defer l.close();
+    try l.expect("64 00000000 0 4|64 00000000 0 8|64 00000000 0 4|DataCloneError|");
+}
+
 test "buffers and ports are handed over, and only once" {
     const l = try Live.open(
         \\<!doctype html><script>

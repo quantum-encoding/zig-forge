@@ -265,7 +265,7 @@ pub const Buffer = struct {
     bytes: []align(8) u8,
     detached: bool = false,
     shared: bool = false,
-    /// Resizable buffers: the capacity `bytes` was allocated with.
+    /// The most a resizable buffer may grow to. `bytes` moves when it does.
     max_len: ?usize = null,
     len: usize,
 
