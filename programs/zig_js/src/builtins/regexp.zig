@@ -632,11 +632,13 @@ fn escape(rt: *Runtime, c: *const Call) Error!Value {
         } else if (first and std.ascii.isAlphanumeric(x) or x != 0 and std.mem.indexOfScalar(u8, ",-=<>#&!%:;@~'`\" ", x) != null or
             p.cp >= 0xd800 and p.cp <= 0xdfff or p.cp > 0x7f and chars.isSpace(p.cp))
         {
-            var buf: [8]u8 = undefined;
-            try b.latin1(if (p.cp <= 0xff)
-                std.fmt.bufPrint(&buf, "\\x{x:0>2}", .{p.cp}) catch unreachable
-            else
-                std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{p.cp}) catch unreachable);
+            // White space and lone surrogates, so four digits are enough.
+            const digits: usize = if (p.cp <= 0xff) 2 else 4;
+            try b.latin1(if (digits == 2) "\\x" else "\\u");
+            for (0..digits) |k| {
+                const d: u4 = @truncate(p.cp >> @intCast(4 * (digits - 1 - k)));
+                try b.latin1("0123456789abcdef"[d..][0..1]);
+            }
         } else try b.codePoint(p.cp);
     }
     return .{ .string = try b.finish() };
