@@ -7,7 +7,7 @@ tests are named). Reproduce with:
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p2/zig <empty dir>
 ```
 
-Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red.
+Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red. The two `describe-` rows were added and run that day.
 
 | mutation | what breaks | tests that turned red |
 |---|---|---|
@@ -20,6 +20,8 @@ Recorded 31 Dec 2026 with Zig 0.17.0: 25 mutations, 25 red.
 | `noon-am` | noon is in the morning | the time of day, in 24 hours and in 12 |
 | `midnight-0` | midnight is 0:00 AM | the time of day, in 24 hours and in 12 |
 | `full-calm` | a full disk looks as any | goldens: each page, and a setting that was not saved |
+| `describe-below` | a line is said to be where the first one is | describe: the open page as it is shown, and what is set |
+| `describe-set` | all of a few are said to be set | describe: the open page as it is shown, and what is set |
 | `choice-again` | what is set can be chosen again | the clock's format: kept in the user's file, beside what else is there, and shown at once |
 | `saved-stale` | a setting is changed in the file as it was | a settings file that could not be read, or would be too long to be read again, stays as it is; the clock's format: kept in the user's file, beside what else is there, and shown at once |
 | `unsaved-silent` | a setting that was not saved is not told of | a settings file that could not be read, or would be too long to be read again, stays as it is; goldens: each page, and a setting that was not saved; the clock's format: kept in the user's file, beside what else is there, and shown at once |
