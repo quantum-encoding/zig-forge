@@ -76,21 +76,21 @@ itself, not percentages of the total.
 
 | Folder | Files whole | Subtests |
 |---|---|---|
-| `css/css-shadow` | 68 of 97 | 340 of 412 |
-| `custom-elements` | 58 of 207 | 3,019 of 4,285 |
+| `css/css-shadow` | 70 of 97 | 342 of 412 |
+| `custom-elements` | 59 of 207 | 3,021 of 4,285 |
 | `dom/abort` | 4 of 6 | 35 of 37 |
 | `dom/collections` | 12 of 12 | 60 of 60 |
-| `dom/events` | 81 of 180 | 677 of 889 |
+| `dom/events` | 107 of 180 | 718 of 887 |
 | `dom/lists` | 4 of 5 | 188 of 189 |
-| `dom/nodes` | 220 of 310 | 7,977 of 10,382 |
+| `dom/nodes` | 220 of 310 | 7,979 of 10,382 |
 | `dom/ranges` | 37 of 45 | 40,276 of 40,816 |
 | `dom/traversal` | 15 of 18 | 1,602 of 1,610 |
 | `fetch` | 92 of 170 | 1,942 of 2,405 |
 | `FileAPI` | 40 of 65 | 740 of 853 |
 | `html/browsers/history` | 54 of 147 | 102 of 416 |
 | `html/dom/elements` | 46 of 61 | 1,661 of 1,820 |
-| `html/interaction/focus` | 14 of 60 | 176 of 268 |
-| `html/semantics/forms` | 278 of 500 | 4,356 of 5,582 |
+| `html/interaction/focus` | 33 of 60 | 211 of 268 |
+| `html/semantics/forms` | 313 of 500 | 4,457 of 5,584 |
 | `html/semantics/scripting-1` | 268 of 538 | 1,926 of 3,042 |
 | `html/webappapis/animation-frames` | 11 of 12 | 15 of 15 |
 | `html/webappapis/microtask-queuing` | 3 of 4 | 8 of 8 |
@@ -98,11 +98,14 @@ itself, not percentages of the total.
 | `html/webappapis/timers` | 15 of 18 | 25 of 26 |
 | `intersection-observer` | 51 of 168 | 226 of 430 |
 | `resize-observer` | 20 of 36 | 83 of 105 |
-| `shadow-dom` | 102 of 242 | 8,732 of 9,000 |
+| `shadow-dom` | 154 of 242 | 8,840 of 9,000 |
 | `url` | 18 of 33 | 7,557 of 9,327 |
 | `webmessaging` | 72 of 139 | 147 of 235 |
 | `xhr` | 155 of 332 | 975 of 1,456 |
-| all | 1,799 of 3,514 | 84,262 of 95,314 |
+| all | 1,934 of 3,514 | 84,553 of 95,314 |
 
 Why files do not pass whole, by the first thing they use that is missing; many need several:
-frames 653, newer 245, driver 206, sync 93, layout 59, workers 49, builtins 47, gap 44, xml 34, referrer 31, whole 31, svg 29, animation 27, origin 18, cache 14, disputed 13, write 12, password 11, idna 11, import 11, streams 8, media 7, cookies 7, method 6, quota 6, charset 6, idl 5, surrogates 5, server 5, tls 4, nonce 4, bytes 3, carry 3, touch 2, editing 2, address 2, range 1, names 1.
+frames 651, newer 243, sync 93, gap 62, layout 54, workers 49, builtins 47, xml 34, referrer 31, whole 31, svg
+29, animation 27, touch 26, origin 18, disputed 14, cache 14, picker 14, write 12, password 11, idna 11,
+import 11, legacy 10, drag 10, streams 8, media 7, cookies 7, method 6, quota 6, charset 6, idl 5, surrogates
+5, server 5, editing 4, tls 4, nonce 4, bytes 3, carry 3, address 2, driver 1, range 1, names 1.
