@@ -100,6 +100,7 @@ MUTATIONS = [
       "\"Close\", \"Cancel\" }, .default = 0"),
     m("close-any", "any answer closes", W, "        if (button == 0) self.quit = true;",
       "        if (button < 2) self.quit = true;"),
+    m("instead-raw", "the name of the folder it begins in is obeyed", W, "self.view.feed(names.safe(&b, instead));", "self.view.feed(instead);"),
     m("folder-raw", "the name of a folder that did not open is obeyed", W, "self.view.feed(names.safe(&b, folder));", "self.view.feed(folder);"),
     m("title-again", "a title is told again and again", W, "        if (std.mem.eql(u8, now, self.title[0..self.title_len])) return null;\n",
       ""),
