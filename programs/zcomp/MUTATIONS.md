@@ -205,6 +205,7 @@ looked. All are red.
 | `tool-hover-damage` | a button stays lit after the pointer leaves | hostile: keys, drags and clicks at random; no picture is stale and no window is lost |
 | `keys-leak` | a window sees the desktop's keys | Alt+Tab: the program left does not see Alt let go alone; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it; keys: Super with an arrow fills the screen or a half; Down gives the place back, and then minimises (+1) |
 | `keys-held` | with a button held a window sees the desktop's keys | keys: with a button held the desktop's keys do nothing, and no window sees them |
+| `switch-place` | the list is drawn smaller than it is said to be | Alt+Tab: the list lies where it says, and nowhere when it is gone; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2 |
 | `switch-click` | a click on the list is one on what is below it | Alt+Tab: a click while the list is there ends it, and is for no window |
 | `switch-alt` | the program left sees Alt pressed and let go | Alt+Tab: the program left does not see Alt let go alone |
 | `switch-escape` | Escape takes the choice | Alt+Tab: the program left does not see Alt let go alone; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it |

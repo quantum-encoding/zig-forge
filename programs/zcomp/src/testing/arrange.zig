@@ -341,6 +341,37 @@ test "minimised: what draws under the place it had is seen" {
     try t.w.expectWhole();
 }
 
+test "Alt+Tab: the list lies where it says, and nowhere when it is gone" {
+    var t: Three = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const f = t.w.mem.scanout.front();
+    var before = try zr.Surface.init(std.testing.allocator, f.width, f.height);
+    defer before.deinit(std.testing.allocator);
+    var during = try zr.Surface.init(std.testing.allocator, f.width, f.height);
+    defer during.deinit(std.testing.allocator);
+    t.w.comp.paintReference(before);
+    try expect(t.w.comp.switcherBox() == null);
+    try t.w.key(key.left_alt, true);
+    try t.w.tap(key.tab);
+    t.w.comp.paintReference(during);
+    var left: i32 = std.math.maxInt(i32);
+    var top: i32 = left;
+    var right: i32 = 0;
+    var bottom: i32 = 0;
+    for (0..f.height) |y| for (0..f.width) |x| {
+        const at: [2]i32 = .{ @intCast(x), @intCast(y) };
+        if (before.get(@intCast(x), @intCast(y)) == during.get(@intCast(x), @intCast(y))) continue;
+        left = @min(left, at[0]);
+        top = @min(top, at[1]);
+        right = @max(right, at[0] + 1);
+        bottom = @max(bottom, at[1] + 1);
+    };
+    try expectEqual(zr.Rect.init(left, top, right - left, bottom - top), t.w.comp.switcherBox().?);
+    try t.w.key(key.left_alt, false);
+    try expect(t.w.comp.switcherBox() == null);
+}
+
 test "Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it" {
     var t: Three = undefined;
     try t.init();

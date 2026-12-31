@@ -378,8 +378,8 @@ pub const Compositor = struct {
     /// Ask the window with this `number` what it shows: the client writes it into the memory of `fd`,
     /// which is closed here in any case (`zui.describe`). For the process that runs this, as
     /// `activate`. False: there is no such window, it is minimised, or its client is of a
-    /// version that cannot tell. A window over it, or the panel, is not taken into account, nor does
-    /// the client know of it: whoever asks has to leave out what is covered.
+    /// version that cannot tell. A window over it, the panel, or Alt+Tab's list (`switcherBox`) is not
+    /// taken into account, nor does the client know of it: whoever asks has to leave out what is covered.
     pub fn describe(c: *Compositor, number: u32, fd: zwp.Fd) bool {
         if (!c.paused) for (c.stack.items) |w| if (w.number == number and w.shown() and !w.client.doomed and w.tells()) {
             c.sendFd(w.client, w.id, .describe, fd);
@@ -1388,7 +1388,14 @@ pub const Compositor = struct {
     }
 
     fn damageSwitch(c: *Compositor) void {
-        if (c.switching) |s| c.addDamage(c.chrome.switchBox(c.workArea(), s.n));
+        if (c.switcherBox()) |r| c.addDamage(r);
+    }
+
+    /// Where Alt+Tab's list lies over the windows and the panel, while it does: nothing of them can be seen there,
+    /// and a press there or anywhere ends the list and reaches none of them.
+    pub fn switcherBox(c: *const Compositor) ?Rect {
+        const s = c.switching orelse return null;
+        return c.chrome.switchBox(c.workArea(), s.n);
     }
 
     fn setToolHover(c: *Compositor, w: ?*Window, tool: chrome_mod.Tool) void {
@@ -2075,7 +2082,7 @@ pub const Compositor = struct {
         for (sw.list[0..sw.n], titles[0..sw.n]) |number, *t| for (c.stack.items) |w| if (w.number == number) {
             t.* = if (w.title_len > 0) w.title() else "Untitled";
         };
-        c.chrome.switcher(s, clip, c.chrome.switchBox(c.workArea(), sw.n), titles[0..sw.n], sw.at);
+        c.chrome.switcher(s, clip, c.switcherBox().?, titles[0..sw.n], sw.at);
     }
 
     fn toolLook(c: *const Compositor, w: *const Window, tool: chrome_mod.Tool) chrome_mod.Look.Button {

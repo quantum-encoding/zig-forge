@@ -312,6 +312,7 @@ MUTATIONS = [
     m("keys-leak", "a window sees the desktop's keys", C, "        if (pressed and c.shortcut(code)) return;\n", "        if (pressed) _ = c.shortcut(code);\n"),
     m("keys-held", "with a button held a window sees the desktop's keys", C, "return busy or c.beginSwitch(mods.shift);", "return if (busy) false else c.beginSwitch(mods.shift);"),
     m("switch-click", "a click on the list is one on what is below it", C, "                _ = c.endSwitch(false);\n                return;\n", "                _ = c.endSwitch(false);\n"),
+    m("switch-place", "the list is drawn smaller than it is said to be", C, "        c.chrome.switcher(s, clip, c.switcherBox().?, titles", "        c.chrome.switcher(s, clip, c.chrome.switchBox(c.workArea(), sw.n - 1), titles"),
     m("switch-alt", "the program left sees Alt pressed and let go", C, "        if (!pressed and c.switching != null and !c.keys.modifiers().alt) _ = c.endSwitch(true);\n", "        defer if (!pressed and c.switching != null and !c.keys.modifiers().alt) {\n            _ = c.endSwitch(true);\n        };\n"),
     m("switch-escape", "Escape takes the choice", C, "k.escape => return c.endSwitch(false)", "k.escape => return c.endSwitch(true)"),
     m("list-area-end", "the list stays where it was when the panel goes", C, "            c.dock = null;\n            c.areaChanged();\n", "            c.dock = null;\n"),
