@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zmonitor_ui", "zfiles_ui", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
-P, A, T, W = ("src/%s.zig" % n for n in ("proc", "sample", "table", "window"))
+P, A, R, T, W = ("src/%s.zig" % n for n in ("proc", "sample", "rank", "table", "window"))
 
 
 def m(id, what, file, find, replace=""):
@@ -29,7 +29,8 @@ MUTATIONS = [
     m("name-ends-early", "a name ends at its first parenthesis", P, "std.mem.lastIndexOfScalar(u8, text, ')')", "std.mem.indexOfScalar(u8, text, ')')"),
     m("system-time", "system time is left out", P, " +| (number(u64, f[11]) orelse return null)", ""),
     m("minus-taken", "what is no number is taken for one", P, "    for (s) |c| if (!std.ascii.isDigit(c)) return null;\n    return std.fmt.parseInt(T, s, 10) catch null;", "    return std.fmt.parseInt(T, s, 10) catch 0;"),
-    m("wait-busy", "waiting for a disk counts as busy", P, "if (i != 3 and i != 4)", "if (i != 3)"),
+    m("wait-busy", "waiting for a disk counts as busy", P, "if (i != 3 and i != 4) c.busy +|= v;\n    }\n    return if", "if (i != 3) c.busy +|= v;\n    }\n    return if"),
+    m("wait-busy-one", "waiting for a disk counts as busy for one processor", P, "if (i != 3 and i != 4) c.busy +|= v;\n    }\n    return .{", "if (i != 3) c.busy +|= v;\n    }\n    return .{"),
     m("uncounted-idle", "a system that does not count is shown idle", P, "return if (c.all == 0) null else c;", "return c;"),
     m("free-only", "memory for caches counts as used", P, "kilobytes(text, \"MemAvailable\") orelse ", ""),
     m("no-unit", "a size in another unit is taken for kB", P, "    if (!std.mem.eql(u8, it.next() orelse return null, \"kB\")) return null;\n"),
@@ -39,10 +40,12 @@ MUTATIONS = [
     m("new-unseen", "what a new program did is left out", A, "        } else 0;\n", "        } else p.ticks;\n"),
     m("going-back", "counters that went back give a share", A, "if (now.all <= then.all or now.busy < then.busy) return;", "if (now.all == then.all) return;"),
     m("selection-number", "the selection goes by number alone", T, "if (p.pid == s.pid and p.started == s.started) return i;", "if (p.pid == s.pid) return i;"),
-    m("unstable", "equal ones change places", T, ".eq => std.math.order(a.pid, b.pid),\n            else => |x| x,", ".eq => std.math.Order.eq,\n            else => |x| if (x == .eq) x else std.math.Order.eq,"),
-    m("least-first", "the busiest come last", T, "column == .cpu or column == .memory;", "false;"),
-    m("reserved-as-used", "reserved memory is headed as used", T, "if (c.column == .memory and !self.has_resident) \"Reserved\" else c.head", "c.head"),
-    m("name-raw", "a name is drawn with what is in it", T, "names.safe(&safe, x.name)", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\""),
+    m("unstable", "equal ones change places", R, ".eq => std.math.order(a.pid, b.pid),\n            else => |x| x,", ".eq => std.math.Order.eq,\n            else => |x| if (x == .eq) x else std.math.Order.eq,"),
+    m("least-first", "the busiest come last", R, "return c == .cpu or c == .memory;", "return c == .cpu and c == .memory;"),
+    m("reserved-as-used", "reserved memory is headed as used", T, "if (c.column == .memory and !self.has_resident) \"Reserved\" else c.head;\n            self.word(", "c.head;\n            self.word("),
+    m("reserved-as-used-said", "the window says that reserved memory is used", T, "if (c.column == .memory and !self.has_resident) \"Reserved\" else c.head;\n            const at", "c.head;\n            const at"),
+    m("name-raw", "a name is drawn with what is in it", T, "names.safe(&safe, x.name), y,", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\", y,"),
+    m("name-raw-said", "the window says a name with what is in it", T, "names.safe(&safe, x.name), @floatFromInt(", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\", @floatFromInt("),
     m("anybodys", "others' programs can be ended", W, "self.host.uid == p.uid) and", "self.host.uid != p.uid + 1) and"),
     m("the-first", "the first program can be ended", W, " and p.pid != 1;", ";"),
     m("unasked", "a program is ended without a question", W, "and self.may(p)) self.ask(p, false);", "and self.may(p)) self.host.vt.end(self.host.ctx, p.pid, p.started, false) catch {};"),
@@ -50,7 +53,7 @@ MUTATIONS = [
     m("cancel-ends", "Cancel ends it, too", W, "        if (button != 0) return;\n", "        if (button > 1) return;\n"),
     m("force-first", "a program gets no chance to save", W, "a.pid, a.started, a.force) catch |e|", "a.pid, a.started, true) catch |e|"),
     m("force-unasked", "one that does not end is made to without a question", W, "        self.asked = null;\n        self.ask(p, true);", "        self.asked = null;\n        self.host.vt.end(self.host.ctx, p.pid, p.started, true) catch {};"),
-    m("impatient", "it is asked again at once", W, "const patience = 3;", "const patience = 1;"),
+    m("impatient", "it is asked again at once", W, "const patience = 6;", "const patience = 1;"),
     m("desktop-unsaid", "that the desktop goes is not said", W, "std.mem.eql(u8, p.name, \"zcomp\") or", "false and std.mem.eql(u8, p.name, \"zcomp\") or"),
     m("question-raw", "the question has the name as it is", W, "const name = names.safe(&safe, p.name);", "const name = std.fmt.bufPrint(&safe, \"{s}\", .{p.name}) catch \"\";"),
     m("refusal-silent", "what the system refuses is not told", W, "            return self.dialog.open(&self.ui);\n", "            return;\n"),
