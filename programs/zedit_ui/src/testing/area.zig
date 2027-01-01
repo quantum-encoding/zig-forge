@@ -173,6 +173,27 @@ test "copying, cutting and pasting; what is pasted gets this file's ends of line
     try eq("two\r\n", a.copied.items);
 }
 
+test "a text does not grow past the limit, and can still be made shorter" {
+    var d: Desk = undefined;
+    try opened(&d, "12345678");
+    defer d.deinit();
+    d.win.area.limit = 9;
+    d.typed("ab");
+    try eq("a12345678", d.text());
+    try expect(std.mem.startsWith(u8, d.win.status.text, "The text would be too large"));
+    d.win.pasted("xy");
+    d.press(sym.tab);
+    d.shift(sym.right);
+    d.typed("z");
+    try eq("az2345678", d.text());
+    d.press(sym.backspace);
+    try eq("a2345678", d.text());
+    d.ctrl('a');
+    d.win.pasted("0123456789");
+    d.win.pasted("012345678");
+    try eq("012345678", d.text());
+}
+
 test "a byte order mark stays, whatever is done" {
     var d: Desk = undefined;
     try opened(&d, "\u{feff}one");

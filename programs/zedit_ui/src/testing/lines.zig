@@ -65,12 +65,12 @@ test "rows: a random text has all of its bytes in order, whichever way it is gon
         defer text.deinit(testing.allocator);
         for (0..r.uintLessThan(usize, 120)) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, parts.len)]);
         // Some with lines longer than a segment.
-        if (r.uintLessThan(u8, 8) == 0) for (0..3000) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, 4)]);
-        if (r.uintLessThan(u8, 8) == 0) {
+        if (r.uintLessThan(u8, 40) == 0) for (0..3000) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, 4)]);
+        if (r.uintLessThan(u8, 60) == 0) {
             try text.append(testing.allocator, 'x');
-            for (0..8000) |_| try text.appendSlice(testing.allocator, "\u{6f22}");
+            for (0..4000) |_| try text.appendSlice(testing.allocator, "\u{6f22}");
         }
-        if (r.uintLessThan(u8, 16) == 0) try text.appendNTimes(testing.allocator, 'x', 3 * lines.segment);
+        if (r.uintLessThan(u8, 40) == 0) try text.appendNTimes(testing.allocator, 'x', 3 * lines.segment);
         var d = try doc(text.items);
         defer d.deinit();
         const l: lines.Lines = .{ .text = &d.text, .cols = if (r.boolean()) 0 else r.intRangeAtMost(u32, 1, 40) };

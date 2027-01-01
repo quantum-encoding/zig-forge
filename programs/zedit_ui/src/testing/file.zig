@@ -66,6 +66,23 @@ test "what is saved is the text, byte for byte, with the file's mode and owner; 
     try eq("x" ++ new, m.content(path).?);
 }
 
+test "unsaved text of a file is found by either of its names" {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var m = try disk(arena.allocator());
+    _ = try m.put("/home/u/link", .{ .kind = .link, .link = path });
+    var f: File = undefined;
+    try begin(&f, &m);
+    try f.open("/home/u/link");
+    try type_(&f, 3, "!", 0);
+    f.keep(2000);
+    f.deinit();
+    try begin(&f, &m);
+    defer f.deinit();
+    try f.open(path);
+    try expect(f.offers());
+}
+
 test "a step that fails leaves the old file whole, and the text to be saved again" {
     for ([_]zedit.core.fs.Error{ error.NoSpace, error.Io }) |why| for ([_]bool{ false, true }) |from_then_on| {
         var step: usize = 0;
@@ -153,7 +170,9 @@ test "what is refused, and in which words" {
     defer f.deinit();
     try testing.expectError(error.NotText, f.open("/home/u/nul"));
     try testing.expectError(error.NotText, f.open("/home/u/latin"));
+    const before = m.open_files.items.len;
     try testing.expectError(error.NotAFile, f.open("/home/u/pipe"));
+    try equal(before, m.open_files.items.len);
     try testing.expectError(error.IsFolder, f.open("/home/u"));
     try testing.expectError(error.NotFound, f.open("/home/nobody/x"));
     try testing.expectError(error.TooLargeFile, f.open("/home/u/large"));
