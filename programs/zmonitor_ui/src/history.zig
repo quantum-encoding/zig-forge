@@ -29,10 +29,20 @@ pub const Device = struct {
     /// Since boot.
     errors: u64 = 0,
     dropped: u64 = 0,
+    /// Of a disk that says how it is.
+    celsius: ?u64 = null,
+    worn: ?u64 = null,
+    failures: ?u64 = null,
     seen: bool = false,
 
     pub fn name(d: *const Device) []const u8 {
         return d.name_buf[0..d.name_len];
+    }
+    /// A disk's own word on itself, after what else is said of it; nothing if it has none.
+    pub fn writeHealth(d: *const Device, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (d.celsius) |v| try w.print("   {d} \u{b0}C", .{v});
+        if (d.worn) |v| try w.print("   {d} % worn", .{v});
+        if (d.failures) |v| if (v > 0) try w.print("   {d} {s}", .{ v, if (v == 1) "error" else "errors" });
     }
     fn is(d: *const Device, n: []const u8) bool {
         return std.mem.eql(u8, d.name(), n[0..@min(n.len, d.name_buf.len)]);
@@ -134,6 +144,10 @@ pub const Past = struct {
             const s = if (was) |w| rate(x.written, w.written, seconds) else null;
             push(&d.in, gap, r);
             push(&d.out, gap, s);
+            const health: sample.Health = now.health(x.name) orelse .{ .name = x.name };
+            d.celsius = health.celsius;
+            d.worn = health.worn;
+            d.failures = health.errors;
             d.ins = if (was) |w| rate(x.reads, w.reads, seconds) else null;
             d.outs = if (was) |w| rate(x.writes, w.writes, seconds) else null;
             d.busy = if (was) |w| if (rate(x.busy, w.busy, seconds)) |b| @min(100, b / 10) else null else null;
@@ -211,6 +225,22 @@ fn sampleOf(stat: []const u8, vitals: []const u8, disks: []const u8, cards: []co
 
 const net = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n";
 
+test "how a disk is, by its name" {
+    var then = try sampleOf("cpu 1 0 0 1\n", "", " 8 0 sda 10 0 100 5 20 0 200 9 0 30 14\n 8 16 sdb 10 0 100 5 20 0 200 9 0 30 14\n", "", 1);
+    defer then.arena.deinit();
+    var now = try sampleOf("cpu 2 0 0 2\n", "chipset.celsius 52\ndisk.sda.celsius 41\ndisk.sda.worn 3\ndisk.sda.hours 9\ndisk.sda.errors 2\ndisk. 4\ndisk.sdb.celsius x\n", " 8 0 sda 10 0 100 5 20 0 200 9 0 30 14\n 8 16 sdb 10 0 100 5 20 0 200 9 0 30 14\n", "", 1001);
+    defer now.arena.deinit();
+    var p: Past = .{};
+    defer p.deinit(testing.allocator);
+    try p.add(testing.allocator, &now, &then);
+    try testing.expectEqual(52, now.chipset.?);
+    const d = p.disks.slice();
+    try testing.expect(d[0].celsius.? == 41 and d[0].worn.? == 3 and d[0].failures.? == 2);
+    try testing.expect(d[1].celsius == null and d[1].worn == null and d[1].failures == null);
+    // What it does not say any more is not shown any more.
+    try p.add(testing.allocator, &then, &now);
+    try testing.expect(p.disks.slice()[0].celsius == null);
+}
 test "rates are of the time between, and what is not counted is not there" {
     var none: Sample = .{ .arena = .init(testing.allocator) };
     defer none.arena.deinit();

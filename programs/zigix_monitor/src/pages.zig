@@ -331,6 +331,7 @@ fn devices(b: *Buffer, r: Rect, s: *const State, kind: Kind) void {
             if (x.busy) |v| w.print("Busy {d:.0} %   ", .{v}) catch {};
             if (x.ins) |v| w.print("{d:.0} reads a second   ", .{v}) catch {};
             if (x.outs) |v| w.print("{d:.0} writes a second", .{v}) catch {};
+            x.writeHealth(&w) catch {};
         } else {
             if (x.ins) |v| w.print("{d:.0} frames a second in   ", .{v}) catch {};
             if (x.outs) |v| w.print("{d:.0} out   ", .{v}) catch {};

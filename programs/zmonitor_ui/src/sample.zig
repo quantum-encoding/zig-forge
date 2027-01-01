@@ -35,6 +35,16 @@ pub const Core = struct {
     queue: ?u64 = null,
 };
 
+/// How a disk is, by its own word. What is null it does not say.
+pub const Health = struct {
+    name: []const u8,
+    celsius: ?u64 = null,
+    /// Of a hundred: how much of the writing that it was made for is done. It may be more.
+    worn: ?u64 = null,
+    /// What it could not read or write, since it was made.
+    errors: ?u64 = null,
+};
+
 /// Processors, disks and network cards that are looked at.
 pub const most_cpus = 256;
 pub const most_devices = 16;
@@ -56,6 +66,9 @@ pub const Sample = struct {
     vitals_at: ?u64 = null,
     /// How many programs wait for a processor now, if there is one queue for all.
     queue: ?u64 = null,
+    /// Degrees Celsius.
+    chipset: ?u64 = null,
+    healths: []Health = &.{},
     cache: ?u64 = null,
     disks: ?[]proc.Disk = null,
     cards: ?[]proc.Card = null,
@@ -98,11 +111,40 @@ pub const Sample = struct {
         while (lines.next()) |l| {
             if (std.mem.startsWith(u8, l, "at_ns ")) s.vitals_at = std.fmt.parseInt(u64, l[6..], 10) catch null;
             if (std.mem.startsWith(u8, l, "queue ")) s.queue = std.fmt.parseInt(u64, l[6..], 10) catch null;
+            if (std.mem.startsWith(u8, l, "chipset.celsius ")) s.chipset = std.fmt.parseInt(u64, l[16..], 10) catch null;
+            if (std.mem.startsWith(u8, l, "disk.")) try s.addHealth(l[5..]);
             const n, const name, const v = proc.vital(l) orelse continue;
             const c = try s.coreAt(n) orelse continue;
             const to = if (std.mem.eql(u8, name, "lock_wait_ns")) &c.lock_wait else if (std.mem.eql(u8, name, "khz")) &c.kilohertz else if (std.mem.eql(u8, name, "celsius")) &c.celsius else if (std.mem.eql(u8, name, "queue")) &c.queue else continue;
             to.* = v;
         }
+    }
+
+    /// "sda.celsius 41".
+    fn addHealth(s: *Sample, line: []const u8) error{OutOfMemory}!void {
+        const blank = std.mem.indexOfScalar(u8, line, ' ') orelse return;
+        const dot = std.mem.lastIndexOfScalar(u8, line[0..blank], '.') orelse return;
+        const v = std.fmt.parseInt(u64, line[blank + 1 ..], 10) catch return;
+        const name = line[0..dot];
+        const h = for (s.healths) |*h| {
+            if (std.mem.eql(u8, h.name, name)) break h;
+        } else new: {
+            if (s.healths.len == most_devices) return;
+            const a = s.arena.allocator();
+            const more = try a.alloc(Health, s.healths.len + 1);
+            @memcpy(more[0..s.healths.len], s.healths);
+            more[s.healths.len] = .{ .name = try a.dupe(u8, name) };
+            s.healths = more;
+            break :new &more[more.len - 1];
+        };
+        const what = line[dot + 1 .. blank];
+        if (std.mem.eql(u8, what, "celsius")) h.celsius = v;
+        if (std.mem.eql(u8, what, "worn")) h.worn = v;
+        if (std.mem.eql(u8, what, "errors")) h.errors = v;
+    }
+    pub fn health(s: *const Sample, disk: []const u8) ?Health {
+        for (s.healths) |h| if (std.mem.eql(u8, h.name, disk)) return h;
+        return null;
     }
 
     /// /proc/diskstats: whole disks, and none that never did anything.
