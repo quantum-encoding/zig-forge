@@ -92,6 +92,14 @@
 //!     server answers.
 
 const std = @import("std");
+
+/// The plist macOS reads from an executable that is not in an app bundle: why zterm asks for the microphone,
+/// for a program in a pane (macos/Info.plist).
+const info_plist = @embedFile("info_plist");
+comptime {
+    if (@import("builtin").os.tag == .macos)
+        @export(&info_plist.*, .{ .name = "zterm_info_plist", .section = "__TEXT,__info_plist" });
+}
 const builtin = @import("builtin");
 const c = std.c;
 const posix = std.posix;

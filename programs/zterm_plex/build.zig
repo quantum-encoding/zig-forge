@@ -140,6 +140,13 @@ pub fn build(b: *std.Build) void {
         .use_lld = use_lld,
     });
     zterm.root_module.link_libc = true;
+    // macOS asks about the microphone for the program that started a pane's
+    // process, which is this one. It reads the reason it shows from the plist
+    // in the executable, and refuses unasked unless the signature carries
+    // macos/zterm.entitlements (baton's scripts/package-macos.sh signs with it).
+    if (target.result.os.tag == .macos) zterm.root_module.addAnonymousImport("info_plist", .{
+        .root_source_file = b.path("macos/Info.plist"),
+    });
     b.installArtifact(zterm);
 
     const zterm_run = b.addRunArtifact(zterm);
@@ -237,6 +244,9 @@ pub fn build(b: *std.Build) void {
         .use_lld = use_lld,
     });
     zterm_tests.root_module.link_libc = true;
+    if (target.result.os.tag == .macos) zterm_tests.root_module.addAnonymousImport("info_plist", .{
+        .root_source_file = b.path("macos/Info.plist"),
+    });
     const run_zterm_tests = b.addRunArtifact(zterm_tests);
 
     // The benchmarks' own logic: statistics, fixed inputs, byte accounting.

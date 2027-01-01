@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.quantumencoding.zterm</string>
+	<key>CFBundleName</key>
+	<string>zterm</string>
+	<key>CFBundleDisplayName</key>
+	<string>zterm</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Programs in your Baton terminals use the microphone when you dictate to them, as in Claude Code.</string>
+</dict>
+</plist>
