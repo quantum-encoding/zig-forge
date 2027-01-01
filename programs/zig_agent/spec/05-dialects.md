@@ -373,7 +373,7 @@ name, `messages`, `responses` and `interactions` read a key only from a variable
 names.
 
 **Signed blocks stay with their issuer.** A signature, an encrypted reasoning item or a redacted
-thinking block is stored with its origin, `<dialect>@<host>`, and is sent back only to that origin;
+thinking block is stored with its origin, `<dialect>:<host>`, and is sent back only to that origin;
 the text and tool calls around it go to any provider. Blocks stored with no origin are replayed by
 the wires of sections 1 to 3 only. When a provider answers 400 about replayed reasoning, the request
 is sent once more without it, and the rest of the run leaves it out.

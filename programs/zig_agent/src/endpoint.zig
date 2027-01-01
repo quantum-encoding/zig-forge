@@ -116,7 +116,7 @@ pub fn resolve(arena: Allocator, url: []const u8, explicit: ?Dialect) Error!Reso
 /// only to the wire and host that issued them.
 pub fn origin(arena: Allocator, dialect: Dialect, url: []const u8) ![]const u8 {
     const host = if (split(url)) |s| s.host else url;
-    return std.fmt.allocPrint(arena, "{s}@{s}", .{ @tagName(dialect), try std.ascii.allocLowerString(arena, host) });
+    return std.fmt.allocPrint(arena, "{s}:{s}", .{ @tagName(dialect), try std.ascii.allocLowerString(arena, host) });
 }
 
 /// Anthropic's own API, which takes fields that compatible servers may refuse.

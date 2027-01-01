@@ -254,20 +254,20 @@ test "reasoning signed by one provider is never sent to another" {
     const ar = a.allocator();
     const secret = "SIGNED-ELSEWHERE";
     var blocks = [_]types.Block{
-        .{ .thinking = .{ .thinking = "", .signature = secret, .origin = "messages@api.anthropic.com", .item = try json.parse(ar, "{\"type\":\"reasoning\",\"encrypted_content\":\"SIGNED-ELSEWHERE\"}") } },
-        .{ .text = .{ .text = "Checking.", .signature = secret, .origin = "messages@api.anthropic.com" } },
-        .{ .tool_use = .{ .id = "functions.look:0", .name = "look", .input = json.emptyObject(ar), .signature = secret, .origin = "messages@api.anthropic.com" } },
+        .{ .thinking = .{ .thinking = "", .signature = secret, .origin = "messages:api.anthropic.com", .item = try json.parse(ar, "{\"type\":\"reasoning\",\"encrypted_content\":\"SIGNED-ELSEWHERE\"}") } },
+        .{ .text = .{ .text = "Checking.", .signature = secret, .origin = "messages:api.anthropic.com" } },
+        .{ .tool_use = .{ .id = "functions.look:0", .name = "look", .input = json.emptyObject(ar), .signature = secret, .origin = "messages:api.anthropic.com" } },
     };
     var res = [_]types.Block{.{ .tool_result = .{ .tool_use_id = "functions.look:0", .content = "ok" } }};
     const msgs = [_]types.Message{ .{ .role = .assistant, .content = &blocks }, .{ .role = .user, .content = &res } };
     for (std.enums.values(dialects.Dialect)) |d| {
-        const body = try dialects.encode(ar, d, .{ .model = "m", .messages = &msgs, .max_tokens = 10, .origin = "x@elsewhere" });
+        const body = try dialects.encode(ar, d, .{ .model = "m", .messages = &msgs, .max_tokens = 10, .origin = "x:elsewhere" });
         try t.expect(std.mem.indexOf(u8, body, secret) == null);
         try t.expect(std.mem.indexOf(u8, body, "Checking.") != null);
     }
     // its issuer does get it back, unless it refused it
     for ([_]dialects.Dialect{ .messages, .responses, .interactions }) |d| {
-        var req: dialects.Request = .{ .model = "m", .messages = &msgs, .max_tokens = 10, .origin = "messages@api.anthropic.com" };
+        var req: dialects.Request = .{ .model = "m", .messages = &msgs, .max_tokens = 10, .origin = "messages:api.anthropic.com" };
         try t.expect(std.mem.indexOf(u8, try dialects.encode(ar, d, req), secret) != null);
         req.replay_reasoning = false;
         try t.expect(std.mem.indexOf(u8, try dialects.encode(ar, d, req), secret) == null);
@@ -284,9 +284,9 @@ test "a stored block reads back with its origin, item and phase" {
     var a = std.heap.ArenaAllocator.init(t.allocator);
     defer a.deinit();
     const ar = a.allocator();
-    const line = "{\"type\":\"thinking\",\"thinking\":\"x\",\"origin\":\"responses@h\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"e\"}}";
+    const line = "{\"type\":\"thinking\",\"thinking\":\"x\",\"origin\":\"responses:h\",\"item\":{\"type\":\"reasoning\",\"encrypted_content\":\"e\"}}";
     const b = try types.readBlock(ar, try json.parse(ar, line));
-    try t.expectEqualStrings("responses@h", b.thinking.origin.?);
+    try t.expectEqualStrings("responses:h", b.thinking.origin.?);
     try t.expectEqualStrings("e", json.getStr(b.thinking.item.?, "encrypted_content").?);
     const text = try types.readBlock(ar, try json.parse(ar, "{\"type\":\"text\",\"text\":\"x\",\"phase\":\"commentary\"}"));
     try t.expectEqualStrings("commentary", text.text.phase.?);
