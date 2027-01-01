@@ -132,7 +132,7 @@ pub const Window = struct {
     }
 
     pub fn options(self: *Window) client.Options {
-        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 380, .on_key = key, .on_close = closing, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
+        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 280, .on_key = key, .on_close = closing, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
     }
 
     /// The parts of the window, from the top.
@@ -523,7 +523,6 @@ pub const Window = struct {
     }
 
     fn allActions(self: *Window) void {
-        const d = &self.file.doc;
         const a = &self.area;
         const r = self.actions.node.bounds;
         const can = !self.file.read_only;
@@ -532,8 +531,6 @@ pub const Window = struct {
             .{ .save_as, "Save as\u{2026}", true },
             .{ .reload, "Load from the disk", self.file.path != null },
             .{ .another, "New window", true },
-            .{ .undo, "Undo", can and d.canUndo() },
-            .{ .redo, "Redo", can and d.canRedo() },
             .{ .go_to, "Go to line\u{2026}", true },
             .{ .wrap, if (a.wrap) "Don't wrap lines" else "Wrap lines", true },
             .{ .numbers, if (a.numbers) "Hide line numbers" else "Show line numbers", true },

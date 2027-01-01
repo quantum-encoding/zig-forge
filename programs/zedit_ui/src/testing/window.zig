@@ -396,8 +396,16 @@ test "going to a line, other windows, sizes, and the menus by keys" {
     d.ctrl('0');
     try equal(8, d.win.area.cellW());
     d.press(0xffc7); // F10
-    try expect(d.win.menu.items.len == 12);
+    try expect(d.win.menu.items.len == 10);
     d.press(sym.escape);
+    // In the smallest window all of the menu is seen.
+    const o = d.win.options();
+    d.win.ui.resize(o.min_width, o.min_height);
+    d.on(&d.win.actions.node);
+    const menu = d.win.menu.node.bounds;
+    try expect(menu.y >= 0 and menu.bottom() <= o.min_height);
+    d.press(sym.escape);
+    d.win.ui.resize(720, 520);
     d.press(0xff67);
     try expect(d.win.menu.items.len == 7);
     try d.choose("Select all");
