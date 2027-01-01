@@ -45,3 +45,14 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
   The pre-flight estimate uses the short rates.
 - The C ABI reads no environment. A host that wants key lookup, the built-in tools' `PATH` or the
   home directory passes `env` in the config.
+
+## Zigix's programs, and search by pattern (1 Jan 2027)
+
+- `grep` takes `regex`, by `zig_regex`: linear time, so a model's pattern cannot hang the turn. Text stays the default.
+  The recordings are not edited: `conformance/replay.zig` lists the option as this runtime's own and compares the rest.
+- `zig`, `zmake` and `zigit` are on the allowlist. They are confirm-class like `cargo` and `make`: a build runs the
+  project's code.
+- A program with two names has one set of rules, or `zrm` and `zigit push --force` would be ways around those of `rm`
+  and `git`. Allow rules are not widened.
+- Seen on Zigix (x86_64, QEMU with KVM, 1 Jan 2027): all seven tools, and an edit, `zig build test`, commit round trip.
+  `zigit` has no `config`, `commit -a` or `status --short`, and Zigix has no `file`.

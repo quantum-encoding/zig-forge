@@ -109,6 +109,14 @@ fn stageSpellings(arena: Allocator, stage: []const []const u8, for_deny: bool) !
         try bs.append(arena, b);
         try bs.appendSlice(arena, stage[1..]);
         try out.append(arena, try std.mem.join(arena, " ", bs.items));
+        // A program of Zigix has two names, and a rule against one is against both.
+        const plain = guard.plainName(b);
+        bs.items[0] = plain;
+        try out.append(arena, try std.mem.join(arena, " ", bs.items));
+        bs.items[0] = for (guard.zigix_names) |n| {
+            if (std.mem.eql(u8, n[0], plain)) break n[1];
+        } else try std.fmt.allocPrint(arena, "z{s}", .{plain});
+        try out.append(arena, try std.mem.join(arena, " ", bs.items));
     }
     return out.toOwnedSlice(arena);
 }
@@ -369,4 +377,20 @@ test "glob and rule precedence" {
     try std.testing.expectEqualStrings("echo hello | tr a-z A-Z", try display(a, &st));
     const py = [_][]const []const u8{&.{ "python3", "-c", "print(1)" }};
     try std.testing.expectEqualStrings("python3 -c 'print(1)'", try display(a, &py));
+}
+
+test "a deny rule is against both names of a program of Zigix, an allow rule for the one it has" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const ask = struct {
+        fn f(al: Allocator, rules: Rules, argv: []const []const u8) !Decision {
+            return decide(al, rules, "run_command", .{ .kind = .shell, .value = try std.mem.join(al, " ", argv), .stages = &.{argv} });
+        }
+    }.f;
+    for ([_][3][]const u8{ .{ "git push*", "zigit", "push" }, .{ "zigit push*", "git", "push" }, .{ "zmake *", "make", "all" }, .{ "curl *", "/bin/zcurl", "x" }, .{ "zcurl *", "curl", "x" } }) |c| {
+        const rule = Rule{ .raw = "r", .tool_glob = "run_command", .arg_glob = c[0], .source = "test" };
+        try std.testing.expect((try ask(a, .{ .deny = &.{rule} }, c[1..])) == .deny);
+        try std.testing.expect((try ask(a, .{ .allow = &.{rule} }, c[1..])) == .none);
+    }
 }

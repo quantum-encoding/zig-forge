@@ -25,7 +25,7 @@ pub const RuleSet = struct {
     prefixes: []const []const []const u8 = &.{},
 
     fn has(list: []const []const u8, name: []const u8) bool {
-        for (list) |x| if (std.mem.eql(u8, x, name)) return true;
+        for (list) |x| if (std.mem.eql(u8, plainName(x), plainName(name))) return true;
         return false;
     }
     pub fn builtin(r: RuleSet, name: []const u8) bool {
@@ -43,9 +43,23 @@ const floor_builtins = &[_][]const u8{ "format-families", "raw-disk-write", "for
 
 pub const defaults: RuleSet = .{ .binaries = &default_binaries, .builtins = &default_builtins };
 
+/// Zigix's own git and make, whose names are not the usual one with a z.
+pub const zigix_names = [_][2][]const u8{ .{ "git", "zigit" }, .{ "make", "zmake" } };
+
+/// Programs that the guard has rules for, which Zigix also has with a z in front.
+const z_named = [_][]const u8{ "rm", "rmdir", "shred", "unlink", "dd", "mkfs", "fdisk", "find", "awk", "curl", "tee", "cp", "mv", "chmod", "chown", "reboot", "poweroff", "halt", "shutdown", "nohup", "time", "nice", "xargs", "stdbuf", "env", "timeout", "sudo" };
+
+/// The usual name of a program of Zigix: `git` for `zigit`, `rm` for `zrm`. Every rule about a program goes by this
+/// name, or its other one would be a way around the rule.
+pub fn plainName(name: []const u8) []const u8 {
+    for (zigix_names) |n| if (std.mem.eql(u8, name, n[1])) return n[0];
+    if (name.len > 1 and name[0] == 'z') for (z_named) |n| if (std.mem.eql(u8, name[1..], n)) return n;
+    return name;
+}
+
 fn baseLower(arena: Allocator, w: []const u8) []const u8 {
     const b = if (std.mem.lastIndexOfScalar(u8, w, '/')) |i| w[i + 1 ..] else w;
-    return std.ascii.allocLowerString(arena, b) catch b;
+    return plainName(std.ascii.allocLowerString(arena, b) catch b);
 }
 
 fn isAssignment(w: []const u8) bool {
@@ -951,6 +965,36 @@ test "inline python needs approval; rm is denied; mkdir is allowed" {
     try std.testing.expectEqualStrings("git push force/delete rewrites published history", (try evaluate(a, &push, "x", null, defaults)).needs_approval);
     const curl = [_][]const []const u8{ &.{ "curl", "x" }, &.{"sh"} };
     try std.testing.expectEqualStrings("piping a download straight into a shell", (try evaluate(a, &curl, "x", null, defaults)).deny);
+}
+
+test "a program of Zigix is held to the rules of its usual name" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const denied = [_][]const []const u8{
+        &.{ "zrm", "-rf", "build" },          &.{ "/bin/zrmdir", "x" },
+        &.{ "zfind", ".", "-delete" },        &.{ "zxargs", "zrm" },
+        &.{ "ztimeout", "5", "zrm", "x" },    &.{ "find", ".", "-exec", "zrm", "{}", ";" },
+        &.{ "zcp", "x", "/dev/sda" },         &.{ "zpoweroff" },
+        &.{ "zawk", "BEGIN{system(\"zrm x\")}" },
+    };
+    for (denied) |argv| {
+        const v = try evaluate(a, &.{argv}, "x", null, defaults);
+        if (v != .deny) {
+            std.debug.print("not refused: {s}\n", .{argv[0]});
+            return error.NotRefused;
+        }
+    }
+    try std.testing.expect((try evaluate(a, &.{&.{ "zigit", "push", "--force" }}, "x", null, defaults)) == .needs_approval);
+    try std.testing.expect((try evaluate(a, &.{&.{ "zigit", "reset", "--hard" }}, "x", null, defaults)) == .needs_approval);
+    try std.testing.expect(try autoSafe(a, &.{&.{ "zigit", "status" }}, "x", null, defaults, .{}));
+    try std.testing.expect(!(try autoSafe(a, &.{&.{ "zigit", "commit" }}, "x", null, defaults, .{})));
+    try std.testing.expect(!(try autoSafe(a, &.{&.{ "zig", "build" }}, "x", null, defaults, .{})));
+    // An operator's rule holds whichever of the two names it has.
+    const rules: RuleSet = .{ .binaries = &.{"zcurl"}, .builtins = &.{} };
+    for ([_][]const u8{ "curl", "zcurl" }) |n| try std.testing.expect((try evaluate(a, &.{&.{ n, "x" }}, "x", null, rules)) == .deny);
+    try std.testing.expectEqualStrings("zsh", plainName("zsh"));
+    try std.testing.expectEqualStrings("zig", plainName("zig"));
 }
 
 test "self-piping function is refused under any name" {

@@ -8,6 +8,7 @@ const tools = @import("tools.zig");
 const os = @import("agent_os");
 const ws = @import("workspace.zig");
 const permissions = @import("permissions.zig");
+const regex = @import("zig_regex");
 const exec = @import("exec.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
@@ -40,7 +41,7 @@ pub const specs = struct {
         \\{"name":"glob","description":"Find paths in the working directory matching a glob pattern. Wildcards: * (any chars WITHIN one path segment), ** (any number of path segments, zero included — a/**/b matches a/b), ? (exactly one char). Bracket classes like [ab] are not supported and match literally; matching is case-sensitive. Returns SORTED workdir-relative paths, capped at 500 with a marker when more remain. .git, target, node_modules, and hidden directories are skipped unless the pattern explicitly names them.","input_schema":{"type":"object","properties":{"pattern":{"type":"string","description":"glob pattern, e.g. src/**/*.rs"},"path":{"type":"string","description":"optional directory to search under (default: the working directory root)"}},"required":["pattern"],"additionalProperties":false}}
     ;
     pub const grep =
-        \\{"name":"grep","description":"Search file CONTENTS in the working directory for a literal substring (v1: no regex). Returns path:line: text, capped at 200 matches with a marker when more remain; lines over 500 chars are clipped. Binary files and files over the load bound are skipped; .git, target, node_modules, and hidden directories are skipped unless the path input is rooted there. Case-sensitive unless ignore_case is set.","input_schema":{"type":"object","properties":{"pattern":{"type":"string","description":"literal substring to find"},"path":{"type":"string","description":"optional file or directory to search (default: the working directory root)"},"ignore_case":{"type":"boolean","default":false}},"required":["pattern"],"additionalProperties":false}}
+        \\{"name":"grep","description":"Search file CONTENTS in the working directory for a literal substring, or with regex set for a regular expression (RE2 syntax, matched line by line). Returns path:line: text, capped at 200 matches with a marker when more remain; lines over 500 chars are clipped. Binary files and files over the load bound are skipped; .git, target, node_modules, and hidden directories are skipped unless the path input is rooted there. Case-sensitive unless ignore_case is set.","input_schema":{"type":"object","properties":{"pattern":{"type":"string","description":"literal substring to find"},"regex":{"type":"boolean","default":false,"description":"read pattern as a regular expression, e.g. fn \\w+\\("},"path":{"type":"string","description":"optional file or directory to search (default: the working directory root)"},"ignore_case":{"type":"boolean","default":false}},"required":["pattern"],"additionalProperties":false}}
     ;
     pub const list_dir =
         \\{"name":"list_dir","description":"List one directory of the working directory: directories first (name/), then files (name (N bytes)), sorted by name, capped at 300 entries per call. When more remain the marker says how many and gives the offset to pass for the next page. Use glob to search deeper than one level.","input_schema":{"type":"object","properties":{"path":{"type":"string","description":"directory to list (default: the working directory root)"},"offset":{"type":"integer","minimum":0,"description":"how many entries to skip — page 2 of a capped listing is offset 300"}},"additionalProperties":false}}
@@ -612,6 +613,16 @@ fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
     if (pattern.len == 0) return tools.errorOutput(ar, "grep needs a non-empty pattern");
     const icase = json.getBool(input, "ignore_case") orelse false;
     const needle = if (icase) try lowerUnicode(ar, pattern) else pattern;
+    const by_regex = json.getBool(input, "regex") orelse false;
+    var re: regex.Regex = undefined;
+    var scratch: regex.Scratch = undefined;
+    if (by_regex) {
+        re = regex.compile(ar, pattern, .{ .case_insensitive = icase }) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return errOut(ar, "grep: `{s}` is no regular expression that can be used: {s}", .{ pattern, regex.describe(e) }),
+        };
+        scratch = try .init(ar, &re);
+    }
     const path_in = json.getStr(input, "path");
     var files: std.ArrayList(Found) = .empty;
     var skipped_n: usize = 0;
@@ -652,8 +663,12 @@ fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
             continue;
         }
         for (try splitLines(ar, data), 1..) |line, n| {
-            const hay = if (icase) try lowerUnicode(ar, line) else line;
-            if (std.mem.indexOf(u8, hay, needle) == null) continue;
+            if (by_regex) {
+                if (!re.isMatch(&scratch, line)) continue;
+            } else {
+                const hay = if (icase) try lowerUnicode(ar, line) else line;
+                if (std.mem.indexOf(u8, hay, needle) == null) continue;
+            }
             const text = if (json.charCount(line) > 500) try std.fmt.allocPrint(ar, "{s}…", .{json.prefixChars(line, 500)}) else line;
             try hits.append(ar, .{ .rel = f.rel, .line = n, .text = text });
         }
@@ -676,8 +691,8 @@ fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
         var msg: std.ArrayList(u8) = .empty;
         try msg.print(ar, "No matches for \"{s}\"", .{pattern});
         if (skipped_n > 0) try msg.print(ar, " — but {d} file(s) were SKIPPED and never searched (binary, unreadable, or over the 4194304-byte load bound), so this is not proof of absence. Use run_command (`grep -rn {s}`) to search them.", .{ skipped_n, pattern });
-        for ([_][]const u8{ "|", "\\s", "\\d", "\\w", ".*", ".+", "^", "(?" }) |m| if (std.mem.indexOf(u8, pattern, m) != null) {
-            try msg.print(ar, " Note: this grep is LITERAL — it has no regex, so `{s}` was searched for as ordinary text and the whole pattern was matched as one string. Search one term at a time.", .{m});
+        if (!by_regex) for ([_][]const u8{ "|", "\\s", "\\d", "\\w", ".*", ".+", "^", "(?" }) |m| if (std.mem.indexOf(u8, pattern, m) != null) {
+            try msg.print(ar, " Note: this search was LITERAL, so `{s}` was searched for as ordinary text. Set regex to true to search by regular expression.", .{m});
             break;
         };
         return .{ .for_model = msg.items, .for_client = .{ .object = client } };
@@ -756,4 +771,58 @@ fn listExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
     try json.put(&client, ar, "returned", .{ .integer = @intCast(end - offset) });
     try json.put(&client, ar, "offset", .{ .integer = @intCast(offset) });
     return .{ .for_model = body.items, .for_client = .{ .object = client } };
+}
+
+fn noRandom(_: ?*anyopaque, b: []u8) void {
+    @memset(b, 7);
+}
+fn noClock(_: ?*anyopaque) u64 {
+    return 0;
+}
+
+test "grep finds text, or a regular expression; git is found under Zigix's name for it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const dir = try std.fmt.allocPrintSentinel(ar, "/tmp/zig-agent-test-{x}", .{std.testing.random_seed}, 0);
+    try os.mkdirat(os.AT_FDCWD, dir, 0o700);
+    const a = try std.fmt.allocPrintSentinel(ar, "{s}/a.zig", .{dir}, 0);
+    const zigit = try std.fmt.allocPrintSentinel(ar, "{s}/zigit", .{dir}, 0);
+    defer {
+        os.unlinkat(os.AT_FDCWD, a, false) catch {};
+        os.unlinkat(os.AT_FDCWD, zigit, false) catch {};
+        os.unlinkat(os.AT_FDCWD, dir, true) catch {};
+    }
+    try os.writeFile(a, "pub fn add(a: u32) u32 {\nconst x = add(1);\nfn\\w+ is text\nPUB FN Other() void {}\n", false);
+    try os.writeFile(zigit, "#!/bin/sh\n", false);
+    const root = try ws.canonical(ar, dir);
+    var c: Context = .{ .w = .{ .root = root, .env = &.{.{ "PATH", root }} }, .random = noRandom, .mono_ns = noClock };
+    var registry: tools.Registry = .{};
+    try register(&registry, ar, &c);
+    const grep = registry.get("grep").?;
+    const off: std.atomic.Value(bool) = .init(false);
+    const ex: tools.Exec = .{ .arena = ar, .ctx = null, .cancelled = &off };
+    const first = "a.zig:1: pub fn add(a: u32) u32 {";
+    const other = "a.zig:4: PUB FN Other() void {}";
+    for ([_][2][]const u8{
+        .{ "{\"pattern\":\"^pub fn \\\\w+\\\\(\",\"regex\":true}", first },
+        .{ "{\"pattern\":\"^pub fn \\\\w+\\\\(\",\"regex\":true,\"ignore_case\":true}", first ++ "\n" ++ other },
+        // Without regex the same signs are text.
+        .{ "{\"pattern\":\"fn\\\\w+\"}", "a.zig:3: fn\\w+ is text" },
+        .{ "{\"pattern\":\"PUB fn\",\"ignore_case\":true}", first ++ "\n" ++ other },
+    }) |case| {
+        const out = try grep.vtable.execute.?(grep, &ex, try json.parse(ar, case[0]));
+        try std.testing.expectEqualStrings(case[1], out.for_model);
+    }
+    const bad = try grep.vtable.execute.?(grep, &ex, try json.parse(ar, "{\"pattern\":\"fn (\",\"regex\":true}"));
+    try std.testing.expect(std.mem.indexOf(u8, bad.for_model, "is no regular expression that can be used") != null);
+
+    const run = registry.get("run_command").?;
+    var input = try json.parse(ar, "{\"argv\":[\"git\",\"status\"]}");
+    const refused = (try run.vtable.vet.?(run, ar, &input)).?;
+    try std.testing.expect(std.mem.indexOf(u8, refused, "not found on PATH: git") != null); // not executable
+    const fd = try os.openat(os.AT_FDCWD, zigit, .{ .ACCMODE = .RDONLY }, 0);
+    defer os.close(fd);
+    try os.fchmod(fd, 0o700);
+    try std.testing.expectEqual(null, try run.vtable.vet.?(run, ar, &input));
 }

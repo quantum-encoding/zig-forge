@@ -889,7 +889,7 @@ fn compareBody(ar: Allocator, o: *Outcome, scenario: []const u8, k: usize, want_
         for (a, b) |x, y| {
             if (!std.mem.eql(u8, x.name, y.name)) return note(ar, o, "request main#{d}: tool {s} vs {s}", .{ k, x.name, y.name });
             if (std.mem.eql(u8, x.name, "run_command")) continue;
-            if (!equal(x.schema, y.schema)) return note(ar, o, "request main#{d}: schema of {s} differs", .{ k, x.name });
+            if (!equal(x.schema, try withoutOwn(ar, x.name, y.schema))) return note(ar, o, "request main#{d}: schema of {s} differs", .{ k, x.name });
         }
         _ = wo.orderedRemove("tools");
         _ = go.orderedRemove("tools");
@@ -900,6 +900,27 @@ fn compareBody(ar: Allocator, o: *Outcome, scenario: []const u8, k: usize, want_
 }
 
 const ToolEntry = struct { name: []const u8, schema: Value };
+
+/// Options that this runtime's tools have and the recorded runtime's had not. Each has to be offered exactly so, and is
+/// then left out of the comparison; anything else that differs is an error.
+const own_options = [_]struct { tool: []const u8, option: []const u8, kind: []const u8 }{
+    .{ .tool = "grep", .option = "regex", .kind = "boolean" },
+};
+
+fn withoutOwn(ar: Allocator, tool: []const u8, schema: Value) !Value {
+    for (own_options) |own| {
+        if (!std.mem.eql(u8, own.tool, tool)) continue;
+        const props = get(schema, "properties") orelse return schema;
+        const option = get(props, own.option) orelse return .null;
+        if (!std.mem.eql(u8, getStr(option, "type") orelse "", own.kind)) return .null;
+        var p = try props.object.clone(ar);
+        _ = p.orderedRemove(own.option);
+        var s = try schema.object.clone(ar);
+        try putVal(ar, &s, "properties", .{ .object = p });
+        return .{ .object = s };
+    }
+    return schema;
+}
 
 fn toolList(ar: Allocator, v: Value) []const ToolEntry {
     var out: std.ArrayList(ToolEntry) = .empty;

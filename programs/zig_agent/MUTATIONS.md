@@ -79,3 +79,7 @@ killed by `zig build test`, 1 Jan 2027. The goldens do not catch it: the freed m
 still readable there.
 
 `price-long-ignores-cache` and `price-long-at-threshold` (`src/pricing.zig`): killed by `zig build test`, 1 Jan 2027.
+
+`guard-zigix-names`, `guard-zigit`, `guard-operator-list-names` (`src/guard.zig`), `deny-rule-usual-name`,
+`deny-rule-zigix-name` (`src/permissions.zig`), `git-by-zigix-name` (`src/exec.zig`), `grep-regex-case` and
+`grep-regex-flag` (`src/builtins.zig`): killed by `zig build test`, 1 Jan 2027.
