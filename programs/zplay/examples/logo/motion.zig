@@ -260,10 +260,8 @@ pub const Motion = struct {
             v * (slow * (1 - a) + (1 - slow) * (b - a)),
         };
     }
-    fn parted(s: f32) [2]f32 {
-        const long = 0.35;
-        const d = 0.001;
-        return .{ smooth(0, long, s), (smooth(0, long, s + d) - smooth(0, long, s - d)) / (2 * d) };
+    fn parted(s: f32) f32 {
+        return smooth(0, 0.35, s);
     }
     /// From a place and speed to another place and no speed, in `long`.
     fn land(from: [2]f32, to: f32, long: f32, s: f32) f32 {
@@ -290,7 +288,8 @@ pub const Motion = struct {
             if (m.less) {
                 p.glow = std.math.lerp(breathe(before), 1, smooth(0, 0.4, r));
             } else {
-                const out = land(parted(before), 0, to.long, r);
+                // They stay parted, solid and shaded while they pass each other, and close at the end of the way.
+                const out = parted(before + r) * (1 - smooth(0.45 * to.long, to.long, r));
                 p = pose(m.idea, land(go, to.goal, to.long, r), out);
                 p.glow = 1 + 0.35 * out;
             }
@@ -298,8 +297,8 @@ pub const Motion = struct {
         } else if (m.less) {
             p.glow = breathe(s);
         } else {
-            p = pose(m.idea, m.going(s)[0], parted(s)[0]);
-            p.glow = 1 + 0.35 * parted(s)[0];
+            p = pose(m.idea, m.going(s)[0], parted(s));
+            p.glow = 1 + 0.35 * parted(s);
         }
         for (m.last) |q| if (q) |l| sign(&p, l.given.what, now - l.given.at, l.long, m.less);
         return p;
