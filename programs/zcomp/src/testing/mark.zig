@@ -1,0 +1,84 @@
+//! The moving Z on the login screen and over a session's first frames (`mark/`).
+
+const std = @import("std");
+const zr = @import("zraster");
+const zcomp = @import("zcomp");
+const world = @import("world.zig");
+const World = world.World;
+const testing = std.testing;
+const expect = testing.expect;
+const ms = world.ms;
+
+test "mark: at a login screen it rests, turns, says no, and every frame is whole" {
+    var w: World = undefined;
+    try w.init(.{ .w = 1024, .h = 768, .kiosk = true, .mark = .login });
+    defer w.deinit();
+    // Before the window nothing is shown, and nobody is woken for the picture.
+    try expect(w.comp.deadline().? > w.now + 10 * std.time.ns_per_s or w.comp.unseen_since == null);
+    const a = try w.peer();
+    const win = try a.window(1, 360, 320, zr.color.rgb(0x131a26));
+    for (0..10) |_| try w.step();
+    try w.expectWhole();
+    try expect(w.comp.deadline() == null);
+    const at = w.comp.mark.?.at;
+    try expect(!at.isEmpty() and at.intersect(win.content()).isEmpty());
+    const frames = w.comp.frames;
+    w.comp.attemptBegan(w.now);
+    for (0..150) |i| {
+        try expect(w.comp.deadline() != null);
+        try w.step();
+        if (i % 9 == 0) try w.expectWhole();
+    }
+    const n = w.comp.frames - frames;
+    try expect(n > 60 and n <= 91);
+    w.comp.attemptRefused(w.now);
+    for (0..150) |i| {
+        try w.step();
+        if (i % 9 == 0) try w.expectWhole();
+    }
+    try expect(w.comp.deadline() == null);
+    try w.expectWhole();
+}
+
+test "mark: over a desktop it is a picture alone: clicks go through, windows move under it, and then it is gone" {
+    var w: World = undefined;
+    const t0 = std.time.ns_per_s;
+    try w.init(.{ .w = 1024, .h = 768, .mark = .{ .welcome = .{ .began = t0 - 900 * ms, .answered = t0 - 100 * ms } } });
+    defer w.deinit();
+    const at = w.comp.mark.?.at;
+    const a = try w.peer();
+    const win = try a.window(1, 500, 400, zr.color.rgb(0x336699));
+    const x = at.x + @divTrunc(at.w, 2);
+    const y = at.y + @divTrunc(at.h, 2);
+    try expect(win.content().contains(x, y));
+    w.clearLogs();
+    try w.click(x, y);
+    try expect(a.count(.pointer_button) == 2);
+    try expect(w.comp.mark.?.due() != null);
+    for (0..70) |i| {
+        if (i % 7 == 0) {
+            @memset(a.files.get(101).?.pixels(), zr.color.rgb(@intCast(0x102030 + i)));
+            try a.show(1, 101, .{ .x = 0, .y = 0, .width = 500, .height = 400 });
+        }
+        try w.step();
+        try w.expectWhole();
+    }
+    try expect(w.comp.mark.?.due() == null and w.comp.mark.?.flat == null);
+    const old = w.comp.mark;
+    w.comp.mark = null;
+    try w.expectWhole();
+    w.comp.mark = old;
+    try w.step();
+    try w.step();
+    try expect(w.comp.deadline() == null);
+}
+
+test "mark: a desktop that comes late shows nothing of it, nor does one that was told nothing" {
+    for ([_]zcomp.compositor.Options.Show{ .none, .{ .welcome = .{ .began = 1, .answered = 2 } } }) |show| {
+        var w: World = undefined;
+        try w.init(.{ .w = 1024, .h = 768, .mark = show });
+        defer w.deinit();
+        for (0..60) |_| try w.step();
+        try expect(w.comp.frames == 1);
+    }
+}

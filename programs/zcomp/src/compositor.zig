@@ -26,6 +26,7 @@ const keymap = @import("keymap.zig");
 const access = @import("access.zig");
 const arrange = @import("arrange.zig");
 const chrome_mod = @import("chrome.zig");
+const mark_mod = @import("mark/root.zig");
 const Chrome = chrome_mod.Chrome;
 const Rect = zr.Rect;
 const Region = zr.Region;
@@ -73,6 +74,14 @@ pub const Options = struct {
     first_window_ns: u64 = 20 * std.time.ns_per_s,
     /// Null: "us".
     layout: ?*const keymap.Layout = null,
+    mark: Show = .none,
+    /// For who wants no movement: of the mark only its light changes.
+    less_motion: bool = false,
+    /// How large the login screen draws, which a session's user may have otherwise. 0: as the theme.
+    login_scale: u8 = 0,
+
+    /// The moving Z (`mark`): nowhere, as the login screen has it, or the end of it over a session's first frames.
+    pub const Show = union(enum) { none, login, welcome: mark_mod.Welcome };
 };
 
 /// A flip the device never reports is given up on after this long.
@@ -340,6 +349,7 @@ pub const Compositor = struct {
     clip_mimes: [p.max_mime_types][p.max_mime_bytes]u8 = undefined,
     clip_lens: [p.max_mime_types]u8 = undefined,
     clip_n: usize = 0,
+    mark: ?mark_mod.Mark = null,
     cursor_image: backend_mod.CursorImage,
     cursor_custom: bool = false,
     cursor_hidden: bool = false,
@@ -381,7 +391,26 @@ pub const Compositor = struct {
         c.py = @intCast(s.h / 2 * 256);
         c.damage.add(c.screen());
         c.chrome.prepare(s.w, s.h);
+        c.mark = switch (opts.mark) {
+            .none => null,
+            .login => .login(allocator, opts.less_motion),
+            .welcome => |t| .welcome(allocator, opts.less_motion, t),
+        };
+        c.placeMark();
         return c;
+    }
+
+    fn placeMark(c: *Compositor) void {
+        const s = c.backend.size();
+        if (c.mark) |*m| m.place(s.w, s.h, if (c.opts.login_scale > 0) c.opts.login_scale else c.opts.theme.scale);
+    }
+
+    /// Of a login screen: a password is being checked, and it was refused. Only the mark shows it.
+    pub fn attemptBegan(c: *Compositor, now: u64) void {
+        if (c.mark) |*m| m.attempt(now);
+    }
+    pub fn attemptRefused(c: *Compositor, now: u64) void {
+        if (c.mark) |*m| m.refused(now);
     }
 
     /// Whoever names a window by its number may mean one that has ended since: no other window gets that number
@@ -518,6 +547,7 @@ pub const Compositor = struct {
     }
 
     pub fn deinit(c: *Compositor) void {
+        if (c.mark) |*m| m.deinit();
         for (c.clients.items) |cl| cl.doomed = true;
         c.sweep();
         while (c.popClosed()) |_| {}
@@ -2070,6 +2100,7 @@ pub const Compositor = struct {
         c.damage.add(c.screen());
         const s = c.screen();
         c.chrome.prepare(@intCast(s.w), @intCast(s.h));
+        c.placeMark();
         c.px = @min(c.px, s.w * 256 - 1);
         c.py = @min(c.py, s.h * 256 - 1);
         c.cursor_move_due = true;
@@ -2099,6 +2130,10 @@ pub const Compositor = struct {
         var at: ?u64 = null;
         const work = !c.paused and (!c.damage.isEmpty() or c.anyDue());
         if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else if (c.waitsForWindow()) @max(c.next_frame_at, if (c.unseen_since) |t| t + c.opts.first_window_ns else 0) else c.next_frame_at;
+        if (!c.paused and !c.waitsForWindow()) if (c.mark) |*m| if (m.due()) |t| {
+            const from = if (c.flip_at) |f| f + flip_timeout_ns else @max(t, c.next_frame_at);
+            at = @min(at orelse from, from);
+        };
         if (!c.paused and (c.cursor_set_due or c.cursor_move_due)) at = @min(at orelse c.next_frame_at, c.next_frame_at);
         if (c.repeat) |r| at = @min(at orelse r.at, r.at);
         if (c.panelReady() != null and c.anyListDue()) at = @min(at orelse c.next_list_at, c.next_list_at);
@@ -2137,6 +2172,7 @@ pub const Compositor = struct {
             if (now -| c.unseen_since.? < c.opts.first_window_ns) return;
         }
         c.unseen = false;
+        if (c.mark) |*m| if (m.step(now)) |r| c.addDamage(r);
         if (c.damage.isEmpty()) {
             if (!c.anyDue()) return;
             // Commits that changed nothing visible are still paced like frames.
@@ -2230,6 +2266,7 @@ pub const Compositor = struct {
 
     /// What is over all windows for a moment.
     fn paintOver(c: *Compositor, s: zr.Surface, clip: Rect) void {
+        if (c.mark) |*m| m.paint(s, clip);
         if (c.grab == .move and c.grab.move.to != .none) c.chrome.preview(s, clip, arrange.part(c.workArea(), c.grab.move.to));
         const sw = &(c.switching orelse return);
         var titles: [arrange.Switch.max][]const u8 = @splat("");

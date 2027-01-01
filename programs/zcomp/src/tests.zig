@@ -10,5 +10,6 @@ test {
     _ = @import("testing/panel.zig");
     _ = @import("testing/looks.zig");
     _ = @import("testing/pause.zig");
+    _ = @import("testing/mark.zig");
     _ = @import("testing/question.zig");
 }
