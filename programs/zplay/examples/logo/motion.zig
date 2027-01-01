@@ -84,7 +84,14 @@ pub const Idea = enum {
     fn beat(i: Idea) f32 {
         return if (i == .clockwork) 0.5 else 1;
     }
+    /// The longest part of a round that can be gone in the time after a right answer without being a blur.
+    fn reach(i: Idea) f32 {
+        return if (i == .clockwork) 0.38 else 0.5;
+    }
 };
+
+/// How far away the viewer is, in units of the drawing.
+pub const eye: f32 = 3200;
 
 pub const Answer = enum { right, wrong };
 
@@ -232,19 +239,26 @@ pub const Motion = struct {
     const longest = 1.1;
     const still_after = 2.5;
 
-    const Home = struct { goal: f32, long: f32 };
-    /// Where the phase ends, and how long they take: no less than is calm for the way.
+    /// The longest way home after a right answer, and until the light is at its brightest: all of it has been seen.
+    const right_home = 0.4;
+    pub const right_done = 0.5;
+
+    /// Where the phase ends, how long it takes to, and how long until the pieces have closed as well.
+    const Home = struct { goal: f32, turn: f32, long: f32 };
     fn home(m: Motion, go: [2]f32, what: Answer) Home {
-        // A wrong answer lets them go to the nearest, a right one always onward.
         const beat = m.idea.beat();
-        const beats = go[0] / beat;
-        var goal = beat * if (what == .right) @max(@ceil(beats), 1) else @round(beats);
-        while (true) : (goal += beat) {
-            const way = goal - go[0];
-            const long = std.math.clamp(@abs(way) / (1.7 * m.idea.speed()), 0.45, longest);
-            // With less than a third of the way at full speed, they would run past it and back.
-            if (what == .wrong or way >= go[1] * long / 3) return .{ .goal = goal, .long = long };
+        const near = beat * @round(go[0] / beat);
+        // Nobody waits for the picture after a right answer: on to the next Z, or back if this one has hardly been left.
+        if (what == .right) {
+            const next_z = beat * @ceil(go[0] / beat);
+            const way = next_z - go[0];
+            if (way > m.idea.reach()) return .{ .goal = near, .turn = right_home, .long = right_home };
+            // At this speed it would run past the end in a longer time.
+            const turn = std.math.clamp(3 * way / @max(go[1], 1e-3), 0.01, right_home);
+            return .{ .goal = next_z, .turn = turn, .long = @max(turn, 0.3) };
         }
+        const long = std.math.clamp(@abs(near - go[0]) / (1.7 * m.idea.speed()), 0.45, longest);
+        return .{ .goal = near, .turn = long, .long = long };
     }
 
     /// The phase and its speed, `s` after the start: quick at first, and calmer when it takes long.
@@ -290,7 +304,7 @@ pub const Motion = struct {
             } else {
                 // They stay parted, solid and shaded while they pass each other, and close at the end of the way.
                 const out = parted(before + r) * (1 - smooth(0.45 * to.long, to.long, r));
-                p = pose(m.idea, land(go, to.goal, to.long, r), out);
+                p = pose(m.idea, land(go, to.goal, to.turn, r), out);
                 p.glow = 1 + 0.35 * out;
             }
             sign(&p, given.what, r, to.long, m.less);
@@ -308,8 +322,8 @@ pub const Motion = struct {
     fn sign(p: *Pose, what: Answer, r: f32, long: f32, less: bool) void {
         switch (what) {
             .right => {
-                const t = r - if (less) 0.25 else long;
-                const wide = smooth(-0.25, 0.1, t) * (1 - 0.45 * smooth(0.2, 1.3, t));
+                const from = if (less) 0 else @max(0, long - 0.2);
+                const wide = smooth(from, right_done, r) * (1 - 0.45 * smooth(0.7, 1.8, r));
                 p.wide = @max(p.wide, wide);
                 p.glow += wide;
             },
@@ -418,4 +432,16 @@ test "attempts that follow each other at once do not jump, nor does the light fl
             while (k < n) : (k += 1) try t.expect(tops[k] - tops[k - 3] > 1);
         }
     };
+}
+
+test "a right answer is over in half a second, whenever it comes" {
+    for (std.enums.values(Idea)) |idea| {
+        var when: f32 = 0;
+        while (when < 9) : (when += 0.0137) {
+            var m = Motion{ .idea = idea, .began = 0 };
+            m.answer(when, .right);
+            const p = m.at(when + 0.5);
+            try std.testing.expect(p.solid < 1e-3 and p.wide > 0.99);
+        }
+    }
 }

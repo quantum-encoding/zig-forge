@@ -19,7 +19,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var args = init.args.iterate();
     _ = args.skip();
     const side: u32 = if (args.next()) |a| try std.fmt.parseInt(u32, a, 10) else 460;
-    var f = try Flat.init(gpa, side, 0.35 * @as(f32, @floatFromInt(side)) / 460);
+    var f = try Flat.init(gpa, side);
     const ground = try zr.Surface.init(gpa, side, side);
     @memset(ground.pixels, 0xff111d33);
     const out = try zr.Surface.init(gpa, side, side);

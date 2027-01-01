@@ -4,7 +4,7 @@
 //!     zplay-logo IDEA png OUT.png SECONDS [right|wrong ANSWERED]
 //!     zplay-logo IDEA sheet OUT.png [right|wrong ANSWERED]
 //! With --flat the Z is drawn without the engine, as a login screen would; --light is the theme by day, --less what
-//! those see who want no motion.
+//! those see who want no motion, and --screen W H another size than 1280 by 800.
 //!
 //!     zplay-logo IDEA film          | ffmpeg -f rawvideo -pix_fmt bgra -s 1280x800 -r 30 -i - ...
 
@@ -16,15 +16,18 @@ const mo = @import("motion.zig");
 const Glow = @import("glow.zig").Glow;
 const shape = @import("shape.zig");
 const Flat = @import("flat.zig").Flat;
+const room = @import("room.zig");
 const m = zp.math;
 const v3 = m.v3;
 const all = m.all;
 
-const width = 1280;
-const height = 800;
-/// The square that the Z moves in, and its pixels for one unit of the drawing.
-const side = 460;
-const unit = 0.35;
+/// The screen, and the square on it that the Z moves in; `main` sets them.
+var width: u32 = 1280;
+var height: u32 = 800;
+var square: room.Square = undefined;
+var side: u32 = 0;
+const box_w = 360;
+const box_h = 276;
 /// The engine's picture has this many pixels for each of ours, across and down.
 const fine = 2;
 const deep = shape.deep;
@@ -127,7 +130,8 @@ const Studio = struct {
     flat: ?Flat = null,
 
     fn init(s: *Studio, gpa: std.mem.Allocator, pool: *zp.Pool, fonts: *zp.Fonts, theme: Theme) !void {
-        s.* = .{ .gpa = gpa, .meshes = .{ .gpa = gpa }, .ids = undefined, .scene = undefined, .soft = .init(gpa, pool), .ui = try .init(gpa, fonts, 512), .theme = theme, .big = try .init(gpa, side * fine, side * fine), .cover = try gpa.alloc(u8, side * side), .color = try gpa.alloc(m.V, side * side), .glow = try .init(gpa, side, side), .grounds = undefined, .out = try .init(gpa, width, height) };
+        const n = @max(side, 4);
+        s.* = .{ .gpa = gpa, .meshes = .{ .gpa = gpa }, .ids = undefined, .scene = undefined, .soft = .init(gpa, pool), .ui = try .init(gpa, fonts, 512), .theme = theme, .big = try .init(gpa, n * fine, n * fine), .cover = try gpa.alloc(u8, n * n), .color = try gpa.alloc(m.V, n * n), .glow = try .init(gpa, n, n), .grounds = undefined, .out = try .init(gpa, width, height) };
         s.ids = try build(gpa, &s.meshes);
         s.scene = try .init(gpa, &s.meshes, 8);
         for (&s.grounds, 0..) |*g, i| g.* = try s.ground(@fromBackingInt(@intCast(i)));
@@ -140,10 +144,10 @@ const Studio = struct {
         // The engine's flat layer goes over an empty scene; its colours are told from the scene's by drawing twice.
         const u = &s.ui;
         u.begin();
-        const x = 460;
-        const y = 262;
-        u.panel(.{ .x = x, .y = y, .w = 360, .h = 276 }, 10, t.edge);
-        u.panel(.{ .x = x + 1, .y = y + 1, .w = 358, .h = 274 }, 9, t.card);
+        const x = @as(f32, @floatFromInt((width -| box_w) / 2));
+        const y = @as(f32, @floatFromInt((height -| box_h) / 2));
+        u.panel(.{ .x = x, .y = y, .w = box_w, .h = box_h }, 10, t.edge);
+        u.panel(.{ .x = x + 1, .y = y + 1, .w = box_w - 2, .h = box_h - 2 }, 9, t.card);
         _ = u.text(.bold, 24, x + 24, y + 46, .left, t.ink, "Zigix");
         for ([2]f32{ y + 64, y + 116 }) |fy| {
             u.panel(.{ .x = x + 24, .y = fy, .w = 312, .h = 40 }, 6, t.field_edge);
@@ -170,10 +174,12 @@ const Studio = struct {
             e.light.horizon = all(k);
             try s.soft.draw(e, u, q);
         }
-        const far = @sqrt(@as(f32, 640 * 640 + 400 * 400));
+        const mx = @as(f32, @floatFromInt(width)) / 2;
+        const my = @as(f32, @floatFromInt(height)) / 2;
+        const far = @sqrt(mx * mx + my * my);
         for (0..height) |j| for (0..width) |i| {
-            const dx = @as(f32, @floatFromInt(i)) - 639.5;
-            const dy = @as(f32, @floatFromInt(j)) - 399.5;
+            const dx = @as(f32, @floatFromInt(i)) + 0.5 - mx;
+            const dy = @as(f32, @floatFromInt(j)) + 0.5 - my;
             const d = @sqrt(dx * dx + dy * dy) / far;
             var k: usize = 0;
             while (k < 2 and d > t.stops[k + 1]) k += 1;
@@ -192,7 +198,7 @@ const Studio = struct {
         const face = zp.color.decode(zp.color.bytes(s.theme.face));
         for ([2]bool{ true, false }) |mask| {
             e.begin();
-            e.camera = .{ .eye = v3(0, 0, 32), .target = all(0), .fov = 2 * std.math.atan(@as(f32, side) / unit / 100 / 2 / 32.0), .near = 1 };
+            e.camera = .{ .eye = v3(0, 0, 32), .target = all(0), .fov = 2 * std.math.atan(@as(f32, @floatFromInt(side)) / square.unit() / 100 / 2 / 32.0), .near = 1 };
             e.light = .{ .sun = v3(-0.5, 0.65, 0.75), .sun_color = v3(2.6, 2.7, 2.8), .sky = v3(0.5, 0.75, 1.1), .ground = v3(0.07, 0.13, 0.28), .zenith = all(0), .horizon = all(0), .haze = 0, .shadow_reach = 8 };
             if (mask) e.light.sun_color = all(0);
             const shade = (1 - 0.95 * p.dim) * s.theme.gain;
@@ -226,20 +232,22 @@ const Studio = struct {
     fn frame(s: *Studio, p: mo.Pose, says: Says) !void {
         const from = s.grounds[@backingInt(says)];
         @memcpy(s.out.pixels, from.pixels);
-        const left = 2;
-        const top = height / 2 - side / 2;
+        if (side == 0) return;
+        const left: usize = @intCast(square.x);
+        const top: usize = @intCast(square.y);
         if (s.flat) |*f| {
             const at = try zr.Surface.fromSlice(s.out.pixels[top * width + left ..], side, side, width);
             return f.draw(p, at, at);
         }
         try s.pieces(p);
-        s.glow.take(s.cover, side, side, side, 15, p.wide > 0);
+        s.glow.take(s.cover, side, side, side, room.glowReach(side), p.wide > 0);
         const tint = m.mix(bytes(s.theme.glow), bytes(0xff6a5c), p.red);
-        var shine: [side]f32 = undefined;
+        var shine_all: [2048]f32 = undefined;
+        const shine = shine_all[0..side];
         for (0..side) |y| for (0..side) |x| {
             if (x == 0) {
-                s.glow.row(s.glow.near, y, 0.55 * p.glow, &shine, false);
-                if (p.wide > 0) s.glow.row(s.glow.wide, y, 1.1 * p.wide, &shine, true);
+                s.glow.row(s.glow.near, y, 0.55 * p.glow, shine, false);
+                if (p.wide > 0) s.glow.row(s.glow.wide, y, 1.1 * p.wide, shine, true);
             }
             const i = y * side + x;
             const a = @min(1, shine[x]);
@@ -254,7 +262,7 @@ const Studio = struct {
     }
     /// The light is gone before the square ends.
     fn edge(x: usize) f32 {
-        return m.smooth(0, 28, @floatFromInt(@min(x, side - 1 - x)));
+        return room.fade(side, x);
     }
 };
 
@@ -294,10 +302,17 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var rest: [4][]const u8 = undefined;
     var n: usize = 0;
     while (args.next()) |a| {
-        if (std.mem.eql(u8, a, "--light")) theme = light else if (std.mem.eql(u8, a, "--less")) less = true else if (std.mem.eql(u8, a, "--flat")) flat = true else if (n < 4) {
+        if (std.mem.eql(u8, a, "--light")) theme = light else if (std.mem.eql(u8, a, "--less")) less = true else if (std.mem.eql(u8, a, "--flat")) flat = true else if (std.mem.eql(u8, a, "--screen")) {
+            width = try std.fmt.parseInt(u32, args.next() orelse return error.Usage, 10);
+            height = try std.fmt.parseInt(u32, args.next() orelse return error.Usage, 10);
+        } else if (n < 4) {
             rest[n] = a;
             n += 1;
         }
+    }
+    if (room.place(width, height, box_w, box_h)) |q| {
+        square = q;
+        side = q.side;
     }
     var pool: zp.Pool = undefined;
     try pool.init(gpa, 5);
@@ -305,7 +320,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var fonts = try zp.Fonts.init(gpa, bundled.inter_regular, bundled.inter_regular, bundled.inter_regular);
     var s: Studio = undefined;
     try s.init(gpa, &pool, &fonts, theme);
-    if (flat) s.flat = try .init(gpa, side, unit);
+    if (flat and side > 0) s.flat = try .init(gpa, side);
 
     var a = mo.Motion{ .idea = idea, .less = less, .began = 0 };
     if (std.mem.eql(u8, what, "png")) {
@@ -315,12 +330,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
     } else if (std.mem.eql(u8, what, "sheet")) {
         // Six across, four down: waiting above, then the answer, from a tenth of a second before it.
         if (n == 3) a.answered = .{ .what = std.meta.stringToEnum(mo.Answer, rest[1]) orelse return error.Usage, .at = try std.fmt.parseFloat(f32, rest[2]) };
-        const sheet = try zr.Surface.init(gpa, 6 * 440, 4 * 440);
+        if (side == 0) return error.NoRoom;
+        const sheet = try zr.Surface.init(gpa, 6 * side, 4 * side);
         for (0..24) |i| {
             const f: f32 = @floatFromInt(i);
             const t = if (a.answered) |q| q.at - 0.1 + f * 0.1 else f * 0.1;
             try look(&s, a, t);
-            for (0..440) |y| @memcpy(sheet.row(@intCast(i / 6 * 440 + y))[i % 6 * 440 ..][0..440], s.out.row(@intCast(180 + y))[12..][0..440]);
+            for (0..side) |y| @memcpy(sheet.row(@intCast(i / 6 * side + y))[i % 6 * side ..][0..side], s.out.row(@intCast(@as(usize, @intCast(square.y)) + y))[@intCast(square.x)..][0..side]);
         }
         try save(gpa, io, rest[0], sheet);
     } else if (std.mem.eql(u8, what, "film")) {

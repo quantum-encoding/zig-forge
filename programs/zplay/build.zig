@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
     run_tests.setCwd(b.path("."));
     const step = b.step("test", "Unit tests, and Metal against the software renderer");
     step.dependOn(&run_tests.step);
-    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/motion.zig"), .target = target, .optimize = Optimize.ReleaseSafe }) })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/tests.zig"), .target = target, .optimize = Optimize.ReleaseSafe }) })).step);
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, public: bool) *std.Build.Module {

@@ -5,6 +5,7 @@ const std = @import("std");
 const zr = @import("zraster");
 const mo = @import("motion.zig");
 const shape = @import("shape.zig");
+const room = @import("room.zig");
 const Glow = @import("glow.zig").Glow;
 const V = mo.V;
 const Point = zr.path.Point;
@@ -17,7 +18,7 @@ const Light = struct {
     sky: V = .{ 0.5, 0.75, 1.1 },
     ground: V = .{ 0.07, 0.13, 0.28 },
 };
-const eye: f32 = 3200;
+const eye = mo.eye;
 const blue: V = .{ 0x78, 0xbe, 0xff };
 const red: V = .{ 0xff, 0x6a, 0x5c };
 
@@ -35,10 +36,10 @@ pub const Flat = struct {
     glow: Glow,
     fade: []f32,
 
-    pub fn init(gpa: std.mem.Allocator, side: u32, unit: f32) !Flat {
-        const f = Flat{ .side = side, .unit = unit, .layer = try .init(gpa, side, side), .paint = try .init(gpa, side, side), .mask = try .init(gpa, side, side), .cover = try gpa.alloc(u8, side * side), .glow = try .init(gpa, side, side), .fade = try gpa.alloc(f32, side) };
+    pub fn init(gpa: std.mem.Allocator, side: u32) !Flat {
+        const f = Flat{ .side = side, .unit = room.unitOf(side), .layer = try .init(gpa, side, side), .paint = try .init(gpa, side, side), .mask = try .init(gpa, side, side), .cover = try gpa.alloc(u8, side * side), .glow = try .init(gpa, side, side), .fade = try gpa.alloc(f32, side) };
         // The light is gone before the square ends.
-        for (f.fade, 0..) |*o, x| o.* = mo.smooth(0, 28, @floatFromInt(@min(x, side - 1 - x)));
+        for (f.fade, 0..) |*o, x| o.* = room.fade(side, x);
         return f;
     }
 
@@ -48,7 +49,7 @@ pub const Flat = struct {
         for (p.order()) |i| f.piece(p, i);
         for (f.cover, f.layer.pixels) |*c, q| c.* = @truncate(q >> 24);
         const side = f.side;
-        f.glow.take(f.cover, side, side, side, 15, p.wide > 0);
+        f.glow.take(f.cover, side, side, side, room.glowReach(side), p.wide > 0);
 
         const Row = @Vector(8, f32);
         const tint = blue + (red - blue) * @as(V, @splat(p.red));
