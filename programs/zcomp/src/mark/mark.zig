@@ -41,8 +41,6 @@ pub const Mark = struct {
     /// The picture is not that of any moment yet.
     stale: bool = true,
     next_at: u64 = 0,
-    /// Of a welcome: how long after the answer its first picture was due. Null: there was none yet. For who measures it.
-    gap: ?u64 = null,
 
     /// `less`: for who wants no movement.
     pub fn login(allocator: std.mem.Allocator, less: bool) Mark {
@@ -121,7 +119,6 @@ pub const Mark = struct {
                 // What stood still since the answer is the login screen's last frame: it goes on from that one. After
                 // as long as all of it takes nobody has the movement in mind any more.
                 const gone_by = first -| w.times.answered;
-                m.gap = gone_by;
                 const shown: f32 = if (m.less) 0 else mo.Motion.right_done;
                 const r = seconds(first, now);
                 if (first < w.times.answered or seconds(0, gone_by) > mo.Motion.right_done or r >= shown + fade) {
@@ -208,7 +205,6 @@ test "welcome: goes on from the login screen's last picture, fades, and gives it
         // The desktop was ready 300 ms later.
         const first = answered + 300 * ms;
         try testing.expect(b.step(first) != null);
-        try testing.expectEqual(300 * ms, b.gap.?);
         for (a.flat.?.picture.pixels, b.flat.?.picture.pixels) |x, y| {
             for ([_]u5{ 0, 8, 16, 24 }) |k| try testing.expect(@abs(@as(i32, @intCast(x >> k & 255)) - @as(i32, @intCast(y >> k & 255))) <= 2);
         }
