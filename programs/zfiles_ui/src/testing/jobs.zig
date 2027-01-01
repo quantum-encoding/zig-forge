@@ -87,7 +87,7 @@ const World = struct {
         if (f.names.within(to, from)) return error.IntoItself;
         w.transfer(from, to, false);
     }
-    fn create(ctx: *anyopaque, path: []const u8, bytes: []const u8) Fault!void {
+    fn create(ctx: *anyopaque, path: []const u8, bytes: []const u8, _: bool) Fault!void {
         const w = of(ctx);
         try w.tick();
         try w.parentOk(path);
@@ -251,6 +251,7 @@ test "copy, move, rename, make a folder: here and across disks" {
     try expect(w.count("B") == 1 and w.count("X") == 1 and w.content("/usb/dir") == null);
     w.work(.{ .kind = .rename, .items = &.{.{ .from = "/home/u/a", .to = "/home/u/z" }} });
     w.work(.{ .kind = .make_dir, .items = &.{.{ .to = "/home/u/new" }} });
+    w.work(.{ .kind = .make_file, .items = &.{.{ .to = "/home/u/new.txt" }} });
     try expect(w.content("/home/u/z") != null and w.content("/home/u/new") != null and w.said.items.len == 0);
     // Only the copies and the move across disks needed a program.
     try testing.expectEqual(@as(usize, 4), w.log.items.len);

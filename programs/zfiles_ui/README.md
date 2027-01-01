@@ -47,11 +47,12 @@ Builds and tests with Zig 0.16 and 0.17.
   the home, `..` goes up by the names, and `\\x0A` and the like are read as they are shown.
 - **Open in Terminal**, in the menu of a folder, on the empty part of the list and under Actions, gives
   the program that uses it the folder's path, as it is.
+- **A new file** is asked for its name, with the cursor before `.txt`: another ending can be given instead. It is empty.
 - **Text files** open to read, the first 256 KiB. Nothing is run or handed to another program.
 
 Keys: arrows, Page Up and Down, Home, End and first letters move; Shift extends and Ctrl+click adds.
 Enter opens, Backspace or Alt+Up goes up, Alt+Home goes home. Ctrl+C, X, V copy, cut and paste, Ctrl+A
-selects all, Delete trashes, F2 renames, Ctrl+N makes a folder, Ctrl+H shows hidden files, F5 reads the
+selects all, Delete trashes, F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file, Ctrl+H shows hidden files, F5 reads the
 folder again, Ctrl+Alt+T opens a terminal in it, and Ctrl+L
 edits the address, where Ctrl+C copies it. The other button of the mouse opens the menu.
 
