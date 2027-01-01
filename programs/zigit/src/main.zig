@@ -132,7 +132,10 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "status")) {
         try status_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "diff")) {
-        try diff_cmd.run(allocator, io, rest);
+        diff_cmd.run(allocator, io, rest) catch |err| switch (err) {
+            error.PathspecNotFound => std.process.exit(1),
+            else => return err,
+        };
     } else if (std.mem.eql(u8, cmd, "branch")) {
         try branch_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "switch")) {

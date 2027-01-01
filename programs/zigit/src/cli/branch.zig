@@ -6,10 +6,6 @@
 //   -d NAME       Delete (refuses to delete the current branch).
 //   -D NAME       Same as -d for now — no merged-check yet, both are
 //                 unconditional deletes once the branch isn't current.
-//
-// Branch listing walks loose refs under .git/refs/heads/. We don't
-// yet enumerate branches that live only in packed-refs; resolving a
-// known branch by name does consult packed-refs.
 
 const std = @import("std");
 const Io = std.Io;
@@ -64,25 +60,40 @@ fn listBranches(allocator: std.mem.Allocator, io: Io, git_dir: Dir) !void {
     else
         null;
 
-    var heads = git_dir.openDir(io, heads_dir, .{ .iterate = true }) catch |err| switch (err) {
-        error.FileNotFound => return,
-        else => return err,
-    };
-    defer heads.close(io);
-
     var names: std.ArrayListUnmanaged([]u8) = .empty;
     defer {
         for (names.items) |n| allocator.free(n);
         names.deinit(allocator);
     }
 
-    var it = heads.iterate();
-    while (try it.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        // Skip the .lock files left over from any in-flight ref update.
-        if (std.mem.endsWith(u8, entry.name, ".lock")) continue;
-        try names.append(allocator, try allocator.dupe(u8, entry.name));
-    }
+    if (git_dir.openDir(io, heads_dir, .{ .iterate = true })) |opened| {
+        var heads = opened;
+        defer heads.close(io);
+        // A name may have slashes, and is a path of folders then.
+        var it = try heads.walk(allocator);
+        defer it.deinit();
+        while (try it.next(io)) |entry| {
+            if (entry.kind != .file) continue;
+            // Skip the .lock files left over from any in-flight ref update.
+            if (std.mem.endsWith(u8, entry.path, ".lock")) continue;
+            const name = try allocator.dupe(u8, entry.path);
+            std.mem.replaceScalar(u8, name, '\\', '/');
+            try names.append(allocator, name);
+        }
+    } else |err| if (err != error.FileNotFound) return err;
+
+    // And those that `gc` or a clone has packed. A loose ref of the same name is the newer one.
+    const loose = names.items.len;
+    if (git_dir.readFileAlloc(io, "packed-refs", allocator, .unlimited)) |bytes| {
+        defer allocator.free(bytes);
+        var lines = std.mem.splitScalar(u8, bytes, '\n');
+        next: while (lines.next()) |line| {
+            if (line.len < 42 or line[40] != ' ') continue;
+            const name = std.mem.cutPrefix(u8, std.mem.trimEnd(u8, line[41..], " \r\t"), heads_dir ++ "/") orelse continue;
+            for (names.items[0..loose]) |n| if (std.mem.eql(u8, n, name)) continue :next;
+            try names.append(allocator, try allocator.dupe(u8, name));
+        }
+    } else |err| if (err != error.FileNotFound) return err;
 
     std.mem.sort([]u8, names.items, {}, struct {
         fn lt(_: void, a: []u8, b: []u8) bool {
@@ -142,11 +153,7 @@ fn createBranch(
     // Resolve the start point. Default = HEAD.
     var store = repo.looseStore();
     const target_oid: zigit.Oid = if (start) |s| blk: {
-        // Try as a branch name first, then as an oid prefix.
-        const as_ref = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ heads_dir, s });
-        defer allocator.free(as_ref);
-        if (try zigit.refs.tryResolve(allocator, io, repo.git_dir, as_ref)) |oid| break :blk oid;
-        break :blk try store.resolvePrefix(s);
+        break :blk try zigit.revision.resolve(allocator, io, repo.git_dir, &store, s);
     } else blk: {
         const head_oid = try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path);
         break :blk head_oid orelse return error.NoCommitsToBranchFrom;

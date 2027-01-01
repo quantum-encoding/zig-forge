@@ -8,6 +8,14 @@ the bottom; this file foregrounds the v1.0-track polish work.
 
 ### Fixed
 
+- **`switch` and `checkout` threw away what was not committed.** They looked for changes only in
+  files that differ between the two commits, and then wrote every file and the whole index
+  anew. A change in any other file, staged or not, was gone without a word. Both now go
+  through the same plan as `merge`: such changes stay, and only the files that differ are
+  written.
+- `diff PATH` crashed. `diff` took a commit for a path and said nothing, as if there were no
+  change; what is neither is now an error.
+- `branch` did not list names with a slash, nor branches that only `packed-refs` has.
 - **Merging could lose work without a word.** Up to 25 December 2026:
   - a line that one side deleted and the other changed was taken from one of them, with no
     conflict; binary files were merged by lines, and a change of permissions was dropped;
@@ -31,6 +39,11 @@ the bottom; this file foregrounds the v1.0-track polish work.
 
 - A login is sent only to the server it is for: a redirect to another scheme, host or
   port is followed without it. A redirect from https to http is an error.
+
+### Added
+
+- `diff COMMIT`, `diff COMMIT COMMIT`, `diff A..B`, and folders as paths. `HEAD~2`, `v1^`, tags and
+  remotes' branches as names of commits, for `diff`, `checkout`, `reset` and `branch`.
 
 ### Remote-tracking & daily-driver porcelain
 
