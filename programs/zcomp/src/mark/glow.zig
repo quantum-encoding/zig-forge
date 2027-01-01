@@ -26,13 +26,14 @@ pub const Glow = struct {
     /// `px` is the near light's reach in pixels (one sigma); the wide one's is 2.5 times that.
     pub fn take(g: *Glow, cover: []const u8, stride: usize, w: usize, h: usize, px: f32, with_wide: bool) void {
         @memset(g.small, 0);
+        const k: f32 = 1.0 / @as(f32, 255 * cell * cell);
         for (0..h) |y| {
             const to = g.small[y / cell * g.w ..][0..g.w];
             const line = cover[y * stride ..][0..w];
             for (to, 0..) |*o, x| {
                 var sum: u32 = 0;
                 for (line[x * cell .. @min(w, (x + 1) * cell)]) |c| sum += c;
-                o.* += @as(f32, @floatFromInt(sum)) / (255 * cell * cell);
+                o.* += @as(f32, @floatFromInt(sum)) * k;
             }
         }
         @memcpy(g.near, g.small);
@@ -67,17 +68,25 @@ pub const Glow = struct {
         const up = p[j * g.w ..][0..g.w];
         const low = p[@min(j + 1, g.h - 1) * g.w ..][0..g.w];
         const half = cell / 2;
+        const Cell = @Vector(cell, f32);
+        const part: Cell = comptime blk: {
+            var v: [cell]f32 = undefined;
+            for (&v, 0..) |*o, k| o.* = (@as(f32, k) + 0.5) / cell;
+            break :blk v;
+        };
         var last = (up[0] * (1 - b) + low[0] * b) * by;
         // From the middle of a small pixel to that of the next lie `cell` pixels; before the first and after the last, half as many.
         for (0..g.w + 1) |i| {
             const next = if (i < g.w) (up[i] * (1 - b) + low[i] * b) * by else last;
-            for (0..cell) |k| {
-                const x = @as(isize, @intCast(i * cell + k)) - half;
-                if (x < 0 or x >= out.len) continue;
-                const v = last + (next - last) * (@as(f32, @floatFromInt(k)) + 0.5) / cell;
-                out[@intCast(x)] = if (add) out[@intCast(x)] + v else v;
-            }
+            const v: [cell]f32 = @as(Cell, @splat(last)) + @as(Cell, @splat(next - last)) * part;
             last = next;
+            const from: usize = if (i == 0) half else 0;
+            const at = i * cell + from - half;
+            if (at >= out.len) break;
+            const n = @min(cell - from, out.len - at);
+            if (add) {
+                for (out[at..][0..n], v[from..][0..n]) |*o, q| o.* += q;
+            } else @memcpy(out[at..][0..n], v[from..][0..n]);
         }
     }
 };

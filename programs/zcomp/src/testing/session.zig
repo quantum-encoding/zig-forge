@@ -44,7 +44,7 @@ const Player = struct {
     scale: u32,
 
     fn init(s: *Player, scale: u16, kiosk: bool, plain: bool) !void {
-        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name, .plain = plain });
+        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name, .plain = plain, .mark = if (kiosk) .login else .none });
         s.scale = scale;
         s.tablet = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } };
         s.keyboard = .{};
@@ -233,6 +233,10 @@ const Login = struct {
                     l.end();
                     try l.toSession();
                 } else {
+                    // The Z turns meanwhile, and is at rest again in the next picture.
+                    l.p.w.comp.attemptBegan(l.p.w.now);
+                    for (0..50) |_| try l.p.w.step();
+                    l.p.w.comp.attemptRefused(l.p.w.now);
                     l.greeter.refused();
                     try l.p.w.run();
                 }

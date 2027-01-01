@@ -32,6 +32,7 @@ theme; the demos' widgets) by path.
 | `keymap` | the "us" layout: key code and modifiers to XKB keysym and text; `Options.layout` takes another from whoever runs zcomp |
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
 | `chrome` | the ground, borders, title bars, the list for Alt+Tab |
+| `mark` | the Zigix Z beside the login box, which turns while a password is checked, and the end of that over a session's first frames; `mark/mark.zig` names the one of its ways to move that is used |
 | `arrange` | where a maximised window or one in a half goes, and the order of Alt+Tab |
 
 Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the

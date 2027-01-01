@@ -156,9 +156,7 @@ pub const Flat = struct {
         for (@intCast(at.y)..@intCast(at.bottom())) |y| {
             const from: usize = @intCast(at.x);
             const to: usize = @intCast(at.right());
-            const q = f.paint.row(@intCast(y))[from..to];
-            for (q, f.mask.row(@intCast(y))[from..to]) |*c, k| c.* = zr.color.scale(c.*, @truncate(k));
-            zr.ops.blitRow(.simd, f.layer.row(@intCast(y))[from..to], q, .over);
+            layRow(f.layer.row(@intCast(y))[from..to], f.paint.row(@intCast(y))[from..to], f.mask.row(@intCast(y))[from..to]);
         }
     }
 
@@ -171,6 +169,21 @@ pub const Flat = struct {
         return zr.Rect.fromEdges(@intFromFloat(@floor(b[0])), @intFromFloat(@floor(b[1])), @intFromFloat(@ceil(b[2])), @intFromFloat(@ceil(b[3]))).intersect(whole);
     }
 };
+
+/// `src`, which is opaque, over `dst` as far as the lowest byte of `mask` says. Most of it is nothing or all.
+fn layRow(dst: []zr.Pixel, src: []const zr.Pixel, mask: []const u32) void {
+    const Word = @Vector(8, u32);
+    var x: usize = 0;
+    while (x + 8 <= dst.len) : (x += 8) {
+        const m: Word = mask[x..][0..8].*;
+        if (@reduce(.Or, m) == 0) continue;
+        if (@reduce(.And, m) == 0xffff_ffff) dst[x..][0..8].* = src[x..][0..8].* else layPixels(dst[x..][0..8], src[x..], mask[x..]);
+    }
+    layPixels(dst[x..], src[x..], mask[x..]);
+}
+fn layPixels(dst: []zr.Pixel, src: []const zr.Pixel, mask: []const u32) void {
+    for (dst, src[0..dst.len], mask[0..dst.len]) |*d, c, k| d.* = zr.color.over(zr.color.scale(c, @truncate(k)), d.*);
+}
 
 /// Turns a piece's outline into the faces that can be seen.
 const Lathe = struct {

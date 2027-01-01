@@ -18,7 +18,10 @@ pub const idea: mo.Idea = .clockwork;
 pub const box_w = 360;
 pub const box_h = 320;
 
-const frame_ns: u64 = std.time.ns_per_s / 30;
+/// Between two pictures. A large one costs a small machine without a graphics driver a third of a processor even so.
+fn frameOf(side: i32) u64 {
+    return std.time.ns_per_s / @as(u64, if (side > 640) 20 else 30);
+}
 /// After a yes: how long the picture takes to go when it has been seen.
 const fade = 0.35;
 
@@ -38,6 +41,8 @@ pub const Mark = struct {
     /// The picture is not that of any moment yet.
     stale: bool = true,
     next_at: u64 = 0,
+    /// Of a welcome: how long after the answer its first picture was due. Null: there was none yet. For who measures it.
+    gap: ?u64 = null,
 
     /// `less`: for who wants no movement.
     pub fn login(allocator: std.mem.Allocator, less: bool) Mark {
@@ -116,6 +121,7 @@ pub const Mark = struct {
                 // What stood still since the answer is the login screen's last frame: it goes on from that one. After
                 // as long as all of it takes nobody has the movement in mind any more.
                 const gone_by = first -| w.times.answered;
+                m.gap = gone_by;
                 const shown: f32 = if (m.less) 0 else mo.Motion.right_done;
                 const r = seconds(first, now);
                 if (first < w.times.answered or seconds(0, gone_by) > mo.Motion.right_done or r >= shown + fade) {
@@ -132,7 +138,7 @@ pub const Mark = struct {
         }
         m.flat.?.render(if (m.motion.began == never) .{} else m.motion.at(t), strength);
         m.stale = false;
-        m.next_at = now + frame_ns;
+        m.next_at = now + frameOf(m.at.w);
         return m.at;
     }
 
@@ -202,6 +208,7 @@ test "welcome: goes on from the login screen's last picture, fades, and gives it
         // The desktop was ready 300 ms later.
         const first = answered + 300 * ms;
         try testing.expect(b.step(first) != null);
+        try testing.expectEqual(300 * ms, b.gap.?);
         for (a.flat.?.picture.pixels, b.flat.?.picture.pixels) |x, y| {
             for ([_]u5{ 0, 8, 16, 24 }) |k| try testing.expect(@abs(@as(i32, @intCast(x >> k & 255)) - @as(i32, @intCast(y >> k & 255))) <= 2);
         }
@@ -233,4 +240,8 @@ test "no room, or a display of twice the scale" {
     const one = m.at;
     m.place(3840, 2160, 2);
     try testing.expectEqual(one.scaled(2), m.at);
+    _ = run(&m, 0, 100 * ms);
+    m.attempt(s_ns);
+    const n = run(&m, s_ns, 2 * s_ns);
+    try testing.expect(n >= 19 and n <= 21);
 }
