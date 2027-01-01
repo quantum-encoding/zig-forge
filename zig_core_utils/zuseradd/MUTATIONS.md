@@ -6,7 +6,7 @@ The list is `test/mutations.json`. Again with:
 
     cd ../zunzip && python3 -I test/mutate.py ~/.local/zig-0.17.0-p2/zig zuseradd
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23 red. The seven of the suite `whole` on macOS, all red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23 red. The nine of the suite `whole` on macOS, all red.
 
 | mutation | file | suite | result | red |
 |---|---|---|---|---|
@@ -40,3 +40,5 @@ Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23
 | whole-no-home: a home that cannot be made does not matter | `src/main.zig` | whole | red | no home, no account; half a home, no account |
 | fd-empty: an empty descriptor is an empty password | `src/main.zig` | whole | red | no password in '' |
 | prepared-stay: prepared files stay after a crash | `src/store.zig` | whole | red | stopped after 3, then zusermod: nothing is left over; stopped after 4, then zusermod: nothing is left over; stopped after 3, then zuserdel: nothing is left over… |
+| gone-half: a home whose account went stays after a crash | `src/staged.zig` | whole | red | removal stopped after 5, then zusermod: whole or not at all; … |
+| gone-anyway: a home goes though its account is there | `src/staged.zig` | whole | red | removal stopped after 1, then zusermod: whole or not at all; … |

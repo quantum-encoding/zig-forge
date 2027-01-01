@@ -1,7 +1,8 @@
-//! A home directory that comes with its account or not at all (`zuseradd --whole`). It is made and filled under another
-//! name beside its place, as root's alone; then the account is written; then it gets its name. Before the first of
-//! that, `.accounts.home` in /etc says whose it is, so that after a crash the next of the account tools can see whether
-//! the account is there, and gives the directory its name or removes it.
+//! A home directory that comes with its account or not at all (`zuseradd --whole`), and goes with it (`zuserdel -r --whole`).
+//! It is made and filled under another name beside its place, as root's alone; then the account is written; then it gets its name.
+//! When it goes, the account goes first, then the directory gets that other name, and then it is removed. Before the
+//! first of all this `.accounts.home` in /etc says whose it is, so that after a crash the next of the account tools can
+//! see whether the account is there, and does the rest or takes back what was begun.
 
 const std = @import("std");
 const core = @import("core");
@@ -24,10 +25,12 @@ pub fn beside(final: []const u8) ?[]const u8 {
     return std.fmt.allocPrint(core.arena, "{s}.{s}.new", .{ p[0..at], name }) catch core.oom();
 }
 
-/// Write down whose home is about to be made at `final`, and clear the way for it. What it gives is where to make it.
-pub fn begin(s: *const store.Store, name: []const u8, final: []const u8) sys.Error!?[]const u8 {
+const Verb = enum { make, remove };
+
+/// Write down whose home at `final` is about to be made or removed, and clear the way for it. What it gives is the other name.
+pub fn begin(s: *const store.Store, verb: Verb, name: []const u8, final: []const u8) sys.Error!?[]const u8 {
     const new = s.path(beside(final) orelse return null);
-    const text = std.fmt.allocPrint(core.arena, "{s}\n{s}\nend\n", .{ name, std.mem.trimEnd(u8, final, "/") }) catch core.oom();
+    const text = std.fmt.allocPrint(core.arena, "{s}\n{s}\n{s}\nend\n", .{ name, std.mem.trimEnd(u8, final, "/"), @tagName(verb) }) catch core.oom();
     store.step();
     try store.replace(note_name, text);
     place = new;
@@ -47,7 +50,20 @@ pub fn finish(s: *const store.Store, final: []const u8) sys.Error!void {
     store.step();
 }
 
-/// This process ends without the account.
+/// The account is gone: so is the home.
+pub fn take(s: *const store.Store, final: []const u8) sys.Error!void {
+    const new = place orelse return;
+    place = null;
+    store.step();
+    try move(s.path(std.mem.trimEnd(u8, final, "/")), new);
+    store.step();
+    if (!remove(new)) return error.EIO;
+    store.step();
+    store.removeFromEtc(note_name);
+    store.step();
+}
+
+/// This process ends before anything of the account has changed.
 pub fn abandon() void {
     const new = place orelse return;
     place = null;
@@ -59,7 +75,13 @@ pub fn recover(s: *const store.Store, text: []const u8, passwd: *const accounts.
     const note = read(text) orelse return store.removeFromEtc(note_name);
     const new = s.path(beside(note.home) orelse return store.removeFromEtc(note_name));
     const there = if (passwd.find(note.name) catch null) |i| std.mem.eql(u8, std.mem.trimEnd(u8, passwd.get(i, accounts.passwd.home), "/"), note.home) else false;
-    if (there) {
+    if (note.verb == .remove) {
+        // With the account there nothing of it was touched.
+        if (!there) move(s.path(note.home), new) catch |e| switch (e) {
+            error.ENOENT => {},
+            else => return core.fail(e, "cannot remove {f}", .{core.qa(s.path(note.home))}),
+        };
+    } else if (there) {
         move(new, s.path(note.home)) catch |e| switch (e) {
             // It has its name already, or somebody has made one since: this one is empty but for the usual files.
             error.ENOENT, error.EEXIST => {},
@@ -69,13 +91,13 @@ pub fn recover(s: *const store.Store, text: []const u8, passwd: *const accounts.
     if (remove(new)) store.removeFromEtc(note_name);
 }
 
-const Note = struct { name: []const u8, home: []const u8 };
+const Note = struct { name: []const u8, home: []const u8, verb: Verb };
 
 /// Null: it is not whole, and nothing was made yet.
 fn read(text: []const u8) ?Note {
     if (text.len > 8192) return null;
     var it = std.mem.splitScalar(u8, text, '\n');
-    const n: Note = .{ .name = it.next().?, .home = it.next() orelse return null };
+    const n: Note = .{ .name = it.next().?, .home = it.next() orelse return null, .verb = std.meta.stringToEnum(Verb, it.next() orelse return null) orelse return null };
     if (!std.mem.eql(u8, it.next() orelse return null, "end")) return null;
     return if (accounts.isName(n.name) and accounts.isPath(n.home)) n else null;
 }
