@@ -389,7 +389,6 @@ pub const Window = struct {
                 self.dropTarget();
                 self.target = self.gpa.dupe(u8, path) catch return;
                 self.endField();
-                if (self.file.taken(path)) return self.askReplace();
                 self.save(false);
             },
         }

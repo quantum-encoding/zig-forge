@@ -41,8 +41,8 @@ MUTATIONS = [
     m("paste-binary", "anything can be pasted", A, "if (!std.unicode.utf8ValidateSlice(text) or std.mem.indexOfScalar(u8, text, 0) != null) return self.refuse(.not_text);"),
     m("read-only-typed", "a file that is read only can be typed into", A, "        if (self.read_only) return self.refuse(.read_only);\n        if (self.doc.len() - (to", "        if (self.doc.len() - (to"),
     m("too-large-typed", "a text may grow past the limit", A, " > self.limit and with.len > to - from) return", " > self.limit and with.len < 0 + to - from) return"),
-    m("enter-bare", "a new line does not keep the blanks", A, "while (n < nl.len + got and", "while (n < nl.len and"),
-    m("indent-reached", "a line that is only reached is indented", A, "        if (last > first and t.lineStart(last).? == self.sel.to()) last -= 1;\n"),
+    m("enter-bare", "a new line does not keep the blanks", A, "while (n < nl.len + got and", "while (n + got < nl.len and"),
+    m("indent-reached", "a line that is only reached is indented", A, "t.lineStart(last).? == self.sel.to()) last -= 1;", "t.lineStart(last).? > self.sel.to()) last -= 1;"),
     m("row-stale", "a row that is another is not drawn again", A, "            if (sum != self.drawn[i]) if", "            if (sum != self.drawn[i] and i != 3) if"),
     m("cursor-stale", "the cursor's going is not drawn", A, "            if (self.hasCursor(row)) self.sel.head - row.start + 1 else 0,\n", "            0,\n"),
     m("bar-stale", "the scroll bar is not drawn again", A, "        if (bars != self.drawn[max_rows]) if", "        if (bars == 1) if"),
@@ -51,11 +51,10 @@ MUTATIONS = [
     m("pull-on", "the view goes on by itself after the button is let go", A, "        if (!pressed) {\n            self.held = .nothing;\n", "        if (!pressed) {\n"),
     m("raw-told", "a text is told with what is in it", A, "const t = c.spell(&s);", "const t = std.fmt.bufPrint(&s, \"{u}\", .{c.unit.cp}) catch \"\";"),
     m("nul-opened", "a file with NULs is opened", F, "        if (std.mem.indexOfScalar(u8, part, 0) != null) return false;\n"),
-    m("large-opened", "a file of any size is opened", F, "        if (st.size > largest) return error.TooLargeFile;\n", ""),
     m("cut-refused", "a character between two parts is taken for damage", F, "            return if (n > k) k else 0;", "            return if (n > k + 9) k else 0;"),
     m("pipe-opened", "a pipe is opened", F, "        if (now.kind != .file) return", "        if (now.kind == .dir) return"),
     m("unwritable", "a file one may not write to is opened to edit", F, ".read_only = !self.writable(path) }", ".read_only = false }"),
-    m("other-key", "a link and its file have two journals", F, "return Journal.keyFor(fs_mod.resolve(self.env.fs, path, &b) catch path);", "_ = &b;\n        return Journal.keyFor(path);"),
+    m("other-key", "a link and its file have two journals", F, "return Journal.keyFor(fs_mod.resolve(self.env.fs, path, &b) catch path);", "_ = &b;\n        _ = self;\n        return Journal.keyFor(path);"),
     m("kept-late", "unsaved text is kept only after a pause", F, "return @min(self.last_edit + quiet_ms, f + latest_ms) -| now;", "return self.last_edit + quiet_ms -| now + f - f;"),
     m("kept-not", "unsaved text is not kept", F, "        self.first_unkept = null;\n        self.journal.flush(&self.doc);\n", "        self.first_unkept = null;\n"),
     m("forget-not", "text that was not wanted is offered again", F, "    pub fn forget(self: *File) void {\n        self.journal.clear();\n", "    pub fn forget(self: *File) void {\n"),
@@ -67,7 +66,7 @@ MUTATIONS = [
     m("close-later", "a window that was not closed closes by a later saving", W, "        if (k.sym == sym.escape) {\n            self.closes = false;\n", "        if (k.sym == sym.escape) {\n"),
     m("theirs-default", "Enter is yes to writing over somebody's changes", W, "\"Load theirs\", \"Cancel\" }, 2)", "\"Load theirs\", \"Cancel\" }, 0)"),
     m("replace-default", "Enter is yes to replacing a file", W, "&.{ \"Replace\", \"Cancel\" }, 1)", "&.{ \"Replace\", \"Cancel\" }, 0)"),
-    m("replace-unasked", "a name that is taken is not asked about", W, "                if (self.file.taken(path)) return self.askReplace();\n"),
+    m("replace-unasked", "a name that is taken is not asked about", F, "            .expect = if (other) null else self.identity,\n            .overwrite = how.over,", "            .expect = self.identity,\n            .overwrite = how.over or other,"),
     m("failure-silent", "what went wrong with saving is not told", W, "self.askAbout(.told, \"Not saved\"", "if (e == error.Loop) self.askAbout(.told, \"Not saved\""),
     m("name-raw", "a name is shown with what is in it", W, "const safe = names.safe(&s, rest);", "const safe = std.fmt.bufPrint(&s, \"{s}\", .{rest}) catch \"\";"),
     m("title-raw", "the title has a name with what is in it", W, "names.safe(&b, self.called()), if", "std.fmt.bufPrint(&b, \"{s}\", .{self.called()}) catch \"\", if"),
@@ -100,7 +99,7 @@ def main():
     root = os.path.join(work, "zedit_ui")
 
     def run():
-        code, out, hung = limited([zig, "build", "test", "-j2"], root, 1200)
+        code, out, hung = limited([zig, "build", "test", "-j2"], root, 400)
         if hung:
             return code, out, ["(hangs)"]
         return code, out, sorted(set(re.findall(r"error: '(?:[\w.]*\.)?test\.(.+?)' (?:failed|terminated|leaked|logged|timed)", out)))

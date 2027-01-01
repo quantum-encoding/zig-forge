@@ -359,6 +359,13 @@ test "a long search goes by parts, and Esc ends it" {
     d.press(sym.escape);
     try equal(null, d.win.wait(d.ms));
     try expect(d.win.area.sel.isEmpty());
+    // So does a change of the text, which the search goes through.
+    d.press(sym.@"return");
+    try equal(0, d.win.wait(d.ms));
+    const at = d.cell(2, 2);
+    d.click(at[0], at[1]);
+    try equal(null, d.win.wait(d.ms));
+    d.ctrl('f');
     d.press(sym.@"return");
     d.wait(100);
     try eq("y", d.picked());

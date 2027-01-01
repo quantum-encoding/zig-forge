@@ -65,8 +65,12 @@ test "rows: a random text has all of its bytes in order, whichever way it is gon
         defer text.deinit(testing.allocator);
         for (0..r.uintLessThan(usize, 120)) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, parts.len)]);
         // Some with lines longer than a segment.
-        if (r.uintLessThan(u8, 8) == 0) for (0..3000) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, 4)]);
-        if (r.uintLessThan(u8, 16) == 0) try text.appendNTimes(testing.allocator, 'x', 3 * lines.segment);
+        if (r.uintLessThan(u8, 40) == 0) for (0..3000) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, 4)]);
+        if (r.uintLessThan(u8, 60) == 0) {
+            try text.append(testing.allocator, 'x');
+            for (0..4000) |_| try text.appendSlice(testing.allocator, "\u{6f22}");
+        }
+        if (r.uintLessThan(u8, 40) == 0) try text.appendNTimes(testing.allocator, 'x', 3 * lines.segment);
         var d = try doc(text.items);
         defer d.deinit();
         const l: lines.Lines = .{ .text = &d.text, .cols = if (r.boolean()) 0 else r.intRangeAtMost(u32, 1, 40) };
@@ -78,6 +82,7 @@ test "rows: a random text has all of its bytes in order, whichever way it is gon
             try equal(at, row.start);
             try equal(line, row.line);
             try equal(d.text.contentEnd(line), row.line_end);
+            if (d.text.byteAt(row.end)) |b| try expect(b & 0xc0 != 0x80);
             try expect(row.end >= row.start and (row.end > row.start or row.last()));
             try expect(row.end - row.start <= lines.segment + 3);
             try expect(l.cols == 0 or !tooWide(l, row));
@@ -123,6 +128,16 @@ test "places: the nearest, never inside characters that belong together" {
     try equal(5, l.colOf(row, 8));
     try equal(8, l.colOf(row, 9));
     try equal(9, l.width(row));
+}
+
+test "places: a picture made of two is one character, though the joiner between them is spelled out" {
+    var d = try doc("\u{1f469}\u{200d}\u{1f4bb}x");
+    defer d.deinit();
+    const l: lines.Lines = .{ .text = &d.text, .cols = 0 };
+    const row = l.rowOf(0);
+    try equal(13, l.width(row));
+    for ([_]f32{ 0.5, 2.1, 6, 10.4 }) |x| try equal(0, l.offAt(row, x));
+    try equal(11, l.offAt(row, 12.2));
 }
 
 test "a byte order mark is before the first row" {

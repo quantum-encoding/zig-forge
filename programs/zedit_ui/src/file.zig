@@ -321,13 +321,7 @@ pub const File = struct {
         over: bool = false,
     };
 
-    /// Whether `path` has something already that is not this text's own.
-    pub fn taken(self: *const File, path: []const u8) bool {
-        if (self.path) |p| if (std.mem.eql(u8, p, path)) return false;
-        _ = self.env.fs.stat(path) catch return false;
-        return true;
-    }
-
+    /// `ChangedOnDisk`: somebody else has written the file, or there is one under the other name.
     pub fn save(self: *File, how: Saving) (core.save.Error || error{OutOfMemory})!void {
         const other = if (how.to) |t| !(self.path != null and std.mem.eql(u8, t, self.path.?)) else false;
         const path = if (other) how.to.? else self.path.?;
