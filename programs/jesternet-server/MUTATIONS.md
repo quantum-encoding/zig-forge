@@ -58,3 +58,6 @@ Each row breaks one check in the source; `red` means that `zig build test` then 
 | `src/head.zig` | HTTP/1.0 kept open | red |
 | `src/head.zig` | Connection: close among others | red |
 | `src/server.zig` | the end of the connection as `std` sees it | red |
+| `src/auth/tokens.zig` | a token row's field that has no room | red |
+| `src/auth/tokens.zig` | a token row's field one byte too long | red |
+| `src/auth/tokens.zig` | a token row's empty field | red |

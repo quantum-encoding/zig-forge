@@ -246,3 +246,11 @@ test "a token's user and public id are kept whole or refused" {
     try std.testing.expectEqualStrings("jak_0123456789ab", (try publicId("jak_0123456789ab")).slice());
     try std.testing.expectError(error.TooLong, publicId("jak_0123456789abc"));
 }
+
+test "none of a token row's fields is empty" {
+    // Whoever wants all repositories says "*".
+    try std.testing.expectEqualStrings("*", (try repoPattern("*")).slice());
+    try std.testing.expectError(error.Empty, repoPattern(""));
+    try std.testing.expectError(error.Empty, userHandle(""));
+    try std.testing.expectError(error.Empty, publicId(""));
+}
