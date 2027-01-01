@@ -198,7 +198,7 @@ fn run(args: []const []const u8) u8 {
 /// Make the home directory under another name, and have it on the disk. Without it there is no account.
 fn homeFirst(s: *c.Store, name: []const u8, dir: []const u8, skel: []const u8, own: c.Owner) void {
     c.store.countSteps();
-    const new = c.store.staged.begin(s, name, dir) catch |e| core.dieErr(12, e, "cannot create {f}", .{core.qa(dir)}) orelse
+    const new = c.store.staged.begin(s, .make, name, dir) catch |e| core.dieErr(12, e, "cannot create {f}", .{core.qa(dir)}) orelse
         core.die(3, "invalid home directory '{s}'", .{dir});
     // `makeHome` puts the prefix before it again.
     if (!c.makeHome(s, new[s.prefix.len..], skel, own)) core.exit(12);

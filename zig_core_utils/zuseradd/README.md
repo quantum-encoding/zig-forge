@@ -31,7 +31,8 @@ text of the files and needs no operating system.
 
 `zuseradd -m --whole` makes the user and the home directory, or neither: the home is made as `/home/.ann.new` and
 is on the disk before the account is written; then it gets its name. `/etc/.accounts.home` says so meanwhile, and after
-a crash the next of these programs finishes it or removes the directory. Without `--whole` the home
+a crash the next of these programs finishes it or removes the directory. `zuserdel -r --whole` removes both or neither
+in the same way, and nothing where the home has to stay. Without `--whole` the home
 comes after the account, as with shadow-utils, and a home that cannot be made is exit status 12 with the account there.
 
 They are filled while only root can enter them. Links in `/etc/skel` are copied as links, set-user-ID bits are

@@ -104,6 +104,41 @@ def main(tmp, bin):
         check(f"{after}: stopped at every step", r[0] == 0 and n > 12, (n, r))
     check("both ends were seen", seen == {True, False}, seen)
 
+    # And gone with it. A group of its own number, or it would be another's.
+    def made():
+        base(d)
+        r = add(d, bin, password=HASH)
+        open(d + "/home/ann/mine", "w").write("m")
+        return r
+    made()
+    r = run(d, bin + "/zuserdel", "-r", "--whole", "ann")
+    check("removed", r == (0, "") and there(d) == (False, False, False) and os.listdir(d + "/home") == [] and leftovers(d) == [], (r, leftovers(d)))
+    seen = set()
+    for after in ("zusermod", "zgroupadd", "zuseradd"):
+        n = 0
+        while True:
+            made()
+            r = run(d, bin + "/zuserdel", "-r", "--whole", "ann", env={"CRASH_AFTER": str(n)})
+            if r[0] != 99:
+                break
+            x = add(d, bin, password=HASH, name="bea", *["-o"]) if after == "zuseradd" else run(d, bin + "/" + after, *(["root"] if after == "zusermod" else ["-g", "4000", "later"]))
+            t, mine = there(d), os.path.exists(d + "/home/ann/mine")
+            check(f"removal stopped after {n}, then {after}: whole or not at all", x[0] == 0 and (t == (True,) * 3 and mine or t == (False,) * 3 and not os.path.exists(d + "/home/ann")), (x, t, mine))
+            check(f"removal stopped after {n}, then {after}: nothing is left over", leftovers(d) == [], leftovers(d))
+            seen.add(t[0])
+            n += 1
+        check(f"removal, {after}: stopped at every step", r[0] == 0 and n > 10, (n, r))
+    check("both ends of a removal were seen", seen == {True, False}, seen)
+    # A home that has to stay keeps the account.
+    made()
+    open(d + "/etc/passwd", "a").write("zoe:x:1005:1000::/home/ann/zoe:/bin/sh\n")
+    r = run(d, bin + "/zuserdel", "-r", "--whole", "ann")
+    check("another's home in it: both stay", r[0] == 12 and there(d) == (True, True, True) and leftovers(d) == [], (r, leftovers(d)))
+    made()
+    shutil.rmtree(d + "/home/ann")
+    r = run(d, bin + "/zuserdel", "-r", "--whole", "ann")
+    check("without a home: the account goes", r[0] == 0 and there(d) == (False, False, False) and leftovers(d) == [], (r, leftovers(d)))
+
     # A home that cannot be made: no account.
     base(d)
     os.chmod(d + "/home", 0o555)
@@ -127,7 +162,7 @@ def main(tmp, bin):
     r = add(d, bin, password=HASH)
     check("a home that is there", r[0] == 0 and os.listdir(d + "/home/ann") == ["mine"] and leftovers(d) == [], (r, leftovers(d)))
     # What a note can make the next tool do: nothing outside the one name beside a home.
-    for note in ("", "ann\n", "ann\n/home/ann\n", "ann\n/home/../etc\nend\n", "ann\n/\nend\n", "-x\n/home/ann\nend\n", "ann\nhome\nend\n", "x" * 9000):
+    for note in ("", "ann\n", "ann\n/home/ann\n", "ann\n/home/ann\nmake\n", "ann\n/home/ann\nend\n", "ann\n/keep\nmove\nend\n", "ann\n/home/../keep\nremove\nend\n", "ann\n/\nremove\nend\n", "-x\n/keep\nremove\nend\n", "ann\nkeep\nremove\nend\n", "x" * 9000):
         base(d)
         os.mkdir(d + "/home/.ann.new")
         os.mkdir(d + "/keep")
