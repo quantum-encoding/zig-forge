@@ -415,6 +415,33 @@ test "going to a line, other windows, sizes, and the menus by keys" {
     try eq("one\ntwo\nthree\n", d.text());
 }
 
+test "how a text is shown is remembered for the next window; a damaged file is as none" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const a = &d.win.area;
+    try expect(a.wrap and !a.numbers and a.size == 2);
+    d.conf = "# mine\nother = 1\n";
+    try d.choose("Show line numbers");
+    try d.choose("Don't wrap");
+    d.ctrl('+');
+    d.ctrl('+');
+    try eq("# mine\nother = 1\nwrap-lines = no\nline-numbers = yes\ntext-size = 5\n", d.conf);
+    try d.die(gpa);
+    try expect(!a.wrap and a.numbers and a.size == 4);
+    d.ctrl('0');
+    try expect(std.mem.endsWith(u8, d.conf, "text-size = 3\n"));
+    for ([_][]const u8{ "wrap-lines = perhaps\nline-numbers =\ntext-size = 9\n", "text-size = 33", "text-size = 0\nwrap-lines\n", "\xff\x00=\n\n=\n" }) |text| {
+        d.conf = text;
+        try d.die(gpa);
+        try expect(a.wrap and !a.numbers and a.size == 2);
+    }
+    d.conf_fails = true;
+    d.ctrl('+');
+    try equal(3, a.size);
+    try expect(std.mem.startsWith(u8, d.win.status.text, "This choice cannot be remembered"));
+}
+
 test "a name with what does not show is shown spelled out, and kept as it is" {
     var d: Desk = undefined;
     try d.init(gpa);

@@ -12,6 +12,7 @@ const area_mod = @import("area.zig");
 const Area = area_mod.Area;
 const file_mod = @import("file.zig");
 const File = file_mod.File;
+const View = @import("view.zig").View;
 const w = zui.widgets;
 const sym = zui.event.sym;
 
@@ -22,15 +23,20 @@ pub const Host = struct {
     pub const VTable = struct {
         /// Another window with an empty text. False: there is none.
         another: *const fn (*anyopaque) bool,
+        /// The user's `view.path`; empty without it.
+        remembered: *const fn (*anyopaque, buf: *[view_max]u8) []const u8,
+        /// Write it anew. False: it could not be written.
+        remember: *const fn (*anyopaque, text: []const u8) bool,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
     };
 };
 
-const Act = enum { save, save_as, another, reload, undo, redo, cut, copy, paste, all, find, go_to, wrap, numbers, larger, smaller, close };
+const Act = enum { save, save_as, another, reload, undo, redo, cut, copy, paste, all, find, go_to, wrap, numbers, larger, smaller, usual, close };
 /// Bytes searched between two looks at the keyboard.
 const search_slice = 4 << 20;
 const ending = ".txt";
+pub const view_max = @import("view.zig").max;
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
@@ -119,8 +125,22 @@ pub const Window = struct {
         self.arrange();
         try self.ui.init(gpa, try zui.Theme.standard(gpa), self.root.widget());
         self.ui.setFocus(self.area.widget());
+        var b: [view_max]u8 = undefined;
+        const view = View.of(host.vt.remembered(host.ctx, &b));
+        self.area.wrap = view.wrap;
+        self.area.numbers = view.numbers;
+        self.area.size = view.size;
         self.area.reset();
         self.relabel();
+    }
+
+    /// What the user chose holds for the next windows, too.
+    fn remember(self: *Window) void {
+        var b: [view_max]u8 = undefined;
+        const a = &self.area;
+        const text = (View{ .wrap = a.wrap, .numbers = a.numbers, .size = a.size }).in(self.gpa, self.host.vt.remembered(self.host.ctx, &b)) catch return;
+        defer self.gpa.free(text);
+        if (!self.host.vt.remember(self.host.ctx, text)) self.say("This choice cannot be remembered: its file could not be written.", .{});
     }
 
     pub fn deinit(self: *Window) void {
@@ -500,13 +520,21 @@ pub const Window = struct {
             .wrap => {
                 a.wrap = !a.wrap;
                 a.relaid();
+                self.remember();
             },
             .numbers => {
                 a.numbers = !a.numbers;
                 a.relaid();
+                self.remember();
             },
-            .larger => a.resizeText(a.size + 1),
-            .smaller => a.resizeText(a.size -| 1),
+            .larger, .smaller, .usual => {
+                a.resizeText(switch (act) {
+                    .larger => a.size + 1,
+                    .smaller => a.size -| 1,
+                    else => area_mod.usual_size,
+                });
+                self.remember();
+            },
             .close => self.close(),
         }
     }
@@ -728,10 +756,7 @@ pub const Window = struct {
             'w' => .close,
             '+', '=' => .larger,
             '-' => .smaller,
-            '0' => {
-                self.area.resizeText(area_mod.usual_size);
-                return true;
-            },
+            '0' => .usual,
             else => switch (k.sym) {
                 keypad_plus => .larger,
                 keypad_minus => .smaller,

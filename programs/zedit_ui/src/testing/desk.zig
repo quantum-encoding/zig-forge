@@ -16,6 +16,9 @@ pub const Desk = struct {
     arena: std.heap.ArenaAllocator,
     ms: u64 = 1000,
     others: usize = 0,
+    /// The user's settings for the view.
+    conf: []const u8 = "",
+    conf_fails: bool = false,
     seed: u64 = 7,
 
     /// `self` stays where it is afterwards.
@@ -29,7 +32,7 @@ pub const Desk = struct {
     /// Another window, over the files as they are.
     pub fn start(d: *Desk, gpa: std.mem.Allocator) !void {
         d.seed += 1;
-        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .another = another, .now = now } }, .{ .fs = d.fs.fs(), .state_dir = state, .seed = d.seed }, home);
+        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .another = another, .remembered = remembered, .remember = remember, .now = now } }, .{ .fs = d.fs.fs(), .state_dir = state, .seed = d.seed }, home);
         d.win.ui.resize(720, 520);
     }
 
@@ -58,6 +61,17 @@ pub const Desk = struct {
     fn another(ctx: *anyopaque) bool {
         const d: *Desk = @ptrCast(@alignCast(ctx));
         d.others += 1;
+        return true;
+    }
+    fn remembered(ctx: *anyopaque, buf: *[e.window.view_max]u8) []const u8 {
+        const d: *Desk = @ptrCast(@alignCast(ctx));
+        @memcpy(buf[0..d.conf.len], d.conf);
+        return buf[0..d.conf.len];
+    }
+    fn remember(ctx: *anyopaque, data: []const u8) bool {
+        const d: *Desk = @ptrCast(@alignCast(ctx));
+        if (d.conf_fails) return false;
+        d.conf = d.arena.allocator().dupe(u8, data) catch return false;
         return true;
     }
     fn now(ctx: *anyopaque) u64 {
