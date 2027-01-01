@@ -61,6 +61,9 @@ pub const Options = struct {
     /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
     /// and close it. The descriptor is the callee's.
     on_copy: ?*const fn (*anyopaque, zwp.Fd) void = null,
+    /// Of the panel's window, the part that is the bar, in logical pixels; the rest of it is see-through, and a click
+    /// there is for the windows below. Null: all of it. Asked before each frame.
+    shape: ?*const fn (*anyopaque) ?zr.Rect = null,
     /// The window has the size zcomp gave it.
     on_size: ?*const fn (*anyopaque) void = null,
     ctx: *anyopaque = undefined,
@@ -120,6 +123,8 @@ pub const App = struct {
     room: u32 = 0,
     /// The most it had, but for the whole output.
     most: u32 = 0,
+    /// What zcomp was told of `Options.shape`.
+    shape: p.PanelShape = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     /// A height was asked for, and zcomp has not answered.
     sizing: bool = false,
     /// The program should end: the user closed the window and nobody objected.
@@ -180,6 +185,24 @@ pub const App = struct {
         if (!a.expanded) return;
         a.expanded = false;
         try a.dock();
+    }
+
+    /// Another bar, of this height.
+    pub fn setBar(a: *App, height: u32) Error!void {
+        a.opts.height = height;
+        try a.dock();
+    }
+
+    fn tellShape(a: *App) Error!void {
+        const ask = a.opts.shape orelse return;
+        if (a.session.version < p.requestSince(.panel_shape)) return;
+        const s: p.PanelShape = if (ask(a.opts.ctx)) |r|
+            .{ .x = @as(u32, @intCast(@max(0, r.x))) * a.scale, .y = @as(u32, @intCast(@max(0, r.y))) * a.scale, .width = @as(u32, @intCast(@max(0, r.w))) * a.scale, .height = @as(u32, @intCast(@max(0, r.h))) * a.scale }
+        else
+            .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+        if (std.meta.eql(s, a.shape)) return;
+        a.shape = s;
+        try a.request(window_id, .{ .panel_shape = s }, &.{});
     }
 
     /// Bring forward a window `on_window` told of.
@@ -374,6 +397,7 @@ pub const App = struct {
         var rects: [zr.Region.capacity]p.Rect = undefined;
         for (changed.slice(), 0..) |r, i| rects[i] = .{ .x = r.x, .y = r.y, .width = r.w, .height = r.h };
         try a.request(window_id, .{ .damage = .{ .rects = rects[0..changed.len] } }, &.{});
+        try a.tellShape();
         try a.request(window_id, .commit, &.{});
         b.free = false;
         a.frame_pending = true;

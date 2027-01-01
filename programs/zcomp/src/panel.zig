@@ -41,6 +41,9 @@ pub const Panel = struct {
     /// A window to bring forward.
     activate: ?u32 = null,
     choice: ?Choice = null,
+    /// To be shown as soon as nothing is open; and, asked for, as soon as the window is of its height.
+    next_style: ?*const Style = null,
+    changing: bool = false,
 
     pub const Choice = union(enum) {
         /// By its place in the launchers.
@@ -70,12 +73,24 @@ pub const Panel = struct {
     }
 
     pub fn options(self: *Panel) client.Options {
-        return .{ .title = "Panel", .name = "panel", .width = 0, .height = self.bar.style.height, .panel = true, .on_window = onWindow, .on_program = onProgram, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .on_size = onSize, .ctx = self };
+        return .{ .title = "Panel", .name = "panel", .width = 0, .height = self.bar.style.height, .panel = true, .on_window = onWindow, .on_program = onProgram, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .on_size = onSize, .shape = shape, .ctx = self };
     }
 
     /// The time to show, at most 16 bytes.
     pub fn setClock(self: *Panel, text: []const u8) void {
         if (self.model.setClock(text)) self.changed();
+    }
+
+    /// Another style, from the next `step` on or when the menu that is open is closed.
+    pub fn setStyle(self: *Panel, style: *const Style) void {
+        self.next_style = if (style == self.bar.style and !self.changing) null else style;
+    }
+
+    /// Where the bar is, if that is not all of its window.
+    fn shape(ctx: *anyopaque) ?Rect {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        const g = self.bar.places.ground;
+        return if (g.eql(self.bar.strip()) or g.isEmpty()) null else g;
     }
 
     /// Something in the model is another: it may need more room than it had.
@@ -91,11 +106,19 @@ pub const Panel = struct {
             try app.activate(number);
         }
         if (self.want == .none) {
-            if (!app.expanded or self.ui.n_overlays > 0) return false;
-            try app.collapse();
+            if (self.ui.n_overlays > 0) return false;
+            if (app.expanded) {
+                try app.collapse();
+                return true;
+            }
+            const next = self.next_style orelse return false;
+            // The next answer is then the one to this.
+            if (app.sizing or self.ui.height == 0 or self.changing) return false;
+            self.changing = true;
+            try app.setBar(next.height);
             return true;
         }
-        try app.expand(if (self.want == .menu) self.bar.style.height + menu_gap + self.menu.height(&self.ui) + self.menu.node.overflow else 0);
+        try app.expand(if (self.want == .menu) @as(u32, @intCast(self.bar.strip().bottom() - self.bar.places.ground.y)) + menu_gap + self.menu.height(&self.ui) + self.menu.node.overflow else 0);
         // Not yet: the window's new size comes with a later message, and then `onSize`. What comes
         // first can be the answer to an earlier `collapse`.
         if (app.sizing or self.ui.height <= self.bar.style.height) return false;
@@ -105,6 +128,14 @@ pub const Panel = struct {
 
     fn onSize(ctx: *anyopaque) void {
         const self: *Panel = @ptrCast(@alignCast(ctx));
+        if (self.changing) {
+            self.changing = false;
+            self.bar.style = self.next_style.?;
+            self.next_style = null;
+            self.bar.hand = .{};
+            self.bar.place(&self.ui);
+            self.ui.damage(self.ui.bounds());
+        }
         // The bar's own size may still come before the one asked for.
         if (self.ui.height > self.bar.style.height) self.openWanted();
     }
@@ -114,7 +145,7 @@ pub const Panel = struct {
         self.want = .none;
         switch (what) {
             .none => {},
-            .menu => self.menu.openAbove(&self.ui, if (self.bar.places.of(.menu)) |x| x.at.x else 0, self.bar.places.ground.y - menu_gap),
+            .menu => self.menu.openAbove(&self.ui, if (self.bar.places.of(.menu)) |x| x.at.x else self.bar.places.ground.x, self.bar.places.ground.y - menu_gap),
             .ask => |end| {
                 const way = &model.ways[@intFromEnum(end)];
                 self.asked = end;

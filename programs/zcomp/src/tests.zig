@@ -8,6 +8,7 @@ test {
     _ = @import("testing/gpu_test.zig");
     _ = @import("testing/session.zig");
     _ = @import("testing/panel.zig");
+    _ = @import("testing/looks.zig");
     _ = @import("testing/pause.zig");
     _ = @import("testing/question.zig");
 }

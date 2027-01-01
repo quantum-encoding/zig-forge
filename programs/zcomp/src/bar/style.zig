@@ -11,6 +11,7 @@ const p = @import("zwp").protocol;
 const Rect = zr.Rect;
 
 pub const all = [_]*const Style{
+    &@import("dock.zig").style,
     &@import("taskbar.zig").style,
 };
 pub const default = all[0];

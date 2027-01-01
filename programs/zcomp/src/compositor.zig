@@ -14,6 +14,7 @@
 const std = @import("std");
 const zwp = @import("zwp");
 const zr = @import("zraster");
+const zui = @import("zui");
 const p = zwp.protocol;
 const ErrorCode = zwp.errors.ErrorCode;
 const platform_mod = @import("platform.zig");
@@ -2227,6 +2228,7 @@ pub const Compositor = struct {
             .maximise = c.toolLook(w, .maximise),
             .full = w.tile == .full,
             .square = w.tile != .none,
+            .icon = zui.icons.ofProgram(w.client.name_buf[0..w.client.name_len]),
         });
         const k = c.chrome.contentRadius(r, w.tile != .none);
         const foot = Rect.fromEdges(r.x, r.bottom() - k, r.right(), r.bottom());

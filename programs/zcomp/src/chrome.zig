@@ -8,7 +8,8 @@ const zfont = @import("zfont");
 const bundled = @import("zfont_bundled");
 const Rect = zr.Rect;
 
-pub const Theme = @import("zui").Theme;
+const zui = @import("zui");
+pub const Theme = zui.Theme;
 const background = @import("background.zig");
 
 /// How a window's title bar is drawn.
@@ -22,6 +23,8 @@ pub const Look = struct {
     full: bool = false,
     /// It is in a part of the screen: its corners are the part's.
     square: bool = false,
+    /// Before the title.
+    icon: ?zui.Icon = null,
 
     pub const Button = enum { plain, hover, pressed, danger };
 };
@@ -165,8 +168,16 @@ pub const Chrome = struct {
         cv.fill(Rect.fromEdges(in.x, @max(in.y, o.y + k), in.right(), bar.bottom()), ground_);
 
         const x = c.closeButton(r);
-        const words = Rect.fromEdges(bar.x, bar.y, c.toolButton(r, .minimise).x, bar.bottom());
+        var words = Rect.fromEdges(bar.x, bar.y, c.toolButton(r, .minimise).x, bar.bottom());
         const ink = if (focused) f.ink_front else f.ink;
+        if (look.icon) |icon| {
+            const size = icon_size * @as(i32, t.scale);
+            if (words.w > 2 * size + c.metrics.pad) {
+                const at = Rect.init(words.x + c.metrics.pad, words.y + @divTrunc(words.h - size, 2), size, size);
+                if (!at.intersect(clip).isEmpty()) zui.icons.small(cv.clipped(words), icon, @floatFromInt(at.x), @floatFromInt(at.y), @floatFromInt(size), ink, &t);
+                words = Rect.fromEdges(@as(i64, words.x) + size + @divTrunc(c.metrics.pad * 9, 10), words.y, words.right(), words.bottom());
+            }
+        }
         switch (look.note) {
             .none => _ = c.text(cv, words, 0, title, ink, f.size),
             .unresponsive => _ = c.text(cv, words, c.text(cv, words, 0, title, ink, f.size), "  not responding", t.danger, f.size),
@@ -183,6 +194,8 @@ pub const Chrome = struct {
         c.sign(cv, c.toolButton(r, .minimise), .minimise, look);
         c.sign(cv, c.toolButton(r, .maximise), .maximise, look);
     }
+
+    const icon_size = 18;
 
     const Box = struct { outer: Rect, inner: Rect, radius: i32, inner_radius: i32 };
 

@@ -307,12 +307,18 @@ fn frameScene(comptime which: usize, comptime i: usize) *const fn (std.mem.Alloc
 
 /// Every state of a title bar and its close button.
 fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return chromeIn("", scale);
+}
+
+/// `name`: of the theme; zinc without one.
+fn chromeIn(comptime name: []const u8, comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
-            var theme = try zcomp.Theme.zinc(a);
+            var theme = if (zui.theme.named(name)) |t| try zcomp.Theme.of(a, t) else try zcomp.Theme.zinc(a);
             theme.scale = scale;
             var c = try zcomp.chrome.Chrome.init(a, theme, false);
             defer c.deinit();
+            c.prepare(s.width, s.height);
             c.ground(s, s.bounds());
             const looks = [_]zcomp.chrome.Look{
                 .{},
@@ -325,6 +331,30 @@ fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) an
             for (looks, 0..) |l, i| {
                 c.frame(s, s.bounds(), zr.Rect.init(10, @intCast(40 + 48 * i), 300, 8).scaled(scale), "A window", l);
             }
+            if (name.len == 0) return;
+            // With an icon, minimising under the pointer; and as the left half of a screen.
+            c.frame(s, s.bounds(), zr.Rect.init(10, 340, 300, 24).scaled(scale), "Files", .{ .focused = true, .icon = .files, .minimise = .hover });
+            c.frame(s, s.bounds(), zr.Rect.init(10, 410, 300, 24).scaled(scale), "Terminal", .{ .icon = .terminal, .square = true, .maximise = .pressed });
+        }
+    }.render;
+}
+
+/// The session in one of the bar's styles and a theme that was chosen while it ran, or with its menu open.
+fn deskScene(comptime style: []const u8, comptime theme: []const u8, comptime menu: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var d: @import("looks.zig").Desk = undefined;
+            try d.init(bar.styles.default, .{ .w = s.width, .h = s.height, .theme = zui.theme.default.name });
+            defer d.deinit();
+            d.panel.setStyle(bar.styles.named(style));
+            d.w.comp.setTheme(try zui.Theme.of(a, zui.theme.named(theme).?), theme);
+            try d.w.run();
+            if (menu) {
+                try d.w.tap(zcomp.keymap.key.left_meta);
+                try d.w.run();
+            }
+            try d.w.expectWhole();
+            d.w.comp.paintReference(s);
         }
     }.render;
 }
@@ -504,7 +534,7 @@ test "the login screen says the keyboard's layout, also while a password is type
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 9]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 15]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -537,7 +567,13 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 9 ..].* = .{
+    scenes[scenes.len - 15 ..].* = .{
+        .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
+        .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
+        .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
+        .{ .name = "desk-taskbar-dark@1x", .width = 960, .height = 600, .render = deskScene("taskbar", "dark", false) },
+        .{ .name = "desk-taskbar-light@1x", .width = 960, .height = 600, .render = deskScene("taskbar", "light", true) },
+        .{ .name = "desk-dock-light@1x", .width = 960, .height = 600, .render = deskScene("dock", "light", true) },
         .{ .name = "arrange-full@1x", .width = 640, .height = 400, .render = arrangeScene(.full) },
         .{ .name = "arrange-snap@1x", .width = 640, .height = 400, .render = arrangeScene(.snap) },
         .{ .name = "arrange-switch@1x", .width = 640, .height = 400, .render = arrangeScene(.@"switch") },

@@ -11,6 +11,18 @@ const testing = std.testing;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const taskbar = bar.styles.named("taskbar");
+const styles = bar.styles.all;
+
+/// The middle of the menu's button, on an output `high` pixels high.
+fn menuButton(panel: *const Panel, high: u32) [2]i32 {
+    const r = panel.bar.places.of(.menu).?.at;
+    return .{ r.x + @divTrunc(r.w, 2), @as(i32, @intCast(high - panel.ui.height)) + r.y + @divTrunc(r.h, 2) };
+}
+
+fn clickMenu(w: *World, panel: *const Panel, high: u32) !void {
+    const at = menuButton(panel, high);
+    try w.click(at[0], at[1]);
+}
 
 const Alone = struct {
     panel: Panel,
@@ -18,7 +30,7 @@ const Alone = struct {
     fn init(t: *Alone, wide: u32) !void {
         try t.panel.init(testing.allocator, &.{ .{ .name = "One" }, .{ .name = "Two" } }, taskbar);
         t.panel.setClock("09:41");
-        t.panel.ui.resize(wide, 36);
+        t.panel.ui.resize(wide, taskbar.height);
     }
     fn tell(t: *Alone, number: u32, title: ?[]const u8) void {
         const o = t.panel.options();
@@ -27,8 +39,11 @@ const Alone = struct {
     /// Where the windows' buttons are: from the menu to the clock.
     fn windows(t: *Alone) zr.Rect {
         const places = &t.panel.bar.places;
-        const from = places.of(.menu).?.at.right() + 8;
-        return zr.Rect.fromEdges(from, 0, places.clock.x - 12, 36);
+        var from: i64 = 0;
+        for (places.slice()) |x| if (x.item != .window) {
+            from = x.at.right() + 9;
+        };
+        return zr.Rect.fromEdges(from, 0, places.clock.x - 12, taskbar.height);
     }
     fn button(t: *Alone, x: i32, pressed: bool) void {
         const at: f32 = @floatFromInt(t.windows().x + x);
@@ -66,7 +81,7 @@ test "bar: a button for each window, in order, at most 180 wide, all of them whi
     try expectEqual(@as(?u32, 117), t.click(room - 20));
     for (200..600) |n| t.tell(@intCast(n), "\u{4e2d}\u{6587}, a title longer than any button is wide, by far");
     try expectEqual(@as(?u32, 20), t.click(5));
-    var s = try zr.Surface.init(testing.allocator, 1280, 36);
+    var s = try zr.Surface.init(testing.allocator, 1280, taskbar.height);
     defer s.deinit(testing.allocator);
     _ = t.panel.ui.paint(s);
 }
@@ -118,18 +133,18 @@ test "bar: the clock has the room it needs, and takes it from the windows" {
     try expect(t.windows().right() < before);
     try expect(t.panel.bar.places.clock.right() <= 1280);
     // Too narrow for anything: nothing breaks.
-    t.panel.ui.resize(20, 36);
-    try expect(t.windows().w == 0);
+    t.panel.ui.resize(20, taskbar.height);
+    try expect(t.panel.bar.places.n == 0 and t.panel.bar.places.clock.isEmpty());
 }
 
 /// Choose a way out on a compositor, with a program or without; when it asks, first think better
 /// of it, twice.
-fn leave(end: Panel.End, open: bool) !Panel.Choice {
+fn leave(style: *const bar.Style, end: Panel.End, open: bool) !Panel.Choice {
     var w: World = undefined;
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, style);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
@@ -142,7 +157,7 @@ fn leave(end: Panel.End, open: bool) !Panel.Choice {
     // Escape is Cancel, and so is Enter, for Cancel has the focus. Tab goes to the other.
     for ([_][]const u16{ &.{1}, &.{28}, &.{ 15, 28 } }) |answer| {
         // Up from the top wraps to the last. It is by keys, so the menu had the keyboard.
-        try w.click(30, 782);
+        try clickMenu(&w, &panel, 800);
         try w.run();
         try expect(g.app.expanded and panel.ui.n_overlays == 1);
         for (0..@as(usize, 3) - @intFromEnum(end)) |_| try w.tap(103);
@@ -152,7 +167,7 @@ fn leave(end: Panel.End, open: bool) !Panel.Choice {
         try expect(panel.choice == null and panel.ui.isOpen(panel.ask.widget()));
         for (answer) |key| try w.tap(key);
         try w.run();
-        try expect(!g.app.expanded and panel.ui.height == 36);
+        try expect(!g.app.expanded and panel.ui.height == style.height);
         if (answer.len == 1) try expect(panel.choice == null);
     }
     return panel.choice orelse error.NothingChosen;
@@ -164,8 +179,8 @@ fn step(ctx: *anyopaque, app: *client.App) client.Error!bool {
 }
 
 test "bar: logging out asks when something is open; restarting and shutting down always do" {
-    for ([_]Panel.End{ .log_out, .restart, .shut_down }) |end| for ([_]bool{ false, true }) |open| {
-        try expectEqual(Panel.Choice{ .end = end }, try leave(end, open));
+    for (styles) |style| for ([_]Panel.End{ .log_out, .restart, .shut_down }) |end| for ([_]bool{ false, true }) |open| {
+        try expectEqual(Panel.Choice{ .end = end }, try leave(style, end, open));
     };
 }
 
@@ -180,18 +195,22 @@ test "bar: what a question says fits, however many windows there are" {
 }
 
 test "bar: a click beside the menu closes it, and reaches no window" {
+    for (styles) |style| try besideMenu(style);
+}
+
+fn besideMenu(style: *const bar.Style) !void {
     var w: World = undefined;
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, style);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
     const c = try w.peer();
     const win = try c.window(1, 100, 100, zr.color.rgb(0xff0000));
     try w.run();
-    try w.click(30, 782);
+    try clickMenu(&w, &panel, 800);
     try w.run();
     c.clear();
     try w.click(win.x + 10, win.y + 10);
@@ -200,20 +219,24 @@ test "bar: a click beside the menu closes it, and reaches no window" {
     try expect(!g.app.expanded and panel.choice == null);
     try expectEqual(win, w.comp.focused.?);
     // The menu's button closes it too, rather than open it again.
-    try w.click(30, 782);
+    try clickMenu(&w, &panel, 800);
     try w.run();
     try expect(g.app.expanded);
-    try w.click(30, 782);
+    try clickMenu(&w, &panel, 800);
     try w.run();
     try expect(!g.app.expanded and panel.ui.n_overlays == 0);
 }
 
 test "bar: the key opens the menu, closes it, and leaves a question alone" {
+    for (styles) |style| try byKey(style);
+}
+
+fn byKey(style: *const bar.Style) !void {
     var w: World = undefined;
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, style);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
@@ -249,14 +272,18 @@ const Slow = struct {
     done: bool,
     g: *@import("world.zig").Program,
     empty: zr.Pixel,
+    /// Where the menu will be.
+    spot: [2]u32,
 
     const menu_key = @import("zcomp").keymap.key.left_meta;
 
-    fn init(t: *Slow) !void {
+    fn init(t: *Slow, style: *const bar.Style) !void {
         t.done = false;
         try t.w.init(.{ .w = 1280, .h = 800 });
-        try t.panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
+        try t.panel.init(testing.allocator, &.{.{ .name = "One" }}, style);
         t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
+        const places = &t.panel.bar.places;
+        t.spot = .{ @intCast(places.of(.menu).?.at.x + 100), @intCast(800 - @as(i32, style.height) + places.ground.y - 6 - 33) };
         t.empty = t.at();
     }
     fn deinit(t: *Slow) void {
@@ -265,7 +292,7 @@ const Slow = struct {
     }
     /// The display, in the middle of where the menu is.
     fn at(t: *Slow) zr.Pixel {
-        return t.w.mem.scanout.front().get(120, 725);
+        return t.w.mem.scanout.front().get(t.spot[0], t.spot[1]);
     }
     fn seen(t: *Slow) bool {
         return t.at() != t.empty and !t.w.comp.flipPending();
@@ -296,13 +323,15 @@ const Slow = struct {
 
 test "bar: a press or a key from before the menu was on the display does not close it" {
     const Again = enum { click, click_beside, hold, key };
-    for (std.enums.values(Again)) |again| {
+    for (styles) |style| for (std.enums.values(Again)) |again| {
         var late: usize = 0;
         for (0..24) |n| {
             var t: Slow = undefined;
-            try t.init();
+            try t.init(style);
             defer t.deinit();
-            try t.w.click(30, 782);
+            try clickMenu(&t.w, &t.panel, 800);
+            // Where it was pressed stays the button's place, whatever the window does.
+            const button = menuButton(&t.panel, 800);
             var seen = false;
             for (0..n) |i| {
                 try t.go(i);
@@ -310,27 +339,31 @@ test "bar: a press or a key from before the menu was on the display does not clo
             }
             late += @intFromBool(!seen);
             switch (again) {
-                .click => try t.w.click(30, 782),
+                .click => try t.w.click(button[0], button[1]),
                 .click_beside => try t.w.click(600, 300),
                 .hold => try t.w.key(@import("zcomp").input.btn_left, true),
                 .key => try t.w.tap(Slow.menu_key),
             }
             try t.w.run();
-            try t.w.point(40, 700);
+            try t.w.point(@intCast(t.spot[0]), @intCast(t.spot[1]));
             try t.w.run();
             try expectEqual(!seen, t.open());
             try expect(again == .hold or t.panel.bar.hand.pressed == null);
         }
         // The display was late, and then it was not.
         try expect(late > 4 and late < 24);
-    }
+    };
 }
 
 test "bar: a click from before a question was on the display does not answer it" {
+    for (styles) |style| try beforeQuestion(style);
+}
+
+fn beforeQuestion(style: *const bar.Style) !void {
     const Asked = struct {
         /// The menu is open, and "Restart" chosen in it a moment ago; if `busy`, with its last frame not shown yet.
-        fn init(t: *Slow, busy: bool) !void {
-            try t.init();
+        fn init(t: *Slow, in: *const bar.Style, busy: bool) !void {
+            try t.init(in);
             try t.w.tap(Slow.menu_key);
             try t.w.run();
             const b = t.panel.menu.node.bounds;
@@ -343,7 +376,7 @@ test "bar: a click from before a question was on the display does not answer it"
     };
     const at = blk: {
         var t: Slow = undefined;
-        try Asked.init(&t, false);
+        try Asked.init(&t, style, false);
         defer t.deinit();
         try t.w.run();
         try expect(t.panel.ui.isOpen(t.panel.ask.widget()));
@@ -362,7 +395,7 @@ test "bar: a click from before a question was on the display does not answer it"
         var answered: usize = 0;
         for (0..24) |n| {
             var t: Slow = undefined;
-            try Asked.init(&t, busy);
+            try Asked.init(&t, style, busy);
             defer t.deinit();
             const before = t.w.mem.scanout.front().get(@intCast(at[0]), @intCast(at[1]));
             var seen = false;
@@ -381,40 +414,48 @@ test "bar: a click from before a question was on the display does not answer it"
 }
 
 test "bar: the pointer's place is right as soon as the bar is higher, and when it is low again" {
-    for ([_]bool{ false, true }) |held| {
+    for (styles) |style| for ([_]bool{ false, true }) |held| {
         var t: Slow = undefined;
-        try t.init();
+        try t.init(style);
         defer t.deinit();
-        try t.w.click(30, 782);
+        const x, const y = menuButton(&t.panel, 800);
+        const fx: f32 = @floatFromInt(x);
+        const up: f32 = @floatFromInt(800 - y);
+        try t.w.click(x, y);
         try t.expectPlace(0, 0);
         if (held) try t.w.key(@import("zcomp").input.btn_left, true);
         try t.w.run();
         try expect(t.open());
         const high: f32 = @floatFromInt(t.panel.ui.height);
-        try expect(high > 36 and high < 400);
-        try t.expectPlace(30, high - 18);
+        try expect(high > 100 and high < 400);
+        try t.expectPlace(fx, high - up);
         if (held) try t.w.key(@import("zcomp").input.btn_left, false);
         try t.w.tap(Slow.menu_key);
         try t.w.run();
         try expect(!t.open());
-        try t.expectPlace(30, 18);
-    }
+        try t.expectPlace(fx, @as(f32, @floatFromInt(style.height)) - up);
+    };
 }
 
 test "bar: opening the menu takes memory for the menu, once, and shows it with the first frame" {
+    for (styles) |style| try menuMemory(style);
+}
+
+fn menuMemory(style: *const bar.Style) !void {
     var t: Slow = undefined;
     t.done = false;
     try t.w.init(.{ .w = 1920, .h = 1080 });
-    try t.panel.init(testing.allocator, &@import("session.zig").launchers, taskbar);
+    try t.panel.init(testing.allocator, &@import("session.zig").launchers, style);
     t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
     defer t.deinit();
     const window = t.g.client.windows.get(1).?;
     const files = &t.w.plat.files;
+    const from_foot: i32 = @as(i32, style.height) - t.panel.bar.places.ground.y;
     for (0..3) |round| {
         const before = files.items.len;
-        try t.w.click(30, 1062);
+        try clickMenu(&t.w, &t.panel, 1080);
         var n: usize = 0;
-        while (window.h == 36) : (n += 1) {
+        while (window.h == style.height) : (n += 1) {
             try expect(n < 40);
             try t.go(n);
         }
@@ -425,28 +466,32 @@ test "bar: opening the menu takes memory for the menu, once, and shows it with t
         // Two pictures of the output's width, from the bar's foot to the shadow over the menu.
         var bytes: u64 = 0;
         for (files.items[before..]) |f| bytes += f.size;
-        const most = 2 * 1920 * 4 * @as(u64, @intCast(36 + 6 + menu.h + 21));
+        const most = 2 * 1920 * 4 * @as(u64, @intCast(from_foot + 6 + menu.h + 21));
         try expect(bytes == if (round == 0) most else 0);
         try t.w.run();
         try t.w.expectWhole();
         // A question has the whole output, and leaves none of it behind.
         if (round == 1) {
             const row = @divTrunc(menu.h - 8, 9);
-            try t.w.click(menu.x + 20, 1080 - 36 - 6 - menu.h + 4 + 7 * row + 10);
+            try t.w.click(menu.x + 20, 1080 - from_foot - 6 - menu.h + 4 + 7 * row + 10);
             try t.w.run();
             try expect(t.panel.ui.isOpen(t.panel.ask.widget()) and window.h == 1080);
             try t.w.tap(1); // Escape
         } else try t.w.click(1000, 100);
         try t.w.run();
-        try expect(window.h == 36 and !t.g.app.expanded and t.panel.ui.n_overlays == 0);
+        try expect(window.h == style.height and !t.g.app.expanded and t.panel.ui.n_overlays == 0);
         try t.w.expectWhole();
     }
     try expect(t.g.app.spare.shadow.?.height < 400);
 }
 
 test "bar: the key three times at once leaves the menu open, and whole" {
+    for (styles) |style| try threeTimes(style);
+}
+
+fn threeTimes(style: *const bar.Style) !void {
     var t: Slow = undefined;
-    try t.init();
+    try t.init(style);
     defer t.deinit();
     try t.w.tap(Slow.menu_key);
     try t.w.run();
@@ -459,15 +504,19 @@ test "bar: the key three times at once leaves the menu open, and whole" {
     try t.w.run();
     try expect(t.open());
     const menu = t.panel.menu.node.bounds;
-    try expectEqual(@as(i32, @intCast(t.panel.ui.height)) - 36 - 6, menu.bottom());
+    try expectEqual(t.panel.bar.places.ground.y - 6, menu.bottom());
     try t.w.expectWhole();
 }
 
 test "bar: a menu that fills a small output, and a question after it" {
+    for (styles) |style| try fullMenu(style);
+}
+
+fn fullMenu(style: *const bar.Style) !void {
     var t: Slow = undefined;
     t.done = false;
     try t.w.init(.{ .w = 640, .h = 180 });
-    try t.panel.init(testing.allocator, &.{ .{ .name = "One" }, .{ .name = "Two" }, .{ .name = "Three" } }, taskbar);
+    try t.panel.init(testing.allocator, &.{ .{ .name = "One" }, .{ .name = "Two" }, .{ .name = "Three" } }, style);
     t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
     defer t.deinit();
     try t.w.tap(Slow.menu_key);
