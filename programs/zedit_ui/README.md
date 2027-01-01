@@ -59,7 +59,8 @@ key or Shift+F10 the menu of the text.
 - Characters that neither bundled font has, Chinese, Japanese and Korean among them, are boxes. Text that
   runs from right to left is shown from left to right.
 - There is no replacing, no colours for programs' texts, and the choices of the view are not remembered.
-- While a large file is being saved the window waits for the disk.
+- While a large file is being saved the window waits for the disk. If the machine stops just then, `.NAME.zedit-` and a
+  number may stay beside the file; it can be deleted.
 
 ## How it is tested
 

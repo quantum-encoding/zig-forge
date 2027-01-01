@@ -66,6 +66,10 @@ test "rows: a random text has all of its bytes in order, whichever way it is gon
         for (0..r.uintLessThan(usize, 120)) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, parts.len)]);
         // Some with lines longer than a segment.
         if (r.uintLessThan(u8, 8) == 0) for (0..3000) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, 4)]);
+        if (r.uintLessThan(u8, 8) == 0) {
+            try text.append(testing.allocator, 'x');
+            for (0..8000) |_| try text.appendSlice(testing.allocator, "\u{6f22}");
+        }
         if (r.uintLessThan(u8, 16) == 0) try text.appendNTimes(testing.allocator, 'x', 3 * lines.segment);
         var d = try doc(text.items);
         defer d.deinit();
@@ -78,6 +82,7 @@ test "rows: a random text has all of its bytes in order, whichever way it is gon
             try equal(at, row.start);
             try equal(line, row.line);
             try equal(d.text.contentEnd(line), row.line_end);
+            if (d.text.byteAt(row.end)) |b| try expect(b & 0xc0 != 0x80);
             try expect(row.end >= row.start and (row.end > row.start or row.last()));
             try expect(row.end - row.start <= lines.segment + 3);
             try expect(l.cols == 0 or !tooWide(l, row));
