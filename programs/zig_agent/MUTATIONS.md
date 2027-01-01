@@ -77,3 +77,5 @@ Anchors: the providers' own streamed examples, copied from their documentation i
 `session-action-owned` (keep the caller's id as the key of a recorded action, `src/session.zig`):
 killed by `zig build test`, 1 Jan 2027. The goldens do not catch it: the freed memory is usually
 still readable there.
+
+`price-long-ignores-cache` and `price-long-at-threshold` (`src/pricing.zig`): killed by `zig build test`, 1 Jan 2027.
