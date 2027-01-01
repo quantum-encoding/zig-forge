@@ -27,9 +27,11 @@ const help =
     \\  -o, --non-unique         with -u, allow a number that is in use
     \\  -p, --password HASH      the password, encrypted. Others can see it in the list of
     \\                           processes; without it the account is locked, see passwd
+    \\      --password-fd N      read it, encrypted, from descriptor N, where others cannot see it
     \\  -r, --system             a system account
     \\  -s, --shell FILE         the login shell
     \\  -u, --uid NUMBER         the user's number
+    \\      --whole              with -m: the user and the home directory, or neither
     \\  -R, --root DIR           change the root directory to DIR first
     \\  -P, --prefix DIR         work on the files in DIR/etc
     \\      --help               display this help and exit
@@ -41,7 +43,7 @@ const help =
     \\
 ;
 
-const Id = enum { base, comment, home, expire, inactive, gid, groups, skel, make, no_make, no_group, group, non_unique, password, system, shell, uid, root, prefix, nothing, help, version };
+const Id = enum { base, comment, home, expire, inactive, gid, groups, skel, make, no_make, no_group, group, non_unique, password, password_fd, whole, system, shell, uid, root, prefix, nothing, help, version };
 const Parser = core.opts.Parser(Id);
 
 pub fn main(i: core.Init) u8 {
@@ -64,6 +66,8 @@ fn run(args: []const []const u8) u8 {
         .{ .id = .group, .s = 'U', .l = "user-group" },
         .{ .id = .non_unique, .s = 'o', .l = "non-unique" },
         .{ .id = .password, .s = 'p', .l = "password", .arg = .required },
+        .{ .id = .password_fd, .l = "password-fd", .arg = .required },
+        .{ .id = .whole, .l = "whole" },
         .{ .id = .system, .s = 'r', .l = "system" },
         .{ .id = .shell, .s = 's', .l = "shell", .arg = .required },
         .{ .id = .uid, .s = 'u', .l = "uid", .arg = .required },
@@ -86,6 +90,7 @@ fn run(args: []const []const u8) u8 {
     var user_group: ?bool = null;
     var non_unique = false;
     var password: ?[]const u8 = null;
+    var whole = false;
     var system = false;
     var shell: ?[]const u8 = null;
     var wanted: ?u32 = null;
@@ -106,6 +111,8 @@ fn run(args: []const []const u8) u8 {
         .group => user_group = true,
         .non_unique => non_unique = true,
         .password => password = c.textOrDie(o.value.?, "field"),
+        .password_fd => password = fromDescriptor(o.value.?),
+        .whole => whole = true,
         .system => system = true,
         .shell => shell = c.shellOrDie(o.value.?),
         .uid => wanted = accounts.number(o.value.?) orelse core.die(3, "invalid user ID '{s}'", .{o.value.?}),
@@ -169,13 +176,40 @@ fn run(args: []const []const u8) u8 {
     });
     if (with_group) c.addGroup(&s, name, gid, null, "");
     for (chosen) |g| c.member(&s, g, name, true);
+    const own: c.Owner = .{ .uid = uid, .gid = gid };
+    const create = make orelse (!system and std.ascii.eqlIgnoreCase(setting(s.defs, "CREATE_HOME") orelse "no", "yes"));
+    const from = skel orelse setting(s.defaults, "SKEL") orelse "/etc/skel";
+    const together = create and whole and if (sys.lstat(s.path(dir))) |_| false else |e| e == error.ENOENT;
+    if (together) homeFirst(&s, name, dir, from, own);
     // The user appears last, when the locked password and the groups are there.
     c.store.commit(&s, &.{ .shadow, .gshadow, .group, .passwd });
 
-    const own: c.Owner = .{ .uid = uid, .gid = gid };
-    const create = make orelse (!system and std.ascii.eqlIgnoreCase(setting(s.defs, "CREATE_HOME") orelse "no", "yes"));
     var status: u8 = 0;
-    if (create and !c.makeHome(&s, dir, skel orelse setting(s.defaults, "SKEL") orelse "/etc/skel", own)) status = 12;
+    if (together) {
+        c.store.staged.finish(&s, dir) catch |e| {
+            core.fail(e, "cannot create {f}; the next change of an account will try again", .{core.qa(dir)});
+            status = 12;
+        };
+    } else if (create and !c.makeHome(&s, dir, from, own)) status = 12;
     if (!system) c.makeMailbox(&s, name, own);
     core.exit(status);
+}
+
+/// Make the home directory under another name, and have it on the disk. Without it there is no account.
+fn homeFirst(s: *c.Store, name: []const u8, dir: []const u8, skel: []const u8, own: c.Owner) void {
+    c.store.countSteps();
+    const new = c.store.staged.begin(s, name, dir) catch |e| core.dieErr(12, e, "cannot create {f}", .{core.qa(dir)}) orelse
+        core.die(3, "invalid home directory '{s}'", .{dir});
+    // `makeHome` puts the prefix before it again.
+    if (!c.makeHome(s, new[s.prefix.len..], skel, own)) core.exit(12);
+    sys.syncAll();
+}
+
+fn fromDescriptor(v: []const u8) []const u8 {
+    const fd = accounts.number(v) orelse core.die(3, "invalid descriptor '{s}'", .{v});
+    if (fd > 1 << 20) core.die(3, "invalid descriptor '{s}'", .{v});
+    const text = core.input.readAll(@intCast(fd)) catch |e| core.dieErr(1, e, "cannot read the password from descriptor {d}", .{fd});
+    // Nothing at all would be an account that is open to everybody, and is more likely a writer that has failed.
+    if (text.len == 0 or text.len > 512 or !accounts.isText(text)) core.die(3, "no encrypted password on descriptor {d}", .{fd});
+    return text;
 }
