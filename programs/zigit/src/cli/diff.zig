@@ -1,32 +1,43 @@
-// `zigit diff [--cached|--staged] [pathspec...]`
+// `zigit diff [--cached|--staged] [HEAD] [--] [path...]`
 //
 // Default mode:           workdir vs index   (what `add` would stage)
+// HEAD:                   workdir vs HEAD tree (what `commit -a` would record)
 // --cached / --staged:    index vs HEAD tree (what `commit` would record)
 //
 // We iterate every path that appears on at least one side, run Myers
 // over the line slices, and emit a unified diff per file using the
 // renderer in `diff/unified.zig`.
 //
-// Pathspec filtering is exact-match only for now — a path argument
-// must equal an entry's path in the index/tree. Globs and prefix
-// match are deferred.
+// A path argument names a file or a folder, from the top of the work
+// tree. There are no globs. One that names nothing is refused, so that
+// a mistake does not look like "no changes".
 
 const std = @import("std");
 const Io = std.Io;
 const File = Io.File;
 const Dir = Io.Dir;
 const zigit = @import("zigit");
+const args_mod = @import("args.zig");
 
 pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void {
     var cached = false;
     var pathspecs: std.ArrayListUnmanaged([]const u8) = .empty;
     defer pathspecs.deinit(allocator);
 
+    var against_head = false;
+    var options = true;
     for (args) |a| {
-        if (std.mem.eql(u8, a, "--cached") or std.mem.eql(u8, a, "--staged")) {
+        if (options and std.mem.eql(u8, a, "--")) {
+            options = false;
+        } else if (options and (std.mem.eql(u8, a, "--cached") or std.mem.eql(u8, a, "--staged"))) {
             cached = true;
+        } else if (options and a.len > 1 and a[0] == '-') {
+            args_mod.refuse(io, "zigit diff: option '{s}' is not supported", .{a});
+        } else if (options and std.mem.eql(u8, a, "HEAD") and pathspecs.items.len == 0) {
+            against_head = true;
         } else {
-            try pathspecs.append(allocator, a);
+            const path = std.mem.trimEnd(u8, if (std.mem.startsWith(u8, a, "./")) a[2..] else a, "/");
+            try pathspecs.append(allocator, if (std.mem.eql(u8, path, ".")) "" else path);
         }
     }
 
@@ -62,17 +73,36 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     // Of an unmerged file our side is shown, against which the user is resolving it.
     for (index.entries.items) |e| if (e.stage() == 0 or e.stage() == 2) try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
 
+    for (pathspecs.items) |ps| {
+        if (names(head_map, ps) or names(index_map, ps)) continue;
+        args_mod.say(io, "fatal: '{s}' is neither HEAD nor a tracked path", .{ps});
+        std.process.exit(128);
+    }
+
     if (cached) {
         // before = HEAD tree, after = index
-        try renderDiffs(allocator, io, &store, head_map, index_map, null, pathspecs.items);
+        try renderDiffs(allocator, io, &store, head_map, index_map, null, null, true, pathspecs.items);
     } else {
-        // before = index, after = workdir (read from disk)
+        // before = index or HEAD tree, after = workdir (read from disk)
         var work_root = try openWorkRoot(io, &repo);
         defer work_root.close(io);
         var empty_after: std.StringHashMapUnmanaged(PathOid) = .empty;
         defer empty_after.deinit(allocator);
-        try renderDiffs(allocator, io, &store, index_map, empty_after, work_root, pathspecs.items);
+        try renderDiffs(allocator, io, &store, if (against_head) head_map else index_map, empty_after, index_map, work_root, try zigit.checkout.execBit(allocator, io, repo.git_dir), pathspecs.items);
     }
+}
+
+/// Whether `path` is the file `spec`, or in the folder `spec`.
+fn under(path: []const u8, spec: []const u8) bool {
+    if (spec.len == 0) return true;
+    return std.mem.startsWith(u8, path, spec) and (path.len == spec.len or path[spec.len] == '/');
+}
+
+fn names(map: std.StringHashMapUnmanaged(PathOid), spec: []const u8) bool {
+    if (spec.len == 0) return true;
+    var it = map.keyIterator();
+    while (it.next()) |k| if (under(k.*, spec)) return true;
+    return false;
 }
 
 const PathOid = struct { mode: u32, oid: zigit.Oid };
@@ -139,7 +169,10 @@ fn renderDiffs(
     store: *zigit.LooseStore,
     before: std.StringHashMapUnmanaged(PathOid),
     after_map: std.StringHashMapUnmanaged(PathOid),
+    /// What is tracked in the workdir.
+    tracked: ?std.StringHashMapUnmanaged(PathOid),
     workdir_opt: ?Dir,
+    exec_bit: bool,
     pathspecs: []const []const u8,
 ) !void {
     // Build the union of paths to consider.
@@ -150,6 +183,10 @@ fn renderDiffs(
     while (b_iter.next()) |kv| try paths_set.put(allocator, kv.key_ptr.*, {});
     var a_iter = after_map.iterator();
     while (a_iter.next()) |kv| try paths_set.put(allocator, kv.key_ptr.*, {});
+    if (tracked) |t| {
+        var t_iter = t.keyIterator();
+        while (t_iter.next()) |k| try paths_set.put(allocator, k.*, {});
+    }
 
     var paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer paths.deinit(allocator);
@@ -160,13 +197,12 @@ fn renderDiffs(
         var filtered: std.ArrayListUnmanaged([]const u8) = .empty;
         defer filtered.deinit(allocator);
         for (paths.items) |p| {
-            for (pathspecs) |ps| if (std.mem.eql(u8, p, ps)) {
+            for (pathspecs) |ps| if (under(p, ps)) {
                 try filtered.append(allocator, p);
                 break;
             };
         }
-        paths.deinit(allocator);
-        paths = filtered;
+        std.mem.swap(std.ArrayListUnmanaged([]const u8), &paths, &filtered);
     }
 
     std.mem.sort([]const u8, paths.items, {}, lessStr);
@@ -185,6 +221,7 @@ fn renderDiffs(
             before.get(path),
             after_map.get(path),
             workdir_opt,
+            exec_bit,
             path,
         );
         if (allocating.written().len > 0) {
@@ -201,6 +238,7 @@ fn renderOnePath(
     before_opt: ?PathOid,
     after_map_opt: ?PathOid,
     workdir_opt: ?Dir,
+    exec_bit: bool,
     path: []const u8,
 ) !void {
     const before_bytes: ?[]u8 = if (before_opt) |bp| try loadBlobBytes(allocator, store, bp.oid) else null;
@@ -215,13 +253,15 @@ fn renderOnePath(
         after_oid_opt = ap.oid;
         after_mode = ap.mode;
     } else if (workdir_opt) |wd| {
-        const bytes = wd.readFileAlloc(io, path, allocator, .unlimited) catch |err| switch (err) {
-            error.FileNotFound => null,
-            else => return err,
-        };
-        if (bytes) |b| {
-            after_bytes = b;
-            after_oid_opt = zigit.object.computeOid(.blob, b);
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        switch (try zigit.checkout.look(arena.allocator(), io, wd, path)) {
+            .file => |f| {
+                after_bytes = try allocator.dupe(u8, f.bytes);
+                after_oid_opt = f.slot.oid;
+                after_mode = if (before_opt) |bp| zigit.checkout.modeOnDisk(f.slot.mode, bp.mode, exec_bit) else f.slot.mode;
+            },
+            .nothing, .directory, .other => {},
         }
     }
     defer if (after_bytes) |b| allocator.free(b);
@@ -229,7 +269,7 @@ fn renderOnePath(
     // Identical → no diff.
     if (before_opt) |bp| {
         if (after_oid_opt) |a_oid| {
-            if (bp.oid.eql(a_oid)) return;
+            if (bp.oid.eql(a_oid) and bp.mode == after_mode) return;
         }
     }
     // Both sides absent shouldn't happen (we wouldn't have queued the
@@ -238,12 +278,8 @@ fn renderOnePath(
 
     var before_hex: [40]u8 = undefined;
     var after_hex: [40]u8 = undefined;
-    if (before_opt) |bp| bp.oid.toHex(&before_hex) else @memset(&before_hex, '0');
-    if (after_oid_opt) |ao| ao.toHex(&after_hex) else @memset(&after_hex, '0');
-
-    var mode_buf: [8]u8 = undefined;
-    const mode_value: u32 = if (before_opt) |bp| bp.mode else after_mode;
-    const mode_str = try std.fmt.bufPrint(&mode_buf, "{o}", .{mode_value});
+    if (before_opt) |bp| bp.oid.toHex(&before_hex);
+    if (after_oid_opt) |ao| ao.toHex(&after_hex);
 
     const a_lines = try zigit.diff.unified.splitLinesKeepingNewline(allocator, if (before_bytes) |b| b else "");
     defer allocator.free(a_lines);
@@ -258,9 +294,9 @@ fn renderOnePath(
         out,
         .{
             .path = path,
-            .old_oid_hex = &before_hex,
-            .new_oid_hex = &after_hex,
-            .mode = mode_str,
+            .old = if (before_opt) |bp| .{ .oid_hex = &before_hex, .mode = bp.mode } else null,
+            .new = if (after_oid_opt != null) .{ .oid_hex = &after_hex, .mode = after_mode } else null,
+            .binary = zigit.diff.unified.isBinary(before_bytes orelse "") or zigit.diff.unified.isBinary(after_bytes orelse ""),
         },
         a_lines,
         b_lines,

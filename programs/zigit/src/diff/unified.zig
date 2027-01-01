@@ -34,13 +34,22 @@ pub const FileHeader = struct {
     /// Display path (typically just the relative path; we add the
     /// `a/` and `b/` prefixes ourselves).
     path: []const u8,
-    /// Hex oid before the change. Empty string for new files.
-    old_oid_hex: []const u8,
-    /// Hex oid after the change. Empty string for deletions.
-    new_oid_hex: []const u8,
-    /// Octal mode like "100644". Used in the `index OLD..NEW MODE` line.
-    mode: []const u8,
+    /// The file before the change, or null for a new one.
+    old: ?Version,
+    /// The file after the change, or null for a deleted one.
+    new: ?Version,
+    /// Whether either is no text, so that its lines are not shown.
+    binary: bool = false,
+
+    pub const Version = struct { oid_hex: []const u8, mode: u32 };
 };
+
+const no_oid = "0000000";
+
+/// git's own test: a zero byte near the start.
+pub fn isBinary(bytes: []const u8) bool {
+    return std.mem.indexOfScalar(u8, bytes[0..@min(bytes.len, 8000)], 0) != null;
+}
 
 /// Render a single file's diff into `out`.
 pub fn renderFile(
@@ -54,14 +63,32 @@ pub fn renderFile(
 ) !void {
     try out.print("diff --git a/{s} b/{s}\n", .{ header.path, header.path });
 
-    // The classic `index <abbrev>..<abbrev> <mode>` line. We use
-    // 7-char abbreviations (git's default).
-    const old_abbrev = if (header.old_oid_hex.len >= 7) header.old_oid_hex[0..7] else header.old_oid_hex;
-    const new_abbrev = if (header.new_oid_hex.len >= 7) header.new_oid_hex[0..7] else header.new_oid_hex;
-    try out.print("index {s}..{s} {s}\n", .{ old_abbrev, new_abbrev, header.mode });
+    const old_mode = if (header.old) |v| v.mode else null;
+    const new_mode = if (header.new) |v| v.mode else null;
+    if (old_mode == null) try out.print("new file mode {o}\n", .{new_mode.?});
+    if (new_mode == null) try out.print("deleted file mode {o}\n", .{old_mode.?});
+    const one_mode = old_mode != null and old_mode == new_mode;
+    if (old_mode != null and new_mode != null and !one_mode) try out.print("old mode {o}\nnew mode {o}\n", .{ old_mode.?, new_mode.? });
 
-    try out.print("--- a/{s}\n", .{header.path});
-    try out.print("+++ b/{s}\n", .{header.path});
+    // The classic `index <abbrev>..<abbrev> <mode>` line. We use
+    // 7-char abbreviations (git's default). The mode is on it only
+    // when it is the same on both sides.
+    const old_oid = if (header.old) |v| v.oid_hex else no_oid;
+    const new_oid = if (header.new) |v| v.oid_hex else no_oid;
+    if (std.mem.eql(u8, old_oid, new_oid)) return;
+    try out.print("index {s}..{s}", .{ old_oid[0..7], new_oid[0..7] });
+    if (one_mode) try out.print(" {o}", .{old_mode.?});
+    try out.writeByte('\n');
+
+    if (header.binary) {
+        if (header.old != null) try out.print("Binary files a/{s}", .{header.path}) else try out.writeAll("Binary files /dev/null");
+        if (header.new != null) try out.print(" and b/{s} differ\n", .{header.path}) else try out.writeAll(" and /dev/null differ\n");
+        return;
+    }
+    // An empty file that comes or goes has no lines to show.
+    if (a_lines.len == 0 and b_lines.len == 0) return;
+    if (header.old != null) try out.print("--- a/{s}\n", .{header.path}) else try out.writeAll("--- /dev/null\n");
+    if (header.new != null) try out.print("+++ b/{s}\n", .{header.path}) else try out.writeAll("+++ /dev/null\n");
 
     // Group edits into hunks.
     const hunks = try groupHunks(allocator, edits, a_lines.len, b_lines.len, context);
@@ -305,9 +332,8 @@ test "renderFile emits a single hunk for a single line change" {
         &allocating.writer,
         .{
             .path = "f.txt",
-            .old_oid_hex = "abcdef0",
-            .new_oid_hex = "1234567",
-            .mode = "100644",
+            .old = .{ .oid_hex = "abcdef0", .mode = 0o100644 },
+            .new = .{ .oid_hex = "1234567", .mode = 0o100644 },
         },
         a_lines,
         b_lines,

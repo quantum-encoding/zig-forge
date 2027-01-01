@@ -32,6 +32,24 @@ the bottom; this file foregrounds the v1.0-track polish work.
 - A login is sent only to the server it is for: a redirect to another scheme, host or
   port is followed without it. A redirect from https to http is an error.
 
+- `diff` with a path crashed, and with `HEAD` or an option it does not have it printed nothing,
+  as if there were no changes. Diffs of new and deleted files, of permissions and of binary
+  files are as git's, so that they can be applied.
+- `commit` and `stash` take the name and email of `~/.gitconfig` too. `commit` refuses when
+  there is nothing to commit.
+- `status` shows a change of permissions, and a folder with nothing tracked in it as one line.
+- Settings with quotes, escapes, comments and lines that go on are read by git's rules.
+
+### Everyday options
+
+- **`zigit config`**: get, set, `--unset`, `--list`, with `--global` and `--local`. Writing
+  keeps the comments and the layout of the file, its permissions, and a link to it.
+- `commit -a`, `-am`, several `-m`, `--allow-empty`, `-q`; `status --short`, `-b`, `-sb`,
+  `-uno`, `-uall`; `log -3`, `-n3`, `--max-count=3`; `diff HEAD`, and folders as paths.
+- An option that is not supported is named, with exit status 129.
+- `tests/daily_compare.py zig-out/bin/zigit` does the same work with git and with zigit, and
+  compares output, exit status, config files and repository after every step.
+
 ### Remote-tracking & daily-driver porcelain
 
 - **`zigit fetch [REMOTE]`** — new command. Default remote is

@@ -129,7 +129,7 @@ fn cmdPush(
     const move = try s.plan(now, .{ .clean = head, .conflicts = &.{} }, "stash");
 
     // Author + commit.
-    var cfg = try zigit.config.load(allocator, io, repo.git_dir);
+    var cfg = try zigit.config.loadWithGlobal(allocator, io, environ, repo.git_dir);
     defer cfg.deinit();
     const author_name = try resolveString(allocator, environ, &cfg, "GIT_AUTHOR_NAME", "user.name", "zigit");
     defer allocator.free(author_name);

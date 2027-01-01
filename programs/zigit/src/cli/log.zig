@@ -19,6 +19,7 @@ const std = @import("std");
 const Io = std.Io;
 const File = Io.File;
 const zigit = @import("zigit");
+const args_mod = @import("args.zig");
 
 /// Git's default abbreviation width. Real git grows this dynamically
 /// when the loose-object population exposes prefix collisions; we
@@ -36,11 +37,17 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         if (std.mem.eql(u8, a, "-n") or std.mem.eql(u8, a, "--max-count")) {
             i += 1;
             if (i >= args.len) return error.MissingCountArg;
-            max_count = try std.fmt.parseInt(usize, args[i], 10);
+            max_count = count(io, args[i]);
+        } else if (std.mem.startsWith(u8, a, "--max-count=")) {
+            max_count = count(io, a["--max-count=".len..]);
+        } else if (a.len > 2 and std.mem.startsWith(u8, a, "-n")) {
+            max_count = count(io, a[2..]);
+        } else if (a.len > 1 and a[0] == '-' and std.ascii.isDigit(a[1])) {
+            max_count = count(io, a[1..]);
         } else if (std.mem.eql(u8, a, "--oneline")) {
             oneline = true;
         } else {
-            return error.UnknownArgument;
+            args_mod.refuse(io, "zigit log: '{s}' is not supported", .{a});
         }
     }
 
@@ -105,6 +112,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         current_opt = if (parsed.parent_oids.len > 0) parsed.parent_oids[0] else null;
         shown += 1;
     }
+}
+
+fn count(io: Io, text: []const u8) usize {
+    return std.fmt.parseInt(usize, text, 10) catch args_mod.refuse(io, "zigit log: '{s}' is not a number", .{text});
 }
 
 const HumanIdentity = struct {
