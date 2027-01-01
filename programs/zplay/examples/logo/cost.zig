@@ -5,8 +5,8 @@
 
 const std = @import("std");
 const zr = @import("zraster");
-const mo = @import("motion.zig");
-const Flat = @import("flat.zig").Flat;
+const mo = @import("mark").motion;
+const Flat = @import("mark").Flat;
 
 fn now() u64 {
     var t: std.c.timespec = undefined;

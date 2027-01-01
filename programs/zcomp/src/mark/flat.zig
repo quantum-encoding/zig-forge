@@ -30,21 +30,51 @@ pub const Flat = struct {
     unit: f32,
     /// The pieces alone, over nothing.
     layer: zr.Surface,
+    /// The pieces and their light, premultiplied: what `render` makes, to be laid over anything.
+    picture: zr.Surface,
     paint: zr.Surface,
     mask: zr.Surface,
     cover: []u8,
     glow: Glow,
     fade: []f32,
 
+    /// A multiple of 4 for `side`, and at most `max_side`.
     pub fn init(gpa: std.mem.Allocator, side: u32) !Flat {
-        const f = Flat{ .side = side, .unit = room.unitOf(side), .layer = try .init(gpa, side, side), .paint = try .init(gpa, side, side), .mask = try .init(gpa, side, side), .cover = try gpa.alloc(u8, side * side), .glow = try .init(gpa, side, side), .fade = try gpa.alloc(f32, side) };
-        // The light is gone before the square ends.
-        for (f.fade, 0..) |*o, x| o.* = room.fade(side, x);
-        return f;
+        if (side == 0 or side % Glow.cell != 0 or side > max_side) return error.InvalidSize;
+        const n = @as(usize, side) * side;
+        const pixels = try gpa.alloc(zr.Pixel, 4 * n);
+        errdefer gpa.free(pixels);
+        const cover = try gpa.alloc(u8, n);
+        errdefer gpa.free(cover);
+        const fade = try gpa.alloc(f32, side);
+        errdefer gpa.free(fade);
+        for (fade, 0..) |*o, x| o.* = room.fade(side, x);
+        var s: [4]zr.Surface = undefined;
+        for (&s, 0..) |*o, i| o.* = try .fromSlice(pixels[i * n ..][0..n], side, side, side);
+        return .{ .side = side, .unit = room.unitOf(side), .layer = s[0], .picture = s[1], .paint = s[2], .mask = s[3], .cover = cover, .glow = try .init(gpa, side, side), .fade = fade };
     }
+    pub fn deinit(f: *Flat, gpa: std.mem.Allocator) void {
+        gpa.free(f.layer.pixels.ptr[0 .. 4 * f.layer.pixels.len]);
+        gpa.free(f.cover);
+        gpa.free(f.fade);
+        f.glow.deinit(gpa);
+        f.* = undefined;
+    }
+    pub const max_side = 1024;
 
     /// The Z over `ground` into `out`, which are both as large as the square. They may be the same.
     pub fn draw(f: *Flat, p: mo.Pose, ground: zr.Surface, out: zr.Surface) void {
+        f.render(p, 1);
+        for (0..f.side) |y| {
+            const o = out.row(@intCast(y));
+            const g = ground.row(@intCast(y));
+            if (o.ptr != g.ptr) @memcpy(o, g);
+            zr.ops.blitRow(.simd, o, f.picture.row(@intCast(y)), .over);
+        }
+    }
+
+    /// The Z at `p` into `picture`, with all of it only as strong as `strength` says (0 to 1).
+    pub fn render(f: *Flat, p: mo.Pose, strength: f32) void {
         @memset(f.layer.pixels, 0);
         for (p.order()) |i| f.piece(p, i);
         for (f.cover, f.layer.pixels) |*c, q| c.* = @truncate(q >> 24);
@@ -52,31 +82,31 @@ pub const Flat = struct {
         f.glow.take(f.cover, side, side, side, room.glowReach(side), p.wide > 0);
 
         const Row = @Vector(8, f32);
+        const Word = @Vector(8, u32);
         const tint = blue + (red - blue) * @as(V, @splat(p.red));
-        var light: [2048]f32 = undefined;
+        const k8: u8 = @intFromFloat(@round(std.math.clamp(strength, 0, 1) * 255));
+        var light: [max_side + 8]f32 = @splat(0);
         for (0..side) |y| {
             f.glow.row(f.glow.near, y, 0.55 * p.glow, light[0..side], false);
             if (p.wide > 0) f.glow.row(f.glow.wide, y, 1.1 * p.wide, light[0..side], true);
-            const g = ground.row(@intCast(y));
-            const o = out.row(@intCast(y));
-            const top = f.layer.row(@intCast(y));
-            const fy = f.fade[y];
+            const o = f.picture.row(@intCast(y));
+            const fy: Row = @splat(f.fade[y]);
             var x: usize = 0;
-            while (x + 8 <= side) : (x += 8) {
+            while (x < side) : (x += 8) {
+                const n = @min(8, side - x);
                 const l: Row = light[x..][0..8].*;
-                const w: Row = f.fade[x..][0..8].*;
-                const a = @min(l, @as(Row, @splat(1))) * w * @as(Row, @splat(fy));
-                const under: @Vector(8, u32) = g[x..][0..8].*;
-                var c: @Vector(8, u32) = @splat(0xff);
-                inline for (.{ 16, 8, 0 }, 0..) |s, k| {
-                    const from: Row = @floatFromInt((under >> @splat(s)) & @as(@Vector(8, u32), @splat(255)));
-                    const to = from + (@as(Row, @splat(tint[k])) - from) * a + @as(Row, @splat(0.5));
-                    c = c << @splat(8) | @as(@Vector(8, u32), @intCast(@as(@Vector(8, i32), @intFromFloat(to))));
-                }
-                o[x..][0..8].* = c;
+                var w: [8]f32 = @splat(0);
+                @memcpy(w[0..n], f.fade[x..][0..n]);
+                const a = @min(l, @as(Row, @splat(1))) * @as(Row, w) * fy;
+                var c: Word = @intFromFloat(a * @as(Row, @splat(255)) + @as(Row, @splat(0.5)));
+                inline for (0..3) |k| c = c << @splat(8) | @as(Word, @intFromFloat(a * @as(Row, @splat(tint[k])) + @as(Row, @splat(0.5))));
+                const px: [8]u32 = c;
+                @memcpy(o[x..][0..n], px[0..n]);
             }
-            while (x < side) : (x += 1) o[x] = g[x];
-            zr.ops.blitRow(.simd, o, top, .over);
+            zr.ops.blitRow(.simd, o, f.layer.row(@intCast(y)), .over);
+            if (k8 < 255) for (o) |*q| {
+                q.* = zr.color.scale(q.*, k8);
+            };
         }
     }
 

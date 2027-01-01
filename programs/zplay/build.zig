@@ -28,14 +28,18 @@ pub fn build(b: *std.Build) void {
     crowd.root_module.addImport("zplay", m);
     b.installArtifact(crowd);
 
+    // The pieces and how they move are the compositor's, which shows them.
+    const mark = markOf(b, target, optimize);
     const logo = b.addExecutable(.{ .name = "zplay-logo", .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/main.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
     logo.root_module.addImport("zplay", m);
     logo.root_module.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
     logo.root_module.addImport("zfont_bundled", b.dependency("zfont", .{ .target = target, .optimize = optimize }).module("zfont_bundled"));
+    logo.root_module.addImport("mark", mark);
     b.step("logo", "The moving Z of the login screen").dependOn(&b.addInstallArtifact(logo, .{}).step);
     // Needs nothing of the engine, so it can be built for a machine that has no window system.
     const cost = b.addExecutable(.{ .name = "logo-cost", .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/cost.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
     cost.root_module.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    cost.root_module.addImport("mark", mark);
     b.step("logo-cost", "What drawing it live costs").dependOn(&b.addInstallArtifact(cost, .{}).step);
 
     // Safety checks on, optimizer on.
@@ -45,7 +49,13 @@ pub fn build(b: *std.Build) void {
     run_tests.setCwd(b.path("."));
     const step = b.step("test", "Unit tests, and Metal against the software renderer");
     step.dependOn(&run_tests.step);
-    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/tests.zig"), .target = target, .optimize = Optimize.ReleaseSafe }) })).step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = markOf(b, target, Optimize.ReleaseSafe) })).step);
+}
+
+fn markOf(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize) *std.Build.Module {
+    const m = b.createModule(.{ .root_source_file = b.path("../zcomp/src/mark/root.zig"), .target = target, .optimize = optimize });
+    m.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    return m;
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, public: bool) *std.Build.Module {

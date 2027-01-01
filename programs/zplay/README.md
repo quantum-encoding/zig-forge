@@ -58,10 +58,10 @@ Khronos' sample models, credited in `testdata/glb`.
 
 ## examples/logo
 
-Three pieces that move while a password is checked, and say yes or no. `motion.zig` is arithmetic alone and
-gives where each piece is at any moment; `main.zig` draws that with the engine, to PNGs, sheets and raw frames;
-`flat.zig` draws the same with zraster's polygons, for a machine where one core does everything, and
-`zig-out/bin/logo-cost` measures it. Six ideas are there to compare: `wheel`, `coin`, `orbit`, `layers`, `light`, `clockwork`.
+Three pieces that move while a password is checked, and say yes or no. What they are and how they move is
+zcomp's (`programs/zcomp/src/mark`), which shows them at its login screen with zraster's polygons. `main.zig` draws
+the same with the engine, to PNGs, sheets and raw frames, and with `--flat` as zcomp does; `zig-out/bin/logo-cost`
+measures that. Six ideas are there to compare: `wheel`, `coin`, `orbit`, `layers`, `light`, `clockwork`.
 
 ## Rules
 
