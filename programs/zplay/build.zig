@@ -28,12 +28,24 @@ pub fn build(b: *std.Build) void {
     crowd.root_module.addImport("zplay", m);
     b.installArtifact(crowd);
 
+    const logo = b.addExecutable(.{ .name = "zplay-logo", .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/main.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    logo.root_module.addImport("zplay", m);
+    logo.root_module.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    logo.root_module.addImport("zfont_bundled", b.dependency("zfont", .{ .target = target, .optimize = optimize }).module("zfont_bundled"));
+    b.step("logo", "The moving Z of the login screen").dependOn(&b.addInstallArtifact(logo, .{}).step);
+    // Needs nothing of the engine, so it can be built for a machine that has no window system.
+    const cost = b.addExecutable(.{ .name = "logo-cost", .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/cost.zig"), .target = target, .optimize = optimize, .link_libc = true }) });
+    cost.root_module.addImport("zraster", b.dependency("zraster", .{ .target = target, .optimize = optimize }).module("zraster"));
+    b.step("logo-cost", "What drawing it live costs").dependOn(&b.addInstallArtifact(cost, .{}).step);
+
     // Safety checks on, optimizer on.
     const suite = module(b, target, Optimize.ReleaseSafe, false);
     const run_tests = b.addRunArtifact(b.addTest(.{ .root_module = suite }));
     run_tests.has_side_effects = true;
     run_tests.setCwd(b.path("."));
-    b.step("test", "Unit tests, and Metal against the software renderer").dependOn(&run_tests.step);
+    const step = b.step("test", "Unit tests, and Metal against the software renderer");
+    step.dependOn(&run_tests.step);
+    step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("examples/logo/motion.zig"), .target = target, .optimize = Optimize.ReleaseSafe }) })).step);
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget, optimize: Optimize, public: bool) *std.Build.Module {
