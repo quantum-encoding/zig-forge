@@ -63,10 +63,13 @@ colors = ["#fbfdff", "#e3edf9", "#c6d7ec", "#adc3df"]
 stops = [0, 0.26, 0.58, 1]
 
 [terminal]
-ground = "#fbfcfe"
-ink = "#16202e"
+ground = "#ffffff"
+ink = "#000000"
 cursor = "#3a4a60"
-cursor-ink = "#fbfcfe"
+cursor-ink = "#ffffff"
 selection = "#b9d6f4"
-selection-ink = "#16202e"
-ansi = ["#16202e", "#b42318", "#1a7030", "#855c00", "#0b67b2", "#8a3fa0", "#0d6f7a", "#5b6879", "#4c5a6e", "#c41e2a", "#116329", "#744f00", "#0550ae", "#7a45d0", "#14676f", "#2b3a4e"]
+selection-ink = "#000000"
+# The sixteen colours: as a ground, as text on the window's own ground, and as text on any other.
+ansi = ["#000000", "#dc3529", "#168832", "#956f18", "#2177cd", "#bf2adc", "#188191", "#e4eaf2", "#707783", "#ea1202", "#018923", "#9b6d02", "#0273e4", "#c502ec", "#028195", "#ffffff"]
+bare = ["#000000", "#dc3529", "#168832", "#956f18", "#2177cd", "#bf2adc", "#188191", "#4c5a6e", "#707783", "#ea1202", "#018923", "#9b6d02", "#0273e4", "#c502ec", "#028195", "#16202e"]
+over = ["#000000", "#dc3529", "#168832", "#956f18", "#2177cd", "#bf2adc", "#188191", "#ffffff", "#707783", "#ea1202", "#018923", "#9b6d02", "#0273e4", "#c502ec", "#028195", "#ffffff"]

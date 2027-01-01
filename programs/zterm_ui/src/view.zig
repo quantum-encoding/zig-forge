@@ -41,6 +41,9 @@ pub const View = struct {
     term: Terminal,
     parser: engine.parser.Parser = engine.parser.Parser.init(),
     theme: engine.config.Theme = .{},
+    /// The sixteen colours as text: on the window's own ground, and on any other.
+    bare: [16]Color = Color.system_colors,
+    over: [16]Color = Color.system_colors,
     /// For the program: keys, mouse, and the terminal's answers. The caller sends it.
     out: std.ArrayList(u8) = .empty,
     /// The grid has a new size, which the pseudo-terminal must be told.
@@ -492,6 +495,10 @@ pub const View = struct {
     pub fn layout(v: *View, ui: *zui.Ui, r: Rect) void {
         v.node.bounds = r;
         v.theme = themeOf(&ui.theme);
+        for (&v.bare, &v.over, ui.theme.terminal.bare, ui.theme.terminal.over) |*b, *o, from, to| {
+            b.* = color(from);
+            o.* = color(to);
+        }
         const cols: u16 = @intCast(std.math.clamp(@divFloor(r.w - 2 * pad, cell_w), 2, 1000));
         const rows: u16 = @intCast(std.math.clamp(@divFloor(r.h - 2 * pad, cell_h), 1, 1000));
         if (cols == v.term.grid.cols and rows == v.term.grid.rows) return;
@@ -529,7 +536,11 @@ pub const View = struct {
         const th = &v.theme;
         var fg = switch (c.fg) {
             .default => th.fg,
-            .indexed => |i| th.resolveIndexed(i, c.attrs.bold),
+            .indexed => |i| blk: {
+                const k = if (i < 8 and c.attrs.bold and th.bold_is_bright) i + 8 else i;
+                if (k >= 16) break :blk th.resolveIndexed(k, false);
+                break :blk if (c.bg == .default) v.bare[k] else v.over[k];
+            },
             .rgb => |x| x,
         };
         var bg = switch (c.bg) {

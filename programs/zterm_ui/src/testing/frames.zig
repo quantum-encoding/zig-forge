@@ -24,7 +24,7 @@ fn drag(win: *tu.Window, c0: f32, r0: f32, c1: f32, r1: f32) void {
     win.ui.dispatch(.{ .button = .{ .x = 6 + c1 * 8 + 1, .y = 6 + r1 * 18 + 5, .pressed = false } });
 }
 
-const What = enum { shell, asks, selected, pastes };
+const What = enum { shell, asks, selected, pastes, colors };
 
 fn scene(comptime scale: u16, comptime active: bool, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return sceneIn(null, scale, active, what);
@@ -44,9 +44,16 @@ fn sceneIn(comptime theme: ?[]const u8, comptime scale: u16, comptime active: bo
             win.ui.resize(z.w, z.h);
             win.view.setActive(active);
             const v = &win.view;
-            v.feed(goldens.screen);
+            if (what != .colors) v.feed(goldens.screen);
             switch (what) {
                 .shell => {},
+                // Each of the sixteen as a ground, with plain text, black, white and bright white on it; and as text, and inverse.
+                .colors => for (0..16) |i| {
+                    var b: [200]u8 = undefined;
+                    const ground: u8 = @intCast(if (i < 8) 40 + i else 92 + i);
+                    const ink: u8 = @intCast(if (i < 8) 30 + i else 82 + i);
+                    v.feed(try std.fmt.bufPrint(&b, "\x1b[{d}m plain \x1b[30m black \x1b[37m white \x1b[97m bright \x1b[0m  \x1b[{d}mas text\x1b[0m  \x1b[7;{d}m inverse \x1b[0m  {d}\r\n", .{ ground, ink, ink, i }));
+                },
                 .asks => win.ask.open(&win.ui),
                 .selected => {
                     // From "notes" on the second line to the middle of the drawn boxes.
@@ -69,6 +76,8 @@ test "goldens: a shell's screen, its colours and lines, with and without the key
         .{ .name = "terminal-asks@1x", .width = z.w, .height = z.h, .render = scene(1, true, .asks) },
         .{ .name = "terminal-selected@1x", .width = z.w, .height = z.h, .render = scene(1, true, .selected) },
         .{ .name = "terminal-light@1x", .width = z.w, .height = z.h, .render = sceneIn("light", 1, true, .selected) },
+        .{ .name = "terminal-colors@1x", .width = z.w, .height = z.h, .render = scene(1, true, .colors) },
+        .{ .name = "terminal-colors-light@1x", .width = z.w, .height = z.h, .render = sceneIn("light", 1, true, .colors) },
         .{ .name = "terminal-pastes@1x", .width = z.w, .height = z.h, .render = scene(1, true, .pastes) },
     };
     try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");

@@ -69,4 +69,7 @@ cursor = "#c9d2de"
 cursor-ink = "#131a26"
 selection = "#34506f"
 selection-ink = "#eef4fb"
+# The sixteen colours: as a ground, as text on the window's own ground, and as text on any other.
 ansi = ["#0a101d", "#f26d6d", "#6fcf87", "#e6c15c", "#5b9df5", "#c08cf0", "#62c0f5", "#cdd7e4", "#7486a1", "#ff8f8f", "#92e3a6", "#ffd97a", "#86b8ff", "#d6aeff", "#93d6fb", "#ffffff"]
+bare = ["#7486a1", "#f26d6d", "#6fcf87", "#e6c15c", "#5b9df5", "#c08cf0", "#62c0f5", "#cdd7e4", "#7486a1", "#ff8f8f", "#92e3a6", "#ffd97a", "#86b8ff", "#d6aeff", "#93d6fb", "#ffffff"]
+over = ["#0a101d", "#f26d6d", "#6fcf87", "#e6c15c", "#5b9df5", "#c08cf0", "#62c0f5", "#cdd7e4", "#7486a1", "#ff8f8f", "#92e3a6", "#ffd97a", "#86b8ff", "#d6aeff", "#93d6fb", "#ffffff"]

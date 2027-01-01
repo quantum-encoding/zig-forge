@@ -127,8 +127,11 @@ pub const Theme = struct {
         cursor_ink: Pixel,
         selection: Pixel,
         selection_ink: Pixel,
-        /// The sixteen that programs ask for by number.
+        /// The sixteen that programs ask for by number: as a ground; as text on the window's own ground; and as text on
+        /// any other. One list cannot do: white is no text on a light window, and is what is written on blue.
         ansi: [16]Pixel,
+        bare: [16]Pixel,
+        over: [16]Pixel,
     };
 
     /// zinc.toml, built in.
@@ -181,7 +184,7 @@ pub const Theme = struct {
         }
         inline for (groups) |g| if (try section(&doc, g)) |s| {
             const to = &@field(t, g);
-            inline for (@typeInfo(@TypeOf(to.*)).@"struct".field_names) |f| if (comptime !std.mem.eql(u8, f, "n")) {
+            inline for (comptime std.meta.fieldNames(@TypeOf(to.*))) |f| if (comptime !std.mem.eql(u8, f, "n")) {
                 if (comptime std.mem.eql(u8, g, "background") and (std.mem.eql(u8, f, "colors") or std.mem.eql(u8, f, "stops"))) continue;
                 try read(s, comptime key(f), &@field(to, f));
             };
@@ -367,7 +370,7 @@ test "every key of a theme is in each of the files" {
         inline for (Theme.metrics) |f| try testing.expect((try section(&doc, "metrics")).?.get(f[0]) != null);
         inline for (Theme.groups) |g| {
             const s = (try section(&doc, g)).?;
-            inline for (@typeInfo(@FieldType(Theme, g)).@"struct".field_names) |f| {
+            inline for (comptime std.meta.fieldNames(@FieldType(Theme, g))) |f| {
                 if (comptime std.mem.eql(u8, f, "n")) continue;
                 try testing.expect(s.get(comptime key(f)) != null);
             }
@@ -447,11 +450,35 @@ test "contrast: every text of the desktop's themes at 4.5 to 1, and what can be 
         try expectContrast("bar, secondary", t.ink2, t.bar.ground, 4.5);
         const c = t.terminal;
         for ([_][2]Pixel{ .{ c.ink, c.ground }, .{ c.selection_ink, c.selection }, .{ c.cursor_ink, c.cursor } }) |x| try expectContrast("terminal", x[0], x[1], 4.5);
-        // The first is there to be a ground.
-        for (c.ansi[1..]) |ink| try expectContrast("terminal's colours", ink, c.ground, 4.5);
+        // Also with the two exchanged, which is what a program means by "inverse".
+        for (c.bare) |ink| try expectContrast("terminal's colours", ink, c.ground, 4.5);
     }
     const light = try Theme.of(testing.allocator, named("light").?);
     for ([_]Pixel{ light.ground, light.card, light.card2 }) |ground| try expectContrast("edge", light.edge, ground, 3);
+}
+
+test "contrast: in the light terminal black, white and plain text can be read on each of the colours" {
+    const c = (try Theme.of(testing.allocator, named("light").?)).terminal;
+    for (c.ansi, 0..) |ground, i| {
+        errdefer std.debug.print("on colour {d}\n", .{i});
+        switch (i) {
+            // On black no black, and on the two whites no white: nothing but another colour could be read there.
+            0 => {},
+            else => for ([_]Pixel{ c.ink, c.over[0] }) |ink| try expectContrast("black", ink, ground, 4.5),
+        }
+        switch (i) {
+            7, 15 => {},
+            else => for ([_]Pixel{ c.over[7], c.over[15] }) |ink| try expectContrast("white", ink, ground, 4.5),
+        }
+    }
+    // Black and white alike are read on a colour of one lightness only, so no two of these are to be told apart by
+    // that, nor can one of them be written on another. By their hue they are.
+    for (c.ansi[1..7], 1..) |a, i| for (c.ansi[1..i]) |b| {
+        const far = @max(@abs(@as(i32, color.red(a)) - color.red(b)), @abs(@as(i32, color.green(a)) - color.green(b)), @abs(@as(i32, color.blue(a)) - color.blue(b)));
+        try testing.expect(far > 50);
+    };
+    // White as a ground is to be seen in a white window: a program marks a line with it.
+    try testing.expect(contrast(c.ansi[7], c.ground) > 1.15);
 }
 
 test "what a light is made of is checked" {
