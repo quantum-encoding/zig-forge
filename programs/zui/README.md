@@ -64,7 +64,7 @@ signal `#fbbf24`, danger `#f87171`; radius, font sizes and padding; `scale`. A t
 any subset of the same keys over it; unknown keys are ignored, a known key with a bad value is
 an error. Colours are `#rrggbb`, `#rrggbbaa` or `rgba(r, g, b, a)`. Besides the widgets' colours and sizes there are
 sections for a window's `[frame]`, the session's `[bar]`, the `[icons]`, the `[background]` (a light around a point:
-up to four colours and where each is) and the `[terminal]`.
+up to four colours and where each is), the same for the `[login]` screen, and the `[terminal]`.
 
 `icons` draws the desktop's own icons as shapes (`zraster.path`), on a tile or in lines, at any size.
 

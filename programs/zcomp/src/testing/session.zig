@@ -380,7 +380,7 @@ fn deskScene(comptime style: []const u8, comptime theme: []const u8, comptime me
     }.render;
 }
 
-/// The start of a session on the screen that a machine without a display driver has. `light`: as it is shown there,
+/// The start of a session on a screen that a machine without a display driver has: 800 by 600, or 1280 by 800. `light`: as it is shown there,
 /// but for the clock and the pointer, which the kernel draws into the picture: black squares where the test has them.
 fn smallScene(comptime what: enum { session, menu, app }, comptime light: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -406,23 +406,27 @@ fn smallScene(comptime what: enum { session, menu, app }, comptime light: bool) 
             w.comp.paintReference(s);
             if (!light) return;
             const clock = panel.bar.places.clock;
+            const wide: i32 = @intCast(s.width);
+            const high: i32 = @intCast(s.height);
+            // In the middle; on the menu's button; and where "Notes" was in the menu, before the dock grew by it.
+            const left = @divTrunc(wide - 422, 2);
             const pointer: [2]i32 = switch (what) {
-                .session => .{ 400, 300 },
-                .menu => .{ 225, 548 },
-                .app => .{ 229, 387 },
+                .session => .{ @divTrunc(wide, 2), @divTrunc(high, 2) },
+                .menu => .{ left + 36, high - 52 },
+                .app => .{ left + 40, high - 92 - 4 - 5 * 26 + 13 },
             };
             const cv = zr.Canvas.init(s);
-            cv.fillSrc(zr.Rect.init(@intCast(panel.bar.places.ground.right() - 88), 524, 70, 48), zr.color.rgb(0));
+            cv.fillSrc(zr.Rect.init(@intCast(panel.bar.places.ground.right() - 88), high - 76, 70, 48), zr.color.rgb(0));
             cv.fillSrc(zr.Rect.init(pointer[0] - 63, pointer[1] - 63, 127, 127), zr.color.rgb(0));
-            try testing.expect(s.get(@intCast(clock.x), 548) == zr.color.rgb(0) and s.get(@intCast(clock.right() - 1), 548) == zr.color.rgb(0));
+            try testing.expect(s.get(@intCast(clock.x), @intCast(high - 52)) == zr.color.rgb(0) and s.get(@intCast(clock.right() - 1), @intCast(high - 52)) == zr.color.rgb(0));
         }
     }.render;
 }
 
-fn lightScene(comptime theme: []const u8) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+fn lightScene(comptime theme: []const u8, comptime of: []const u8) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
-            zcomp.background.draw(s, (try zui.Theme.of(a, zui.theme.named(theme).?)).background);
+            zcomp.background.draw(s, @field(try zui.Theme.of(a, zui.theme.named(theme).?), of));
         }
     }.render;
 }
@@ -602,7 +606,7 @@ test "the login screen says the keyboard's layout, also while a password is type
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 20]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 21]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -626,7 +630,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 20 ..].* = .{
+    scenes[scenes.len - 21 ..].* = .{
         .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
         .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
         .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
@@ -636,8 +640,9 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .{ .name = "arrange-full@1x", .width = 640, .height = 400, .render = arrangeScene(.full) },
         .{ .name = "arrange-snap@1x", .width = 640, .height = 400, .render = arrangeScene(.snap) },
         .{ .name = "arrange-switch@1x", .width = 640, .height = 400, .render = arrangeScene(.@"switch") },
-        .{ .name = "background-dark@1x", .width = 320, .height = 200, .render = lightScene("dark") },
-        .{ .name = "background-light@1x", .width = 320, .height = 200, .render = lightScene("light") },
+        .{ .name = "background-dark@1x", .width = 320, .height = 200, .render = lightScene("dark", "background") },
+        .{ .name = "background-login@1x", .width = 320, .height = 200, .render = lightScene("dark", "login") },
+        .{ .name = "background-light@1x", .width = 320, .height = 200, .render = lightScene("light", "background") },
         .{ .name = "fb-session@1x", .width = 800, .height = 600, .render = smallScene(.session, false) },
         .{ .name = "fb-menu@1x", .width = 800, .height = 600, .render = smallScene(.menu, false) },
         .{ .name = "fb-app@1x", .width = 800, .height = 600, .render = smallScene(.app, false) },
@@ -652,7 +657,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
 }
 
 test "goldens: the same frames as a display shows them, by their hashes" {
-    var scenes: [shots + login_shots + 3]harness.Scene = undefined;
+    var scenes: [shots + login_shots + 6]harness.Scene = undefined;
     var names: [shots + login_shots][64]u8 = undefined;
     defer {
         taken[shown].deinit();
@@ -666,9 +671,12 @@ test "goldens: the same frames as a display shows them, by their hashes" {
         .render = frameScene(shown, i),
     };
     scenes[shots + login_shots ..].* = .{
-        .{ .name = "fb-session@1x", .width = 800, .height = 600, .render = smallScene(.session, true) },
-        .{ .name = "fb-menu@1x", .width = 800, .height = 600, .render = smallScene(.menu, true) },
-        .{ .name = "fb-app@1x", .width = 800, .height = 600, .render = smallScene(.app, true) },
+        .{ .name = "fb-800-session@1x", .width = 800, .height = 600, .render = smallScene(.session, true) },
+        .{ .name = "fb-800-menu@1x", .width = 800, .height = 600, .render = smallScene(.menu, true) },
+        .{ .name = "fb-800-app@1x", .width = 800, .height = 600, .render = smallScene(.app, true) },
+        .{ .name = "fb-1280-session@1x", .width = 1280, .height = 800, .render = smallScene(.session, true) },
+        .{ .name = "fb-1280-menu@1x", .width = 1280, .height = 800, .render = smallScene(.menu, true) },
+        .{ .name = "fb-1280-app@1x", .width = 1280, .height = 800, .render = smallScene(.app, true) },
     };
     try harness.checkHashes(testing.allocator, &scenes, goldens.shown, build_options.update_goldens, "goldens", "shown.txt");
 }

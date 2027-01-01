@@ -192,10 +192,6 @@ pub const Window = struct {
         const s = w.shape orelse return all;
         return s.translate(w.x, w.y).intersect(all);
     }
-    /// Where a click is its content's: all there is to see, and with a menu of the panel's open all of its window.
-    pub fn taken(w: *const Window) Rect {
-        return if (w.risen()) w.content() else w.seen();
-    }
     /// Its program is of a version that can say what it shows (`Compositor.describe`).
     pub fn tells(w: *const Window) bool {
         return w.client.session.version >= p.eventSince(.describe);
@@ -529,6 +525,14 @@ pub const Compositor = struct {
         const d = c.dock orelse return s;
         if (!d.mapped()) return s;
         return Rect.init(0, 0, s.w, @max(0, s.h - @as(i32, @intCast(@min(d.dock.?.reserve, p.max_dimension)))));
+    }
+
+    /// Where every click is the panel's, whatever else can be seen there: its bar, and with a menu or a question open
+    /// all of the screen. For the process that runs this: nothing there is to be offered for a click. Null: nowhere.
+    pub fn panelTakes(c: *const Compositor) ?Rect {
+        const d = c.dock orelse return null;
+        if (!d.shown()) return null;
+        return if (d.risen()) c.screen() else d.seen().intersect(c.screen());
     }
 
     /// The panel came, went or needs other room: what is drawn by that area is elsewhere now.

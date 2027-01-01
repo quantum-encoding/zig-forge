@@ -59,8 +59,17 @@ paper-ink = "#4c5a6e"
 [background]
 center-x = 0.5
 center-y = 1.0
+grain = 1
 colors = ["#fbfdff", "#e3edf9", "#c6d7ec", "#adc3df"]
 stops = [0, 0.26, 0.58, 1]
+
+# Behind the login screen, which is dark whatever a user has chosen: the picture of the system's start, to the pixel.
+[login]
+center-x = 0.5
+center-y = 0.5
+grain = 0
+colors = ["#1a2c44", "#111d33", "#0b1222", "#080c18"]
+stops = [0, 0.34, 0.68, 1]
 
 [terminal]
 ground = "#ffffff"

@@ -260,8 +260,10 @@ pub const Setup = struct {
 /// `theme` with the ground that there is without memory for the light.
 pub fn plain(theme: zcomp.Theme) zcomp.Theme {
     var t = theme;
-    t.background.colors[0] = t.background.colors[t.background.n / 2];
-    t.background.n = 1;
+    for ([_]*zcomp.Theme.Background{ &t.background, &t.login }) |b| {
+        b.colors[0] = b.colors[b.n / 2];
+        b.n = 1;
+    }
     return t;
 }
 

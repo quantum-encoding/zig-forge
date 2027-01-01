@@ -63,6 +63,14 @@ paper-ink = "#6d6d76"
 [background]
 center-x = 0.5
 center-y = 1.0
+grain = 1
+colors = ["#1c1c1e"]
+stops = [0]
+
+[login]
+center-x = 0.5
+center-y = 0.5
+grain = 0
 colors = ["#1c1c1e"]
 stops = [0]
 

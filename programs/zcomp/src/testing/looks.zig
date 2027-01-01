@@ -338,3 +338,51 @@ test "themes: a client of an older version is not told, and lives" {
     try testing.expectEqualStrings("light", (try new.last(.theme)).name);
     try expect(old.count(.theme) == 0 and !old.closed);
 }
+
+test "styles: where a click is the panel's is what it is said to take, with nothing open, a menu, and a question" {
+    for (bar.styles.all) |style| {
+        var d: Desk = undefined;
+        try d.init(style, .{ .w = 1280, .h = 800, .theme = "dark" });
+        defer d.deinit();
+        // Windows under all of it, so that a click is always somebody's.
+        const wins = [_]usize{ 1, 2 };
+        for (wins, [_][2]i32{ .{ 380, 640 }, .{ 10, 640 } }) |i, at| {
+            d.window(i).x = at[0];
+            d.window(i).y = at[1];
+        }
+        d.w.comp.outputResized();
+        try d.w.run();
+        for ([_]enum { nothing, menu, question }{ .nothing, .menu, .question }) |open| {
+            switch (open) {
+                .nothing => {},
+                .menu => try d.w.tap(key.left_meta),
+                .question => {
+                    try d.w.tap(103); // up, to Shut down
+                    try d.w.tap(28);
+                },
+            }
+            try d.w.run();
+            try expectEqual(open == .question, d.panel.ui.isOpen(d.panel.ask.widget()));
+            const takes = d.w.comp.panelTakes().?;
+            try expect(open == .nothing or takes.eql(d.w.comp.screen()));
+            try expect(open != .nothing or takes.h < 92);
+            var others: usize = 0;
+            var y: i32 = 3;
+            while (y < 800) : (y += 11) {
+                var x: i32 = 5;
+                while (x < 1280) : (x += 23) {
+                    try d.w.point(x, y);
+                    const whose = if (d.w.comp.hover) |h| h.client == d.bar.client else false;
+                    try expectEqual(takes.contains(x, y), whose);
+                    others += @intFromBool(d.w.comp.hover != null and !whose);
+                }
+            }
+            try expectEqual(open == .nothing, others > 0);
+        }
+    }
+    // Nobody's without one, and at the login screen.
+    var w: World = undefined;
+    try w.init(.{ .kiosk = true });
+    defer w.deinit();
+    try expectEqual(@as(?zr.Rect, null), w.comp.panelTakes());
+}

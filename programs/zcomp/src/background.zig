@@ -24,10 +24,13 @@ const pattern = blk: {
 const steps = 4096;
 const Table = [steps + 1][3]u16;
 
+/// Without grain the colours are those of the middle of each of so many pieces, as the boot screen has them.
+const pieces = 2048;
+
 /// Each channel times 256.
 fn tabulate(b: Background, t: *Table) void {
     for (t, 0..) |*out, i| {
-        const at = @as(f32, @floatFromInt(i)) / steps;
+        const at = if (b.grain != 0) @as(f32, @floatFromInt(i)) / steps else (@as(f32, @floatFromInt(@min(i / (steps / pieces), pieces - 1))) + 0.5) / pieces;
         var k: usize = 0;
         while (k + 1 < b.n and at >= b.stops[k + 1]) k += 1;
         const from = b.colors[k];
@@ -37,7 +40,9 @@ fn tabulate(b: Background, t: *Table) void {
         for (out, [3]u5{ 16, 8, 0 }) |*c, shift| {
             const x: f32 = @floatFromInt(from >> shift & 0xff);
             const y: f32 = @floatFromInt(to >> shift & 0xff);
-            c.* = @intFromFloat(@round((x + (y - x) * share) * 256));
+            const v = x + (y - x) * share;
+            // Rounded once: twice is another colour now and then.
+            c.* = @intFromFloat(if (b.grain != 0) @round(v * 256) else @floor(v + 0.5) * 256);
         }
     }
 }
@@ -58,7 +63,7 @@ pub fn draw(s: zr.Surface, b: Background) void {
     for (0..s.height) |y| {
         const row = s.row(@intCast(y));
         const dy = @as(f32, @floatFromInt(y)) + 0.5 - cy;
-        const round = &pattern[y % 4];
+        const round = if (b.grain != 0) &pattern[y % 4] else &[4]u16{ 0, 0, 0, 0 };
         var x: usize = 0;
         while (x < row.len) : (x += lanes) {
             const dx = ahead + @as(F, @splat(@as(f32, @floatFromInt(x)) - cx));
@@ -78,7 +83,7 @@ const testing = std.testing;
 
 fn sample() Background {
     const rgb = zr.color.rgb;
-    return .{ .center_x = 0.5, .center_y = 1, .colors = .{ rgb(0x1f3f70), rgb(0x16294a), rgb(0x0e182b), rgb(0xffffff) }, .stops = .{ 0, 0.25, 0.5, 1 }, .n = 4 };
+    return .{ .center_x = 0.5, .center_y = 1, .grain = 1, .colors = .{ rgb(0x1f3f70), rgb(0x16294a), rgb(0x0e182b), rgb(0xffffff) }, .stops = .{ 0, 0.25, 0.5, 1 }, .n = 4 };
 }
 
 test "light: the colours are where the theme puts them, and all of it is opaque" {
@@ -112,7 +117,7 @@ test "light: one colour is that colour, and steps are not seen as edges" {
     for (s.pixels) |p| try testing.expectEqual(b.colors[0], p);
     // Half way between two neighbouring greys half of the pixels are the one and half the other.
     const grey = zr.color.rgb;
-    b = .{ .center_x = 0.5, .center_y = 0.5, .colors = .{ grey(0x101010), grey(0x111111), 0, 0 }, .stops = .{ 0, 1, 0, 0 }, .n = 2 };
+    b = .{ .center_x = 0.5, .center_y = 0.5, .grain = 1, .colors = .{ grey(0x101010), grey(0x111111), 0, 0 }, .stops = .{ 0, 1, 0, 0 }, .n = 2 };
     var table: Table = undefined;
     tabulate(b, &table);
     try testing.expectEqual(@as(u16, 0x1080), table[steps / 2][0]);

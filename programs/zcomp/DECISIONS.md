@@ -94,3 +94,10 @@ of another version would have to guess.
 
 **The window in use has the wider line, and no window moves for it.** The border has the room of the wider line always;
 the thinner one is drawn against the content, and the background shows outside of it.
+
+**The login screen has the light of the system's start.** Its background is the theme's `[login]`, by the rule that the
+boot picture is drawn with (no grain, 2048 pieces from the middle to a corner), so that nothing behind the form changes when
+one follows the other. The seat's questions have it, too. The desktop's own light comes with the session.
+
+**With a menu open no click is a window's.** `panelTakes` says where a click is the panel's: the bar, and all of the screen
+while a menu or a question is open, though the windows can be seen beside it. Who offers places for a click goes by that.

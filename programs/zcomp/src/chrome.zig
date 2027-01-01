@@ -83,10 +83,15 @@ pub const Chrome = struct {
     pub fn prepare(c: *Chrome, w: u32, h: u32) void {
         if (c.back) |*b| b.deinit(c.allocator);
         c.back = null;
-        if (c.theme.background.n < 2) return;
+        const light = c.behind();
+        if (light.n < 2) return;
         const s = zr.Surface.init(c.allocator, w, h) catch return;
-        background.draw(s, c.theme.background);
+        background.draw(s, light);
         c.back = s;
+    }
+
+    fn behind(c: *const Chrome) Theme.Background {
+        return if (c.bare) c.theme.login else c.theme.background;
     }
 
     pub fn setTheme(c: *Chrome, theme: Theme) void {
@@ -128,7 +133,7 @@ pub const Chrome = struct {
     }
 
     pub fn ground(c: *const Chrome, s: zr.Surface, clip: Rect) void {
-        const b = c.theme.background;
+        const b = c.behind();
         if (c.back) |from| if (from.width >= s.width and from.height >= s.height) {
             return zr.ops.blit(.simd, s, 0, 0, from, from.bounds(), clip, .src);
         };

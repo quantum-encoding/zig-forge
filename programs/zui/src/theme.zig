@@ -59,6 +59,8 @@ pub const Theme = struct {
     bar: Bar,
     icons: Icons,
     background: Background,
+    /// Behind the login screen and the questions of the seat.
+    login: Background,
     terminal: Terminal,
 
     /// A window's title bar and border; `front` is the window in use.
@@ -113,6 +115,9 @@ pub const Theme = struct {
         /// Shares of the display's width and height.
         center_x: f32,
         center_y: f32,
+        /// 1: each pixel is rounded at a height of its own, so that no steps are seen between the colours. 0: to the
+        /// nearest colour.
+        grain: u16,
         colors: [most]Pixel,
         stops: [most]f32,
         n: u8,
@@ -185,11 +190,11 @@ pub const Theme = struct {
         inline for (groups) |g| if (try section(&doc, g)) |s| {
             const to = &@field(t, g);
             inline for (comptime std.meta.fieldNames(@TypeOf(to.*))) |f| if (comptime !std.mem.eql(u8, f, "n")) {
-                if (comptime std.mem.eql(u8, g, "background") and (std.mem.eql(u8, f, "colors") or std.mem.eql(u8, f, "stops"))) continue;
+                if (comptime (std.mem.eql(u8, g, "background") or std.mem.eql(u8, g, "login")) and (std.mem.eql(u8, f, "colors") or std.mem.eql(u8, f, "stops"))) continue;
                 try read(s, comptime key(f), &@field(to, f));
             };
         };
-        if (try section(&doc, "background")) |s| try readLight(s, &t.background);
+        inline for (.{ "background", "login" }) |g| if (try section(&doc, g)) |s| try readLight(s, &@field(t, g));
         return t;
     }
 
@@ -201,7 +206,7 @@ pub const Theme = struct {
     };
     const metrics = .{ .{ "radius", "radius" }, .{ "padding", "padding" }, .{ "font-size", "font_size" }, .{ "mono-size", "mono_size" } };
     /// Each a section whose keys are the fields' names.
-    const groups = .{ "frame", "bar", "icons", "background", "terminal" };
+    const groups = .{ "frame", "bar", "icons", "background", "login", "terminal" };
 };
 
 fn key(comptime field: []const u8) []const u8 {
