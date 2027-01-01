@@ -18,6 +18,8 @@ pub const max_full_name = 64;
 pub const max_password = 256;
 
 const padding = 24;
+/// As at the login screen, which says it too.
+const caps_note = @import("login.zig").caps_note;
 
 /// What is wrong with a user name. Null: nothing.
 pub fn nameProblem(s: []const u8) ?[]const u8 {
@@ -125,6 +127,11 @@ pub const Permission = struct {
         self.calls.cancel(self.ctx);
     }
 
+    /// Caps Lock, as the service that starts this screen knows it. From then on each key says it.
+    pub fn setCaps(self: *Permission, on: bool) void {
+        self.password.setNote(if (on) caps_note else "");
+    }
+
     fn say(self: *Permission, words: []const u8, ink: zui.theme.Tone) void {
         self.message.ink = ink;
         self.message.setText(words);
@@ -148,6 +155,7 @@ pub const Permission = struct {
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Permission = @ptrCast(@alignCast(ctx));
         self.presses +%= 1;
+        self.setCaps(k.mods.caps);
         if (self.busy) return true;
         if (k.sym != sym.escape) return false;
         self.leave();
@@ -385,6 +393,11 @@ pub const NewAccount = struct {
         if (self.calls.text) |f| f(self.ctx);
     }
 
+    /// Caps Lock, as the service that starts this screen knows it. From then on each key says it.
+    pub fn setCaps(self: *NewAccount, on: bool) void {
+        for ([_]Row{ .password, .again }) |x| self.field(x).setNote(if (on) caps_note else "");
+    }
+
     fn say(self: *NewAccount, words: []const u8, ink: zui.theme.Tone) void {
         self.message.ink = ink;
         self.message.setText(words);
@@ -393,6 +406,7 @@ pub const NewAccount = struct {
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *NewAccount = @ptrCast(@alignCast(ctx));
         self.presses +%= 1;
+        self.setCaps(k.mods.caps);
         // Tab still leads to the button for the text console, and that takes its keys.
         if (self.busy) return self.calls.text == null or !(k.sym == sym.tab or self.to_text.node.focused);
         if (k.sym != sym.escape) return false;

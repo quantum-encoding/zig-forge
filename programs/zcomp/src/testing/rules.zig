@@ -2379,6 +2379,23 @@ test "panel: a bar that needs more room moves what is maximised, and one that ne
 
 // ---- the login screen's mode ---------------------------------------------------------------
 
+test "the locks are what whoever runs it says, and a number pad types digits then" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const c = try w.peer();
+    _ = try c.window(1, 200, 100, red);
+    for ([_]struct { bool, bool, []const u8, []const u8 }{ .{ false, true, "1", "a" }, .{ true, false, "", "A" } }) |x| {
+        w.comp.setLocks(x[0], x[1]);
+        c.clear();
+        try w.tap(79); // 1 on the pad
+        try expectEqual(x[0], (try c.last(.key)).modifiers.caps_lock);
+        try expectEqual(x[1], (try c.last(.key)).modifiers.num_lock);
+        try testing.expectEqualStrings(x[2], zcomp.keymap.resolve(79, w.comp.keys.modifiers()).text());
+        try testing.expectEqualStrings(x[3], zcomp.keymap.resolve(30, w.comp.keys.modifiers()).text());
+    }
+}
+
 test "kiosk: the first frame has the window, or comes after its time without one" {
     var w: World = undefined;
     try w.init(.{ .kiosk = true });

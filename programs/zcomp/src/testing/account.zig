@@ -331,3 +331,24 @@ test "the login screen's button for an account: not while a password is checked,
         try expect(x.submits == 2 and std.mem.eql(u8, g.name.text(), "bea"));
     }
 }
+
+test "Caps Lock is said at each password" {
+    var asked: Asked = .{};
+    var p: Permission = undefined;
+    try p.init(testing.allocator, &asked, Asked.permission);
+    defer p.deinit();
+    open(&p, 1);
+    var n: NewAccount = undefined;
+    try n.init(testing.allocator, true, &asked, Asked.withText);
+    defer n.deinit();
+    open(&n, 1);
+    p.setCaps(true);
+    n.setCaps(true);
+    for ([_]bool{ true, false, true }) |on| {
+        const k: zui.event.Key = .{ .sym = 0xffe5, .mods = .{ .caps = on } };
+        _ = p.options().on_key.?(p.options().ctx, k);
+        _ = n.options().on_key.?(n.options().ctx, k);
+        for ([_]*zui.widgets.TextField{ &p.password, n.field(.password), n.field(.again) }) |f| try testing.expectEqualStrings(if (on) "Caps Lock is on" else "", f.note);
+        try testing.expectEqualStrings("", n.field(.name).note);
+    }
+}

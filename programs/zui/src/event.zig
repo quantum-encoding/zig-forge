@@ -6,7 +6,9 @@ pub const Mods = packed struct(u8) {
     ctrl: bool = false,
     alt: bool = false,
     super: bool = false,
-    _: u4 = 0,
+    /// Caps Lock is on. Of keys alone: nobody tells it with the pointer.
+    caps: bool = false,
+    _: u3 = 0,
 };
 
 /// XKB keysyms zui acts on.

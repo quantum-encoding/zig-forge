@@ -255,6 +255,8 @@ pub const TextField = struct {
     /// It holds a password, a key or a token: `describe` gives neither the text nor its length. A field with `password`
     /// does not need it, but one that can show its password for a while does.
     secret: bool = false,
+    /// A few words at its right end, such as that Caps Lock is on; the text ends before them.
+    note: []const u8 = "",
     on_submit: ?Callback = null,
     submits: u32 = 0,
     /// Logical pixels the text is scrolled left to keep the cursor in view.
@@ -278,6 +280,23 @@ pub const TextField = struct {
         self.edit.set(s);
         self.all = false;
         self.node.invalidate();
+    }
+
+    pub fn setNote(self: *TextField, s: []const u8) void {
+        if (std.mem.eql(u8, self.note, s)) return;
+        self.note = s;
+        self.node.invalidate();
+    }
+
+    /// Where the text is, inside the border and before the note.
+    fn room(self: *const TextField, ui: *const Ui) Rect {
+        const pad: i32 = ui.theme.padding;
+        var r = self.node.bounds.inset(pad);
+        if (self.note.len != 0) r.w = @max(1, r.w - pad - self.noteWidth(ui));
+        return r;
+    }
+    fn noteWidth(self: *const TextField, ui: *const Ui) i32 {
+        return @intFromFloat(@ceil(ui.textWidth(.ui, ui.theme.font_size, self.note)));
     }
 
     pub fn selectAll(self: *TextField, ui: *const Ui) void {
@@ -306,9 +325,9 @@ pub const TextField = struct {
     /// Its name is the placeholder, also while a text is there instead: it is the program's word for the field, and that it
     /// is missing would tell that a secret is not empty.
     pub fn describe(self: *TextField, v: View) View {
-        const pad = v.ui.theme.padding;
-        const inner = self.node.bounds.inset(@intCast(pad));
+        const inner = self.room(v.ui);
         const secret = self.password or self.secret;
+        if (self.note.len != 0) _ = v.add(.{ .role = .text, .at = Rect.init(@intCast(inner.right() + v.ui.theme.padding), inner.y, self.noteWidth(v.ui), inner.h), .name = .{ .text = self.note } });
         return v.add(.{
             .role = .field,
             .at = self.node.bounds,
@@ -369,9 +388,9 @@ pub const TextField = struct {
 
     /// Keep the cursor in view and repaint.
     fn changed(self: *TextField, ui: *const Ui) void {
-        const room: f32 = @floatFromInt(@max(1, self.node.bounds.w - 2 * @as(i32, ui.theme.padding)));
+        const wide: f32 = @floatFromInt(@max(1, self.room(ui).w));
         const cx = self.cursorX(ui);
-        if (cx - self.scroll > room - 2) self.scroll = cx - room + 2;
+        if (cx - self.scroll > wide - 2) self.scroll = cx - wide + 2;
         if (cx < self.scroll) self.scroll = cx;
         self.scroll = @max(0, self.scroll);
         self.node.invalidate();
@@ -412,11 +431,12 @@ pub const TextField = struct {
         const radius: f32 = @floatFromInt(t.radius);
         p.rounded(b, radius, t.card);
         p.border(b, radius, 1, if (self.node.focused) t.accent else t.edge);
-        const inner = b.inset(@intCast(t.padding));
+        const inner = self.room(p.ui);
+        const base = p.ui.baseline(.ui, t.font_size, b);
+        if (self.note.len != 0) p.text(@floatFromInt(inner.right() + t.padding), base, self.note, .ui, t.font_size, t.danger);
         var q = p.clipped(inner);
         var buf: [Edit.capacity * 3]u8 = undefined;
         const s = self.shown(&buf);
-        const base = p.ui.baseline(.ui, t.font_size, b);
         const x0 = @as(f32, @floatFromInt(inner.x)) - self.scroll;
         if (self.all and self.node.focused) {
             q.fill(Rect.init(@intFromFloat(@floor(x0)), b.y + 5, @intFromFloat(@ceil(p.ui.textWidth(.ui, t.font_size, s))), b.h - 10), t.tint(90));

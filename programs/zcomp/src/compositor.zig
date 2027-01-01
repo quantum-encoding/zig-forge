@@ -505,6 +505,12 @@ pub const Compositor = struct {
         c.send(cl, 0, .{ .theme = .{ .name = c.opts.theme_name } });
     }
 
+    /// The locks as the keyboards have them, from whoever runs this: they may have changed while it had no keys.
+    pub fn setLocks(c: *Compositor, caps: bool, num: bool) void {
+        c.keys.caps = caps;
+        c.keys.num = num;
+    }
+
     /// Another keyboard layout from the next key on; null: "us".
     pub fn setLayout(c: *Compositor, layout: ?*const keymap.Layout) void {
         c.opts.layout = layout;
