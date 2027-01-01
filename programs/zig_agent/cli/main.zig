@@ -10,7 +10,8 @@ const Allocator = std.mem.Allocator;
 
 const usage_text =
     \\usage: zig-agent [flags] PROMPT
-    \\  --base-url URL --api-format openai|quantum|gemini --api-key-env VAR
+    \\  --base-url URL [--api-format openai|responses|anthropic|interactions|gemini|quantum]
+    \\  --api-key-env VAR --effort LEVEL
     \\  --model M --cwd DIR --db DIR|none --session ID --events FILE --json
     \\  --tools none|ro|rw|yolo --approvals reject|park --deny RULE
     \\  --confirm-action ID --decision approve|deny --max-iterations N
@@ -22,6 +23,7 @@ const usage_text =
 const Args = struct {
     base_url: ?[]const u8 = null,
     api_format: ?[]const u8 = null,
+    effort: ?[]const u8 = null,
     api_key_env: ?[]const u8 = null,
     model: ?[]const u8 = null,
     cwd: ?[]const u8 = null,
@@ -80,7 +82,7 @@ fn parseArgs(ar: Allocator, argv: []const []const u8) Args {
     while (i < argv.len) : (i += 1) {
         const f = argv[i];
         const eql = std.mem.eql;
-        if (eql(u8, f, "--base-url")) a.base_url = next(argv, &i, f) else if (eql(u8, f, "--api-format")) a.api_format = next(argv, &i, f) else if (eql(u8, f, "--api-key-env")) a.api_key_env = next(argv, &i, f) else if (eql(u8, f, "--model")) a.model = next(argv, &i, f) else if (eql(u8, f, "--cwd")) a.cwd = next(argv, &i, f) else if (eql(u8, f, "--db")) a.db = next(argv, &i, f) else if (eql(u8, f, "--session")) a.session = next(argv, &i, f) else if (eql(u8, f, "--events")) a.events = next(argv, &i, f) else if (eql(u8, f, "--json")) a.json_out = true else if (eql(u8, f, "--tools")) {
+        if (eql(u8, f, "--base-url")) a.base_url = next(argv, &i, f) else if (eql(u8, f, "--api-format")) a.api_format = next(argv, &i, f) else if (eql(u8, f, "--effort")) a.effort = next(argv, &i, f) else if (eql(u8, f, "--api-key-env")) a.api_key_env = next(argv, &i, f) else if (eql(u8, f, "--model")) a.model = next(argv, &i, f) else if (eql(u8, f, "--cwd")) a.cwd = next(argv, &i, f) else if (eql(u8, f, "--db")) a.db = next(argv, &i, f) else if (eql(u8, f, "--session")) a.session = next(argv, &i, f) else if (eql(u8, f, "--events")) a.events = next(argv, &i, f) else if (eql(u8, f, "--json")) a.json_out = true else if (eql(u8, f, "--tools")) {
             const v = next(argv, &i, f);
             a.tools = za.permissions.Tier.parse(v) orelse die(2, "unknown --tools mode '{s}' — pick one of: none, ro, rw, yolo", .{v});
             a.tools_text = @tagName(a.tools);
@@ -266,22 +268,26 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
     if (args.base_url != null or (getenv(env, "OPENAI_BASE_URL") != null and ai_provider == null)) {
         base = args.base_url orelse getenv(env, "OPENAI_BASE_URL").?;
         if (!std.mem.startsWith(u8, base, "http://") and !std.mem.startsWith(u8, base, "https://")) die(2, "endpoint base URL '{s}' is not an http:// or https:// address", .{base});
-        const fmt = args.api_format orelse "openai";
-        dialect = za.dialects.Dialect.parse(fmt) orelse die(2, "api format '{s}' is not one of openai, quantum, gemini", .{fmt});
-        const key_var: ?[]const u8 = args.api_key_env orelse switch (dialect) {
-            .openai_chat => "OPENAI_API_KEY",
-            .quantum => "QUANTUM_API_KEY",
-            .generate_content => "GEMINI_API_KEY",
-        };
+        const explicit: ?za.dialects.Dialect = if (args.api_format) |fmt| za.dialects.Dialect.parse(fmt) orelse die(2, "api format '{s}' is not one of {s}", .{ fmt, za.dialects.Dialect.names }) else null;
+        const ep = za.endpoint.resolve(ar, base, explicit) catch die(2, "endpoint base URL '{s}' has a user name, a query or no host", .{base});
+        dialect = ep.dialect;
+        base = ep.base_url;
+        const key_var: ?[]const u8 = args.api_key_env orelse za.endpoint.keyVar(ep);
         if (key_var) |kv| key = getenv(env, kv);
         if (args.api_key_env != null and key == null) die(2, "--api-key-env {s}: {s} is not set", .{ args.api_key_env.?, args.api_key_env.? });
-        if (dialect == .generate_content and key == null) die(2, "the Gemini endpoint at {s} needs a key, and GEMINI_API_KEY is not set", .{base});
+        if (ep.key_env != null and key == null) die(2, "the endpoint at {s} needs a key, and {s} is not set", .{ base, key_var.? });
         backend = switch (dialect) {
             .openai_chat => "openai-chat",
             .quantum => "quantum",
-            .generate_content => "gemini",
+            .generate_content, .interactions => "gemini",
+            .messages => "anthropic",
+            .responses => "openai-responses",
         };
-        provider = if (dialect == .quantum) "qai" else if (dialect == .generate_content) "gemini" else "endpoint";
+        provider = ep.provider orelse switch (dialect) {
+            .quantum => "qai",
+            .generate_content, .interactions => "gemini",
+            else => "endpoint",
+        };
     } else if (ai_provider != null and std.mem.eql(u8, ai_provider.?, "quantum")) {
         dialect = .quantum;
         base = getenv(env, "QUANTUM_BASE_URL") orelse "https://api.quantumencoding.ai";
@@ -360,6 +366,7 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
         .max_iterations = args.max_iterations,
         .max_output_tokens = args.max_output_tokens orelse 128_000,
         .context_window = args.context_window,
+        .effort = args.effort,
         .max_cost_usd = max_cost,
         .workdir_display = cwd_given,
     });

@@ -1,7 +1,8 @@
 //! zig-tui: the terminal frontend for the zig_agent runtime.
 //!
 //!   zig-tui --demo                 a ScriptedAgent replays recorded turns, one per message
-//!   zig-tui --config FILE          the zig_agent runtime (builds with -Dzig-agent-lib)
+//!   zig-tui --base-url URL --model M   the zig_agent runtime; the URL names the wire
+//!   zig-tui --config FILE          the same, from an agent_create config
 //!
 //! One loop: draw a frame, write the renderer's diff, then wait in `poll` for keys, a
 //! resize, the agent's wake pipe, or the next scripted event, whichever comes first.
@@ -18,15 +19,24 @@ const host = @import("agent/host.zig");
 const scripted = @import("agent/scripted.zig");
 const fixtures = @import("agent/fixtures.zig");
 const store_mod = @import("agent/store.zig");
-const ffi_adapter = if (build_options.zig_agent) @import("agent/ffi_adapter.zig") else struct {};
+const ffi_adapter = @import("agent/ffi_adapter.zig");
 const zigdb_store = if (build_options.zig_db) @import("agent/zigdb_store.zig") else struct {};
 
 const usage_text =
     \\zig-tui: terminal frontend for the zig_agent runtime
     \\
-    \\usage: zig-tui --demo [--tier ro|rw|auto]
-    \\       zig-tui --config FILE [--tier ro|rw|auto]   (built with -Dzig-agent-lib)
-    \\       --history FILE    keep prompt history and sessions in a zig_db file (built with -Dzig-db)
+    \\usage: zig-tui --base-url URL --model MODEL [options]
+    \\       zig-tui --config FILE [options]
+    \\       zig-tui --demo
+    \\
+    \\options:
+    \\  --tier ro|rw|auto        starting tier (default rw)
+    \\  --api-format FORMAT      openai, responses, anthropic, interactions, gemini, quantum
+    \\  --api-key-env VAR        variable holding the key
+    \\  --effort LEVEL           reasoning effort
+    \\  --cwd DIR                working directory (default .)
+    \\  --sessions DIR           session files
+    \\  --history FILE           prompt history and session list (built with -Dzig-db)
     \\
     \\keys:
     \\  Enter                    send; while the agent works, steer
@@ -57,6 +67,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var tier: host.Tier = .rw;
     var config_path: ?[]const u8 = null;
     var history_path: ?[]const u8 = null;
+    var lane: Lane = .{};
 
     var args = std.process.Args.Iterator.init(init.args);
     _ = args.next();
@@ -70,7 +81,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
             history_path = args.next() orelse fail("--history needs a file", .{});
         } else if (std.mem.eql(u8, a, "--config")) {
             config_path = args.next() orelse fail("--config needs a file", .{});
-        } else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
+        } else if (lane.take(a, &args)) {} else if (std.mem.eql(u8, a, "--help") or std.mem.eql(u8, a, "-h")) {
             try platform.writeAll(1, usage_text);
             return;
         } else {
@@ -101,15 +112,65 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try agent.addSession(.{ .id = "0b6f2c1e-1d2a-4c8e-9a51-6f4d2b7c9e10", .model = "conf-model", .title = "Remember the word kiwi." });
         return run(gpa, agent.agentHost(), store, tier, "scripted demo: each message plays a recorded turn");
     }
-    if (build_options.zig_agent) {
-        const path = config_path orelse fail("--config FILE is required (the runtime's agent_create JSON)", .{});
-        const config = platform.readFile(arena.allocator(), path, 1 << 20) catch |err| fail("{s}: {s}", .{ path, @errorName(err) });
-        var adapter = ffi_adapter.FfiAgent.create(gpa, config) catch |err| fail("agent_create failed: {s}", .{@errorName(err)});
-        defer adapter.destroy();
-        return run(gpa, adapter.agentHost(), store, tier, null);
-    }
-    fail("built without the zig_agent runtime (-Dzig-agent-lib); run with --demo", .{});
+    const ar = arena.allocator();
+    const config = if (config_path) |path|
+        platform.readFile(ar, path, 1 << 20) catch |err| fail("{s}: {s}", .{ path, @errorName(err) })
+    else
+        try lane.config(ar, init.environ);
+    var adapter = ffi_adapter.FfiAgent.create(gpa, config) catch |err| {
+        var buf: [1024]u8 = undefined;
+        fail("{s}", .{ffi_adapter.FfiAgent.lastError(&buf) orelse @errorName(err)});
+    };
+    defer adapter.destroy();
+    const hello = if (config_path == null) try std.fmt.allocPrint(ar, "{s} at {s}", .{ lane.model.?, lane.base_url.? }) else null;
+    return run(gpa, adapter.agentHost(), store, tier, hello);
 }
+
+/// The endpoint named by flags, as an agent_create config.
+const Lane = struct {
+    base_url: ?[]const u8 = null,
+    model: ?[]const u8 = null,
+    api_format: ?[]const u8 = null,
+    api_key_env: ?[]const u8 = null,
+    effort: ?[]const u8 = null,
+    cwd: ?[]const u8 = null,
+    sessions: ?[]const u8 = null,
+
+    fn take(self: *Lane, flag: []const u8, args: *std.process.Args.Iterator) bool {
+        const flags = .{
+            .{ "--base-url", "base_url" }, .{ "--model", "model" },   .{ "--api-format", "api_format" }, .{ "--api-key-env", "api_key_env" },
+            .{ "--effort", "effort" },     .{ "--cwd", "cwd" },       .{ "--sessions", "sessions" },
+        };
+        inline for (flags) |f| if (std.mem.eql(u8, flag, f[0])) {
+            @field(self, f[1]) = args.next() orelse fail(f[0] ++ " needs a value", .{});
+            return true;
+        };
+        return false;
+    }
+
+    fn config(self: *const Lane, ar: std.mem.Allocator, environ: std.process.Environ) ![]const u8 {
+        const base = self.base_url orelse fail("name an endpoint with --base-url URL and --model MODEL (try --help)", .{});
+        const model = self.model orelse fail("--model is required with --base-url", .{});
+        var env = std.json.ArrayHashMap([]const u8){};
+        var vars = try environ.createMap(ar);
+        var it = vars.iterator();
+        while (it.next()) |kv| if (std.unicode.utf8ValidateSlice(kv.value_ptr.*)) try env.map.put(ar, kv.key_ptr.*, kv.value_ptr.*);
+        const sessions = self.sessions orelse if (env.map.get("XDG_DATA_HOME")) |d|
+            try std.fmt.allocPrint(ar, "{s}/zig-agent/sessions", .{d})
+        else if (env.map.get("HOME")) |d|
+            try std.fmt.allocPrint(ar, "{s}/.local/share/zig-agent/sessions", .{d})
+        else
+            null;
+        return std.json.Stringify.valueAlloc(ar, .{
+            .backend = .{ .base_url = base, .kind = self.api_format orelse "auto", .api_key_env = self.api_key_env },
+            .default_model = model,
+            .effort = self.effort,
+            .workdir = self.cwd orelse ".",
+            .sessions_dir = sessions,
+            .env = env,
+        }, .{ .emit_null_optional_fields = false });
+    }
+};
 
 const LoopCtx = struct {
     app: *App,

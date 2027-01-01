@@ -1,6 +1,6 @@
 //! The zig_agent adapter: an AgentHost over the runtime's C ABI (`include/zig_agent.h`, the
-//! calls `programs/zig_agent/conformance/harness/ffi_driver.c` makes). Linked only with
-//! `-Dzig-agent-lib=<libzig_agent.a>`; the test suite links an in-tree stub instead.
+//! calls `programs/zig_agent/conformance/harness/ffi_driver.c` makes). The test suite links
+//! an in-tree stub instead of the runtime.
 //!
 //! `agent_send` and `agent_confirm` block until the turn's `done`, so each runs on a worker
 //! thread. The runtime's event callback copies each event line into a queue and writes one
@@ -78,6 +78,16 @@ pub const FfiAgent = struct {
         };
         self.window = contextWindowOf(self.arena.allocator(), config_json);
         return self;
+    }
+
+    /// Why `create` failed, in the runtime's words.
+    pub fn lastError(buf: []u8) ?[]const u8 {
+        const e = agent_last_error() orelse return null;
+        defer agent_free_string(e);
+        const s = std.mem.span(e);
+        const n = @min(s.len, buf.len);
+        @memcpy(buf[0..n], s[0..n]);
+        return buf[0..n];
     }
 
     pub fn destroy(self: *FfiAgent) void {

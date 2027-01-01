@@ -10,8 +10,14 @@ runtime through one small seam, `AgentHost`.
 ```sh
 zig build                       # zig-out/bin/zig-tui (and tui-demo, the widget demo)
 zig-out/bin/zig-tui --demo      # a scripted agent replays recorded turns, one per message
-zig-out/bin/zig-tui --config agent.json      # the zig_agent runtime (build with -Dzig-agent-lib)
+zig-out/bin/zig-tui --base-url https://api.anthropic.com --model claude-opus-5-6
+zig-out/bin/zig-tui --config agent.json      # the same, from an agent_create config
 ```
+
+The base URL picks the provider, its wire and the variable its key is read from
+(`programs/zig_agent/spec/05-dialects.md` §8). The agent works in `--cwd` (default: here) with the
+runtime's file and command tools; sessions are kept in `--sessions` (default
+`~/.local/share/zig-agent/sessions`). `--effort`, `--api-format` and `--api-key-env` are optional.
 
 `--demo` plays recordings from `programs/zig_agent/conformance/scenarios` (thinking, a code
 block, tool cards, an approval card, a mid-turn tier change, the builtins tour, a steer, a
@@ -50,8 +56,8 @@ list sessions, a wake descriptor and a pump. Two implementations:
   timing; cancel, steer and interject generate what the spec says the runtime emits.
 - `FfiAgent` (`src/agent/ffi_adapter.zig`): the zig_agent C ABI (`agent_create`, `agent_send`,
   `agent_confirm`, `agent_steer`, `agent_cancel`, `agent_take_pending_steer`), blocking calls
-  on a worker thread, events through a queue and a wake pipe. Built in with
-  `-Dzig-agent-lib=/path/to/libzig_agent.a`.
+  on a worker thread, events through a queue and a wake pipe. The runtime is built from
+  `../zig_agent`; `-Dzig-agent-lib=/path/to/libzig_agent.a` links a prebuilt one.
 
 `src/agent/store.zig` is the storage seam (prompt history, session index): `MemoryStore`, or
 `ZigDbStore` (`src/agent/zigdb_store.zig`) over a zig_db file with `-Dzig-db=../zig_db` and
@@ -85,6 +91,7 @@ zig build cross -Doptimize=ReleaseSmall          # zig-out/cross/{aarch64-macos.
 python3 -I tools/check_static.py zig-out/cross/*-linux-none/zig-tui    # no PT_INTERP / PT_DYNAMIC / libc
 python3 -I tools/update_goldens.py <zig>         # rewrite src/agent/goldens/ from what renders now
 python3 -I tools/mutate.py <zig>                 # MUTATIONS.md
+python3 -I tools/e2e_wires.py zig-out/bin/zig-tui   # one turn on each newer wire; 4/4
 python3 -I tools/e2e_zig_agent.py zig-out/bin/zig-tui ../zig_agent/conformance thinking /tmp/e2e "What is 2+2?"
 ```
 

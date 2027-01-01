@@ -89,6 +89,8 @@ const Slot = struct {
     kind: Kind,
     text: std.ArrayList(u8) = .empty,
     signature: ?[]const u8 = null,
+    item: ?Value = null,
+    phase: ?[]const u8 = null,
     id: []const u8 = "",
     name: []const u8 = "",
     args: std.ArrayList(u8) = .empty,
@@ -132,6 +134,8 @@ pub const Accumulator = struct {
     streamed_chars: u64 = 0,
     last_kind: []const u8 = "start",
     err: ?[]const u8 = null,
+    /// `endpoint.origin` of the provider, kept on what it signed.
+    origin: ?[]const u8 = null,
 
     pub fn init(arena: Allocator, live: Live) Accumulator {
         return .{ .arena = arena, .live = live };
@@ -274,8 +278,8 @@ pub const Accumulator = struct {
         var native = false;
         const max_tokens = if (a.stop_reason) |s| std.mem.eql(u8, s, "max_tokens") else false;
         for (a.slots.items) |*s| switch (s.kind) {
-            .text => try blocks.append(a.arena, .{ .text = .{ .text = s.text.items, .signature = s.signature } }),
-            .thinking => try blocks.append(a.arena, .{ .thinking = .{ .thinking = s.text.items, .signature = s.signature } }),
+            .text => try blocks.append(a.arena, .{ .text = .{ .text = s.text.items, .signature = s.signature, .origin = if (s.signature != null) a.origin else null, .phase = s.phase } }),
+            .thinking => try blocks.append(a.arena, .{ .thinking = .{ .thinking = s.text.items, .signature = s.signature, .origin = if (s.signature != null or s.item != null) a.origin else null, .item = s.item } }),
             .tool_use => {
                 if (s.broken) |perr| {
                     if (max_tokens) {
@@ -298,6 +302,7 @@ pub const Accumulator = struct {
                     .input = s.input orelse s.start_input orelse json.emptyObject(a.arena),
                     .signature = s.signature,
                     .local_id = s.local_id,
+                    .origin = if (s.signature != null) a.origin else null,
                 } });
             },
         };

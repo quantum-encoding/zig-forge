@@ -7,6 +7,7 @@ pub const events = @import("events.zig");
 pub const xml = @import("xml.zig");
 pub const stream = @import("stream.zig");
 pub const dialects = @import("dialects.zig");
+pub const endpoint = @import("endpoint.zig");
 pub const host = @import("host.zig");
 pub const transport = @import("transport.zig");
 pub const schema = @import("schema.zig");
@@ -26,5 +27,6 @@ pub const adk = @import("adk.zig");
 pub const Agent = agent.Agent;
 
 test {
+    _ = @import("wires_test.zig");
     @import("std").testing.refAllDecls(@This());
 }

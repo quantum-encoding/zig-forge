@@ -33,7 +33,7 @@ pub fn build(b: *std.Build) void {
     // `*-linux-none` target is a static binary; macOS links libSystem.
     const libc: ?bool = if (target.result.os.tag == .linux) null else true;
 
-    const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "libzig_agent.a implementing the zig_agent C ABI; builds the zig_agent adapter into zig-tui");
+    const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "Link this libzig_agent.a instead of building the runtime from ../zig_agent");
     const zig_db_dir = b.option([]const u8, "zig-db", "Path to programs/zig_db: build the zig_db storage adapter (zig-tui --history FILE)");
     const golden_dump = b.option(bool, "golden-dump", "Print every golden screen the suite renders (tools/update_goldens.py)") orelse false;
 
@@ -49,7 +49,6 @@ pub fn build(b: *std.Build) void {
     const scenarios = scenarioModule(b);
 
     const options = b.addOptions();
-    options.addOption(bool, "zig_agent", zig_agent_lib != null);
     options.addOption(bool, "zig_db", zig_db_dir != null);
     options.addOption(bool, "golden_dump", golden_dump);
 
@@ -141,7 +140,11 @@ fn addTuiExe(
     });
     mod.addImport("scenarios", scenarios);
     mod.addOptions("build_options", options);
-    if (zig_agent_lib) |path| mod.addObjectFile(.{ .cwd_relative = path });
+    if (zig_agent_lib) |path| {
+        mod.addObjectFile(.{ .cwd_relative = path });
+    } else {
+        mod.linkLibrary(b.dependency("zig_agent", .{ .target = target, .optimize = optimize }).artifact("zig_agent"));
+    }
     return b.addExecutable(.{ .name = "zig-tui", .root_module = mod });
 }
 

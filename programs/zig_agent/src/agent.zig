@@ -9,6 +9,7 @@ const types = @import("types.zig");
 const events = @import("events.zig");
 const stream = @import("stream.zig");
 const dialects = @import("dialects.zig");
+const endpoint = @import("endpoint.zig");
 const host_mod = @import("host.zig");
 const tools = @import("tools.zig");
 const schema = @import("schema.zig");
@@ -517,6 +518,8 @@ const Run = struct {
     reported_cleared: std.StringHashMapUnmanaged(void) = .empty,
     clips_used: u32 = 0,
     turn_cap: ?u64 = null,
+    /// The provider refused the reasoning replayed to it earlier in this run.
+    reasoning_refused: bool = false,
 
     fn emit(r: *Run, ev: Event) void {
         r.agent.emit(ev);
@@ -1006,10 +1009,14 @@ const Run = struct {
     }
 
     /// Send, stream and retry one model call (spec 04 §1.7).
-    fn callModel(r: *Run, req: dialects.Request, silent: bool) !CallResult {
+    fn callModel(r: *Run, req_in: dialects.Request, silent: bool) !CallResult {
         const a = r.agent;
         const ep = a.opts.endpoint;
-        const body = try dialects.encode(r.arena, ep.dialect, req);
+        var req = req_in;
+        req.origin = try endpoint.origin(r.arena, ep.dialect, ep.base_url);
+        req.first_party = endpoint.isAnthropic(ep.base_url);
+        req.replay_reasoning = !r.reasoning_refused;
+        var body = try dialects.encode(r.arena, ep.dialect, req);
         const url = try dialects.url(r.arena, ep, req.model);
         var sends: u32 = 0;
         var restarts: u32 = 0;
@@ -1023,6 +1030,7 @@ const Run = struct {
             const hh = try r.arena.alloc(host_mod.Header, hdrs.len);
             for (hdrs, 0..) |h, i| hh[i] = .{ .name = h.name, .value = h.value };
             var acc = stream.Accumulator.init(r.arena, .{ .ctx = r, .emit = if (silent) liveSilent else liveEmit, .now_ns = liveNow, .random = liveRandom });
+            acc.origin = req.origin;
             var dec = dialects.Decoder.init(ep.dialect, &acc, a.host.clock.wall_ns(a.host.clock.ctx));
             const sent = a.host.monoNs();
             var ex: Exchange = .{ .run = r, .dialect = ep.dialect, .acc = &acc, .decoder = &dec, .silent = silent, .sent_ns = sent, .last_beat_ns = sent };
@@ -1060,6 +1068,13 @@ const Run = struct {
                     const wait: u64 = if (ex.retry_after) |s| @as(u64, @min(s, 60)) * 1000 else r.backoffMs(sends - 1);
                     if (!r.sleepCancellable(wait)) return .cancelled;
                     r.iter += 1;
+                    continue;
+                }
+                if (ex.status == 400 and req.replay_reasoning and refusedReasoning(ep.dialect, err_body)) {
+                    r.reasoning_refused = true;
+                    req.replay_reasoning = false;
+                    body = try dialects.encode(r.arena, ep.dialect, req);
+                    r.emit(.{ .retry = .{ .phase = "establish", .attempt = sends, .reason = "the provider refused earlier reasoning; the request is sent again without it" } });
                     continue;
                 }
                 return .{ .api = .{ .status = ex.status, .body = err_body, .text = try dialects.apiError(r.arena, ep.dialect, ex.status, ex.reason, err_body, ex.request_id) } };
@@ -1556,6 +1571,19 @@ const Run = struct {
     }
 };
 
+/// A 400 about replayed reasoning: its signature does not verify for this
+/// key, model or history.
+fn refusedReasoning(d: dialects.Dialect, body: []const u8) bool {
+    const mark: []const []const u8 = switch (d) {
+        .messages => &.{"`signature` in `thinking`"},
+        .responses => &.{ "invalid_encrypted_content", "encrypted content" },
+        .interactions => &.{ "thought signature", "thought_signature" },
+        else => return false,
+    };
+    for (mark) |m| if (std.ascii.findIgnoreCase(body, m) != null) return true;
+    return false;
+}
+
 fn selfHosted(url: []const u8) bool {
     var rest = url;
     if (std.mem.startsWith(u8, rest, "http://")) rest = rest[7..] else if (std.mem.startsWith(u8, rest, "https://")) rest = rest[8..];
@@ -1587,12 +1615,16 @@ fn tooSmall(ar: Allocator, w: u64, fixed: u64, source: []const u8) ![]const u8 {
     return std.fmt.allocPrint(ar, "This server is serving a {d}-token context window, but this agent's instructions and tools alone take about {d} tokens, so it needs at least ~{d}K. {s}", .{ w, fixed, (fixed + 2048 + 999) / 1000, ways });
 }
 
+fn dupeOpt(ar: Allocator, s: ?[]const u8) !?[]const u8 {
+    return if (s) |x| try ar.dupe(u8, x) else null;
+}
+
 fn copyBlocks(ar: Allocator, blocks: []const types.Block) ![]types.Block {
     const out = try ar.alloc(types.Block, blocks.len);
     for (blocks, 0..) |b, i| out[i] = switch (b) {
-        .text => |t| .{ .text = .{ .text = try ar.dupe(u8, t.text), .signature = if (t.signature) |s| try ar.dupe(u8, s) else null } },
-        .thinking => |t| .{ .thinking = .{ .thinking = try ar.dupe(u8, t.thinking), .signature = if (t.signature) |s| try ar.dupe(u8, s) else null } },
-        .tool_use => |t| .{ .tool_use = .{ .id = try ar.dupe(u8, t.id), .name = try ar.dupe(u8, t.name), .input = try json.deepCopy(ar, t.input), .signature = if (t.signature) |s| try ar.dupe(u8, s) else null, .local_id = t.local_id } },
+        .text => |t| .{ .text = .{ .text = try ar.dupe(u8, t.text), .signature = try dupeOpt(ar, t.signature), .origin = try dupeOpt(ar, t.origin), .phase = try dupeOpt(ar, t.phase) } },
+        .thinking => |t| .{ .thinking = .{ .thinking = try ar.dupe(u8, t.thinking), .signature = try dupeOpt(ar, t.signature), .origin = try dupeOpt(ar, t.origin), .item = if (t.item) |v| try json.deepCopy(ar, v) else null } },
+        .tool_use => |t| .{ .tool_use = .{ .id = try ar.dupe(u8, t.id), .name = try ar.dupe(u8, t.name), .input = try json.deepCopy(ar, t.input), .signature = try dupeOpt(ar, t.signature), .local_id = t.local_id, .origin = try dupeOpt(ar, t.origin) } },
         .tool_result => |t| .{ .tool_result = .{ .tool_use_id = try ar.dupe(u8, t.tool_use_id), .content = try ar.dupe(u8, t.content), .is_error = t.is_error } },
         .other => |v| .{ .other = try json.deepCopy(ar, v) },
     };
