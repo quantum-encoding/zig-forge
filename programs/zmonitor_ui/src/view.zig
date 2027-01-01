@@ -182,7 +182,7 @@ pub const View = struct {
                 one(&h, p.heat.last());
                 one(&h, self.megahertz());
                 one(&h, p.lock_wait_known);
-                one(&h, self.now.queue);
+                one(&h, .{ self.now.queue, self.now.watts });
                 one(&h, p.cpus.len);
             },
             .cpu => {
@@ -207,7 +207,10 @@ pub const View = struct {
                 track(&h, &p.cards.out);
                 one(&h, p.cards.known);
             },
-            .heat => track(&h, &p.heat),
+            .heat => {
+                track(&h, &p.heat);
+                one(&h, self.now.chipset);
+            },
             .busiest => for (self.busiest) |q| {
                 h.update(q.name);
                 one(&h, q.share);
@@ -222,6 +225,7 @@ pub const View = struct {
                 track(&h, &d.in);
                 track(&h, &d.out);
                 one(&h, .{ d.ins, d.outs, d.busy, d.errors, d.dropped });
+                one(&h, .{ d.celsius, d.worn, d.failures });
             },
             .space => one(&h, self.now.disk),
         }
@@ -316,6 +320,7 @@ pub const View = struct {
                     if (d.busy) |v| w.print("Busy {d:.0} %   ", .{v}) catch {};
                     if (d.ins) |v| w.print("{d:.0} reads a second   ", .{v}) catch {};
                     if (d.outs) |v| w.print("{d:.0} writes a second", .{v}) catch {};
+                    d.writeHealth(&w) catch {};
                 } else {
                     if (d.ins) |v| w.print("{d:.0} frames a second in   ", .{v}) catch {};
                     if (d.outs) |v| w.print("{d:.0} out   ", .{v}) catch {};
@@ -362,6 +367,10 @@ pub const View = struct {
         if (p.heat.last()) |d| if (line.y + 40 <= end) {
             line = line.translate(0, 20);
             write(q, line, std.fmt.bufPrint(&buf, "{d:.0} \u{b0}C", .{d}) catch "", t.font_size, t.ink2, .left);
+        };
+        if (self.now.watts) |v| if (line.y + 40 <= end) {
+            line = line.translate(0, 20);
+            write(q, line, std.fmt.bufPrint(&buf, "{d} W", .{v}) catch "", t.font_size, t.ink2, .left);
         };
         if (self.now.queue) |k| if (line.y + 40 <= end) {
             line = line.translate(0, 20);
@@ -429,8 +438,12 @@ pub const View = struct {
         const line = Rect.init(r.x + pad, r.y + 8, r.w - 2 * pad, 24);
         write(q, line, "Temperature", t.font_size, t.ink2, .left);
         if (!self.past.heat_known) return word(q, r, "No sensor is read by this system");
-        var buf: [32]u8 = undefined;
-        if (self.past.heat.last()) |d| write(q, line, std.fmt.bufPrint(&buf, "Hottest CPU {d:.0} \u{b0}C", .{d}) catch "", t.font_size, t.ink, .right);
+        var buf: [64]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&buf);
+        // A narrow card has room for one.
+        if (line.w >= 320) if (self.now.chipset) |d| w.print("Chipset {d} \u{b0}C   ", .{d}) catch {};
+        if (self.past.heat.last()) |d| w.print("Hottest CPU {d:.0} \u{b0}C", .{d}) catch {};
+        write(q, line, w.buffered(), t.font_size, t.ink, .right);
         scaled(q, r, 0, &.{&self.past.heat}, 20, 100, "100 \u{b0}C", "20");
     }
 
