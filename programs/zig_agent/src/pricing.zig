@@ -96,6 +96,9 @@ const rows = [_]Row{
     .{ .id = "gpt-6-astra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 10, .output = 50, .cache_read = 1, .cache_write = 12.5 } },
     .{ .id = "gpt-5.6-luna", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 0.2, .output = 1.2, .cache_read = 0.02, .cache_write = 0.25 } },
     .{ .id = "claude-opus-5-5", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 4, .output = 20, .cache_read = 0.2, .cache_write = 5 } },
+    .{ .id = "claude-opus-5-6", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 4, .output = 20, .cache_read = 0.2, .cache_write = 5 } },
+    .{ .id = "claude-sonnet-5-6", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 2, .output = 10, .cache_read = 0.1, .cache_write = 2.5 } },
+    .{ .id = "claude-fable-5-2", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 8, .output = 40, .cache_read = 0.2, .cache_write = 10 } },
     .{ .id = "claude-fable-5-1", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 10, .output = 50, .cache_read = 0.25, .cache_write = 12.5 } },
     .{ .id = "grok-4.7", .provider = "xAI", .route = .direct, .rates = .{ .input = 2, .output = 6, .cache_read = 0.5 } },
 };

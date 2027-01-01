@@ -5,7 +5,7 @@
 //! Events flow out of the runtime as the spec's wire lines (`01-events.md`); everything the
 //! frontend asks for flows in through these calls. Two implementations:
 //! `ScriptedAgent` (recorded event sequences, controllable timing; the test suite runs on
-//! it) and the zig_agent C ABI adapter (`ffi_adapter.zig`, behind `-Dzig-agent-lib`).
+//! it) and the zig_agent C ABI adapter (`ffi_adapter.zig`).
 
 const std = @import("std");
 const platform = @import("../platform/platform.zig");

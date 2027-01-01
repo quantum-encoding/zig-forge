@@ -1,11 +1,16 @@
-//! The three wires (spec 05): request bodies, headers and stream decoding for
-//! `openai_chat`, `quantum` and `generate_content`. Nothing else knows which
+//! The wires (spec 05): request bodies, headers and stream decoding.
+//! `openai_chat`, `quantum` and `generate_content` are here; `messages`,
+//! `responses` and `interactions` have a file each. Nothing else knows which
 //! wire is in use.
 
 const std = @import("std");
 const json = @import("json.zig");
 const types = @import("types.zig");
 const stream = @import("stream.zig");
+const messages = @import("messages.zig");
+const responses = @import("responses.zig");
+const interactions = @import("interactions.zig");
+const endpoint = @import("endpoint.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 const Out = json.Out;
@@ -14,11 +19,20 @@ pub const Dialect = enum {
     openai_chat,
     quantum,
     generate_content,
+    messages,
+    responses,
+    interactions,
+
+    /// What `parse` takes, for error texts.
+    pub const names = "openai, responses, anthropic, interactions, gemini, quantum";
 
     pub fn parse(s: []const u8) ?Dialect {
         if (std.mem.eql(u8, s, "openai_chat") or std.mem.eql(u8, s, "openai")) return .openai_chat;
         if (std.mem.eql(u8, s, "quantum")) return .quantum;
         if (std.mem.eql(u8, s, "generate_content") or std.mem.eql(u8, s, "gemini")) return .generate_content;
+        if (std.mem.eql(u8, s, "messages") or std.mem.eql(u8, s, "anthropic")) return .messages;
+        if (std.mem.eql(u8, s, "responses") or std.mem.eql(u8, s, "openai-responses")) return .responses;
+        if (std.mem.eql(u8, s, "interactions")) return .interactions;
         return null;
     }
 };
@@ -33,7 +47,41 @@ pub const Request = struct {
     tool_choice_none: bool = false,
     max_tokens: u64,
     effort: ?[]const u8 = null,
+    /// `endpoint.origin` of the provider this goes to.
+    origin: []const u8 = "",
+    /// The model maker's own API rather than a compatible server.
+    first_party: bool = false,
+    /// False sends the history without signed reasoning.
+    replay_reasoning: bool = true,
+
+    /// Whether what `from` signed may go back with this request.
+    pub fn owns(r: Request, from: ?[]const u8) bool {
+        return r.replay_reasoning and std.mem.eql(u8, from orelse return false, r.origin);
+    }
+
+    /// A signature to replay; one with no recorded origin came from a log
+    /// written before origins were.
+    fn sig(r: Request, s: ?[]const u8, from: ?[]const u8) ?[]const u8 {
+        return if (from == null or r.owns(from)) s else null;
+    }
 };
+
+/// The model id without a vendor prefix (`anthropic/claude-…`).
+pub fn bareModel(model: []const u8) []const u8 {
+    return if (std.mem.lastIndexOfScalar(u8, model, '/')) |i| model[i + 1 ..] else model;
+}
+
+/// A call id every wire takes: `[A-Za-z0-9_-]`, at most 64 long. Another
+/// provider's id that is not one becomes a stable hash of itself.
+pub fn safeId(arena: Allocator, id: []const u8) ![]const u8 {
+    const ok = id.len > 0 and id.len <= 64 and for (id) |ch| {
+        if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '-') break false;
+    } else true;
+    if (ok) return id;
+    var h: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(id, &h, .{});
+    return std.fmt.allocPrint(arena, "call_{s}", .{std.fmt.bytesToHex(h[0..16].*, .lower)});
+}
 
 pub const Header = struct { name: []const u8, value: []const u8 };
 
@@ -50,6 +98,9 @@ pub fn url(arena: Allocator, ep: Endpoint, model: []const u8) ![]const u8 {
         .openai_chat => std.fmt.allocPrint(arena, "{s}/chat/completions", .{base}),
         .quantum => std.fmt.allocPrint(arena, "{s}/qai/v1/chat", .{base}),
         .generate_content => std.fmt.allocPrint(arena, "{s}/models/{s}:streamGenerateContent?alt=sse", .{ base, model }),
+        .messages => std.fmt.allocPrint(arena, "{s}{s}/messages", .{ base, if (std.mem.endsWith(u8, base, "/v1")) "" else "/v1" }),
+        .responses => std.fmt.allocPrint(arena, "{s}/responses", .{base}),
+        .interactions => std.fmt.allocPrint(arena, "{s}/interactions", .{base}),
     };
 }
 
@@ -58,7 +109,7 @@ pub fn headers(arena: Allocator, ep: Endpoint, idempotency_key: []const u8) ![]H
     var h: std.ArrayList(Header) = .empty;
     try h.append(arena, .{ .name = "content-type", .value = "application/json" });
     switch (ep.dialect) {
-        .openai_chat => if (ep.key) |k| try h.append(arena, .{ .name = "authorization", .value = try std.fmt.allocPrint(arena, "Bearer {s}", .{k}) }),
+        .openai_chat, .responses => if (ep.key) |k| try h.append(arena, .{ .name = "authorization", .value = try std.fmt.allocPrint(arena, "Bearer {s}", .{k}) }),
         .quantum => {
             try h.append(arena, .{ .name = "accept", .value = "text/event-stream" });
             try h.append(arena, .{ .name = "idempotency-key", .value = idempotency_key });
@@ -67,7 +118,12 @@ pub fn headers(arena: Allocator, ep: Endpoint, idempotency_key: []const u8) ![]H
                 try h.append(arena, .{ .name = "x-api-key", .value = k });
             }
         },
-        .generate_content => if (ep.key) |k| try h.append(arena, .{ .name = "x-goog-api-key", .value = k }),
+        .generate_content, .interactions => if (ep.key) |k| try h.append(arena, .{ .name = "x-goog-api-key", .value = k }),
+        .messages => {
+            try h.append(arena, .{ .name = "anthropic-version", .value = messages.version });
+            if (endpoint.isAnthropic(ep.base_url)) try h.append(arena, .{ .name = "anthropic-beta", .value = messages.binding_beta });
+            if (ep.key) |k| try h.append(arena, .{ .name = "x-api-key", .value = k });
+        },
     }
     return h.toOwnedSlice(arena);
 }
@@ -80,6 +136,9 @@ pub fn encode(arena: Allocator, d: Dialect, req: Request) ![]u8 {
         .openai_chat => try encodeOpenAI(&o, req),
         .quantum => try encodeQuantum(&o, req),
         .generate_content => try encodeGemini(&o, arena, req),
+        .messages => try messages.encode(&o, req),
+        .responses => try responses.encode(&o, req),
+        .interactions => try interactions.encode(&o, req),
     }
     return o.toOwned();
 }
@@ -244,7 +303,7 @@ fn encodeQuantum(o: *Out, req: Request) !void {
                 try o.str(b.tool_use.name);
                 try o.raw(",\"input\":");
                 try o.value(b.tool_use.input);
-                if (b.tool_use.signature) |s| {
+                if (req.sig(b.tool_use.signature, b.tool_use.origin)) |s| {
                     try o.raw(",\"thought_signature\":");
                     try o.str(s);
                 }
@@ -318,12 +377,13 @@ fn encodeGemini(o: *Out, a: Allocator, req: Request) !void {
                 var first_call = true;
                 for (m.content) |b| switch (b) {
                     .text => |t| {
-                        if (t.text.len == 0 and t.signature == null) continue;
-                        try parts.append(a, try partText(a, t.text, t.signature, false));
+                        const sig = req.sig(t.signature, t.origin);
+                        if (t.text.len == 0 and sig == null) continue;
+                        try parts.append(a, try partText(a, t.text, sig, false));
                     },
                     .thinking => |t| {
-                        if (t.signature == null) continue;
-                        try parts.append(a, try partText(a, t.thinking, t.signature, true));
+                        const sig = req.sig(t.signature, t.origin) orelse continue;
+                        try parts.append(a, try partText(a, t.thinking, sig, true));
                     },
                     .tool_use => |t| {
                         try names.put(t.id, t.name);
@@ -339,7 +399,7 @@ fn encodeGemini(o: *Out, a: Allocator, req: Request) !void {
                         }
                         try p.byte('}');
                         const skip: ?[]const u8 = if (first_call) "skip_thought_signature_validator" else null;
-                        const sig = t.signature orelse skip;
+                        const sig = req.sig(t.signature, t.origin) orelse skip;
                         if (sig) |s| {
                             try p.raw(",\"thoughtSignature\":");
                             try p.str(s);
@@ -415,7 +475,7 @@ fn encodeGemini(o: *Out, a: Allocator, req: Request) !void {
     }
     try o.raw(",\"generationConfig\":{\"maxOutputTokens\":");
     try o.int(req.max_tokens);
-    const bare = if (std.mem.lastIndexOfScalar(u8, req.model, '/')) |i| req.model[i + 1 ..] else req.model;
+    const bare = bareModel(req.model);
     if (!std.mem.startsWith(u8, bare, "gemini-1") and !std.mem.startsWith(u8, bare, "gemini-2.0")) {
         try o.raw(",\"thinkingConfig\":{\"includeThoughts\":true");
         if (req.effort) |e| {
@@ -471,7 +531,7 @@ fn present(v: Value, k: []const u8) ?u64 {
     return json.asU64(x);
 }
 
-fn streamErrorText(arena: Allocator, obj: Value) []const u8 {
+pub fn streamErrorText(arena: Allocator, obj: Value) []const u8 {
     const s = json.stringify(arena, obj) catch return "stream: error";
     return std.fmt.allocPrint(arena, "stream: {s}", .{s}) catch "stream: error";
 }
@@ -480,12 +540,18 @@ pub const Decoder = union(Dialect) {
     openai_chat: OpenAI,
     quantum: Quantum,
     generate_content: Gemini,
+    messages: messages.Decoder,
+    responses: responses.Decoder,
+    interactions: interactions.Decoder,
 
     pub fn init(d: Dialect, acc: *stream.Accumulator, now_ns: u64) Decoder {
         return switch (d) {
             .openai_chat => .{ .openai_chat = .{ .acc = acc } },
             .quantum => .{ .quantum = .{ .acc = acc } },
             .generate_content => .{ .generate_content = .{ .acc = acc, .now_ns = now_ns } },
+            .messages => .{ .messages = .{ .acc = acc } },
+            .responses => .{ .responses = .{ .acc = acc } },
+            .interactions => .{ .interactions = .{ .acc = acc } },
         };
     }
 

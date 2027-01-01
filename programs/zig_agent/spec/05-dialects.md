@@ -1,6 +1,6 @@
 # 05 Dialects: request bodies, headers, auth, stream decoding, errors
 
-v1 speaks three wires. Each dialect encodes the canonical request (history of `user`/`assistant`
+The runtime speaks six wires. Each dialect encodes the canonical request (history of `user`/`assistant`
 messages made of text, thinking, tool_use and tool_result blocks, plus tool specs and limits) into
 its provider's request, and decodes the provider's stream into the canonical events of
 `04-streaming.md`. Nothing else in the runtime knows which wire is in use.
@@ -10,6 +10,12 @@ its provider's request, and decodes the provider's stream into the canonical eve
 | `openai_chat` | Ollama local (`http://127.0.0.1:11434/v1`) and cloud (`https://ollama.com/v1`), DeepSeek (`https://api.deepseek.com`), z.ai (`https://api.z.ai/api/paas/v4`), Moonshot, DashScope compatible mode, Splash (`http://127.0.0.1:8000/v1`), the operator's own nodes, any OpenAI-compatible base URL | `--base-url URL --api-format openai` |
 | `quantum` | the Quantum gateway (`https://api.quantumencoding.ai`), one key for every model | `AI_PROVIDER=quantum` with `QUANTUM_API_KEY` (else `QAI_API_KEY`); `QUANTUM_BASE_URL` overrides the base. **v1 (decided 15 Dec 2026): a provider like any other**, configured by a base URL and a key; nothing else about it is special |
 | `generate_content` | Google Gemini | Rust: only on its Vertex lane. v1: the public Gemini API, see §3.1 [open] |
+| `messages` | Anthropic, and servers with an Anthropic-compatible endpoint (DeepSeek and z.ai under `/anthropic`) | §9 |
+| `responses` | OpenAI, xAI, and servers with `/v1/responses` | §10 |
+| `interactions` | Google Gemini's Interactions API | §11 |
+
+The base URL picks the wire (§8). Sections 9 to 11 are written from the providers' public
+documentation, not from the Rust.
 
 ## 1. `openai_chat`
 
@@ -90,7 +96,8 @@ and none) → `tool_use` if any tool call streamed, else `end_turn`.
 
 - Non-2xx: `api error <status>: <body, first 2,000 chars>`; 429/5xx retried per `04` §1.7 with
   `Retry-After`.
-- Send failure: `http: error sending request for url (<url>)`, not retried.
+- Send failure: `http: error sending request for url (<url>): <cause>`, not retried. The cause is
+  the transport's own name for it (`ConnectionRefused`, `TlsInitializationFailed`).
 - 400 bodies the loop recognises (context overflow, output cap, window headroom): `08-compaction.md`.
 
 ### 1.4 Ollama-specific behaviour
@@ -336,3 +343,79 @@ As openai_chat: non-2xx `api error <status>: <body>`; 429/5xx retried by the loo
 - `crates/agent-core/src/dialects/generate_content.rs:1-741`; `vertex.rs:684-690` (URL);
   `driver.rs:1166-1260` (`ApiFormat`, `endpoint_backend`); `provider-catalog/src/lib.rs` (base URLs).
 - Goldens: `plain_text`, `tool_call_one`, `xml_tool_recovery`, `quantum_*`, `gemini_*`.
+
+## 8. Base URL to wire
+
+`endpoint.resolve(base_url, format?)` gives the dialect, the base the endpoint path is appended to,
+and the variable the key is read from. An explicit format always wins. Otherwise, in order:
+
+1. **The path names it**, on any host: a URL ending in `/chat/completions`, `/responses`, `/messages`,
+   `/interactions` or `/qai/v1/chat` is that wire, and the suffix is removed; one ending in
+   `/anthropic` is `messages`.
+2. **The host names it**, over `https` and by exact host name only:
+
+| host | wire | path when the URL has none | key |
+|---|---|---|---|
+| `api.anthropic.com` | `messages` | | `ANTHROPIC_API_KEY` |
+| `api.openai.com` | `responses` | `/v1` | `OPENAI_API_KEY` |
+| `generativelanguage.googleapis.com` | `interactions` | `/v1beta` | `GEMINI_API_KEY` |
+| `api.quantumencoding.ai` | `quantum` | | `QUANTUM_API_KEY` |
+| `api.x.ai`, `api.grok.com` | `responses` | `/v1` | `XAI_API_KEY` |
+| `api.deepseek.com` | `openai_chat` | | `DEEPSEEK_API_KEY` |
+| `api.z.ai` | `openai_chat` | `/api/paas/v4` | `ZAI_API_KEY` |
+| `api.moonshot.ai` | `openai_chat` | `/v1` | `MOONSHOT_API_KEY` |
+| `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com` | `openai_chat` | `/compatible-mode/v1` | `DASHSCOPE_API_KEY` |
+| `ollama.com` | `openai_chat` | `/v1` | `OLLAMA_API_KEY` |
+
+3. Anything else is `openai_chat`.
+
+A URL with a user name, a query, a fragment or a backslash is refused. On a host the table does not
+name, `messages`, `responses` and `interactions` read a key only from a variable the host program
+names.
+
+**Signed blocks stay with their issuer.** A signature, an encrypted reasoning item or a redacted
+thinking block is stored with its origin, `<dialect>:<host>`, and is sent back only to that origin;
+the text and tool calls around it go to any provider. Blocks stored with no origin are replayed by
+the wires of sections 1 to 3 only. When a provider answers 400 about replayed reasoning, the request
+is sent once more without it, and the rest of the run leaves it out.
+
+On `messages` and `responses`, a tool-call id that is not `[A-Za-z0-9_-]{1,64}` is sent as
+`call_` + 32 hex digits of its SHA-256, on the call and on its result alike.
+
+## 9. `messages`
+
+`POST {base}/v1/messages` (`{base}/messages` when the base ends in `/v1`), with `x-api-key` and
+`anthropic-version: 2026-10-21`. `system`, `max_tokens`, `stream: true`, `tools` with
+`input_schema`, and `tool_choice: {"type":"none"}` on the final allowed iteration. No sampling
+parameters: that API version refuses them.
+
+- Neighbouring messages of one role are merged; tool results come first in their message; blank text
+  is left out; a system row becomes `<system-context>` text in a user message.
+- Claude models from Opus 4.6 and Sonnet 4.6 on get `thinking: {"type":"adaptive","display":"summarized"}`,
+  and `output_config.effort` when the run has an effort.
+- On `api.anthropic.com` only: `cache_control` at the top level, `eager_input_streaming` on tools,
+  and, on models that bind thinking to its conversation, `thinking.block_binding` set to drop a block
+  whose history was edited, since compaction edits it.
+- Usage counts are cumulative: each event replaces the counts it carries. Only `message_stop`
+  completes a reply; an `error` event fails it.
+
+## 10. `responses`
+
+`POST {base}/responses` with a bearer key. Stateless: `store: false`, and the whole history is in
+`input`. The system prompt is the first input message (`developer` on OpenAI's reasoning models,
+else `system`), because newer models place `instructions` after the input and never cache it. Tools
+carry `strict: false`; left out, the API rewrites the schema.
+
+- Reasoning models get `include: ["reasoning.encrypted_content"]`, and OpenAI's also
+  `reasoning.summary: "auto"`. A reasoning item is sent back as it came, and only before the item it
+  led to.
+- `response.output_item.done` is authoritative over the deltas before it.
+- `response.completed`, `.incomplete` and `.failed` end a reply; a body that stops before one was cut.
+- `input_tokens` holds the cached and the written tokens: fresh = input − cached − written.
+
+## 11. `interactions`
+
+`POST {base}/interactions` with `x-goog-api-key`. Stateless: `store: false`, and the steps go back in
+`input` (`user_input`, `thought` with its signature, `model_output`, `function_call`,
+`function_result`). Effort becomes `thinking_level`; `max` is sent as `xhigh` and `none` as `minimal`.
+`interaction.completed` or `.incomplete` ends a reply. Thought tokens are added to the output.

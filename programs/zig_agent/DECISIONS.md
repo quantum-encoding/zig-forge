@@ -28,3 +28,19 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 | Replayer dependencies | `src/os.zig` (std-only syscalls) and the promoted `zig_toml` for launcher profiles, not `std.Io` processes/sockets | `std.Io`'s process and socket APIs differ between 0.16 and 0.17; both builds must replay |
 | Self-test without exec | The runtime runs in a forked copy of `zig-agent-selftest` through the CLI's own `run`; the scripted provider runs in the parent; six scenarios embedded | One thread per process; Zigix has `fork`; nothing to install beside the binary |
 | Known divergences in the goldens | Applied to the golden side only: quantum reasoning tokens (+4 output tokens), the allowlist refusal text cut at its first ` — ` | `conformance/README.md` documents both |
+
+## The base URL picks the wire (1 Jan 2027)
+
+- The wires of spec 05 §9 to §11 are written from public documentation. Live on
+  1 Jan 2027, tool round trips: Anthropic on `messages`; OpenAI, xAI and Ollama cloud on `responses`;
+  Gemini on `interactions`; the Quantum gateway on `quantum`; Ollama cloud on `openai_chat`. Anthropic,
+  OpenAI and xAI took their own signed or encrypted reasoning back with the tool result. Of DeepSeek
+  only the refusal of a bad key has been seen.
+- Everything is stateless (`store: false`, full history each call): sessions live in the host's log,
+  work the same on every provider, and can move between providers.
+- Server-side extras are left out: Anthropic's `fallbacks`, hosted tools, `previous_response_id` and
+  `previous_interaction_id`.
+- `claude-haiku-5-5` has no price row: its rate depends on prompt size, which the table cannot say,
+  so its cost shows as unpriced.
+- The C ABI reads no environment. A host that wants key lookup, the built-in tools' `PATH` or the
+  home directory passes `env` in the config.
