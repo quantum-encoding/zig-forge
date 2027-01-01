@@ -40,7 +40,8 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
   work the same on every provider, and can move between providers.
 - Server-side extras are left out: Anthropic's `fallbacks`, hosted tools, `previous_response_id` and
   `previous_interaction_id`.
-- `claude-haiku-5-5` has no price row: its rate depends on prompt size, which the table cannot say,
-  so its cost shows as unpriced.
+- A price row may carry `long` rates: OpenAI above 272,000 and Claude Haiku 5.5 above 100,000 prompt
+  tokens, cached ones counted, bill the whole request at them (both vendors' price pages, 1 Jan 2027).
+  The pre-flight estimate uses the short rates.
 - The C ABI reads no environment. A host that wants key lookup, the built-in tools' `PATH` or the
   home directory passes `env` in the config.

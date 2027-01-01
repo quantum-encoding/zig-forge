@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""zig-tui started with --base-url and --model, in a pseudo-terminal, on each wire.
+"""zigix_agent started with --base-url and --model, in a pseudo-terminal, on each wire.
 
-    python3 -I tools/e2e_wires.py <zig-tui> [<programs/zig_agent/tools/wires_e2e.py>]
+    python3 -I tools/e2e_wires.py <zigix_agent> [<programs/zig_agent/tools/wires_e2e.py>]
 
 The loopback providers are wires_e2e.py's. Each run types a question, and passes when the
 file was read through the built-in tool, the answer reached the screen, and the session

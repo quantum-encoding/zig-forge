@@ -20,7 +20,7 @@ SOURCE = os.path.join(HERE, "src", "agent", "golden_test.zig")
 
 def main():
     zig = sys.argv[1]
-    cache = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("TMPDIR", "/tmp"), "zig-tui-goldens-cache")
+    cache = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("TMPDIR", "/tmp"), "zigix_agent-goldens-cache")
     names = re.findall(r'expectGolden\("([a-z0-9_]+)"\)', open(SOURCE, encoding="utf-8").read())
     os.makedirs(GOLDENS, exist_ok=True)
     for n in names:

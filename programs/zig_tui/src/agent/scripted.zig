@@ -1,5 +1,5 @@
 //! ScriptedAgent: an AgentHost that replays recorded event sequences with controllable
-//! timing. The test suite and `zig-tui --demo` run on it; no runtime, no network.
+//! timing. The test suite and `zigix_agent --demo` run on it; no runtime, no network.
 //!
 //! A script is a list of turns; each operator message plays the next one. A turn is steps:
 //! - `emit`: one event line, released when its time comes (`pump`);

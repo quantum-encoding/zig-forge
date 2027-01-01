@@ -13,7 +13,11 @@ pub const Rates = struct {
     output: f64,
     cache_read: ?f64 = null,
     cache_write: ?f64 = null,
+    /// The rates of a whole request whose prompt, cached tokens included, is over `above`.
+    long: ?Long = null,
 };
+
+pub const Long = struct { above: u64, input: f64, output: f64, cache_read: f64, cache_write: f64 };
 
 const Route = enum { direct, google_genai, vertex_maas, vertex_native, cloudflare };
 
@@ -93,8 +97,15 @@ const rows = [_]Row{
     .{ .id = "@cf/nvidia/nemotron-3-120b-a12b", .provider = "Cloudflare", .route = .cloudflare, .rates = .{ .input = 0.5, .output = 1.5 } },
     .{ .id = "@cf/moonshotai/kimi-k2.6", .provider = "Cloudflare", .route = .cloudflare, .rates = .{ .input = 0.95, .output = 4, .cache_read = 0.16 } },
     // Other makers the goldens name
-    .{ .id = "gpt-6-astra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 10, .output = 50, .cache_read = 1, .cache_write = 12.5 } },
-    .{ .id = "gpt-5.6-luna", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 0.2, .output = 1.2, .cache_read = 0.02, .cache_write = 0.25 } },
+    .{ .id = "gpt-6-astra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 10, .output = 50, .cache_read = 1, .cache_write = 12.5, .long = openaiLong(20, 75, 2, 25) } },
+    .{ .id = "gpt-6.3-astra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 8, .output = 40, .cache_read = 0.4, .cache_write = 10, .long = openaiLong(16, 60, 0.8, 20) } },
+    .{ .id = "gpt-6.2-astra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 8, .output = 40, .cache_read = 0.4, .cache_write = 10, .long = openaiLong(16, 60, 0.8, 20) } },
+    .{ .id = "gpt-6.2-sol", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 2, .output = 10, .cache_read = 0.1, .cache_write = 2.5, .long = openaiLong(4, 15, 0.2, 5) } },
+    .{ .id = "gpt-6.1-sol", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 2, .output = 10, .cache_read = 0.1, .cache_write = 2.5, .long = openaiLong(4, 15, 0.2, 5) } },
+    .{ .id = "gpt-6.1-terra", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 1, .output = 5, .cache_read = 0.05, .cache_write = 1.25, .long = openaiLong(2, 7.5, 0.1, 2.5) } },
+    .{ .id = "gpt-5.6-luna", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 0.2, .output = 1.2, .cache_read = 0.02, .cache_write = 0.25, .long = openaiLong(0.4, 1.8, 0.04, 0.5) } },
+    .{ .id = "gpt-5.4-mini", .provider = "OpenAI", .route = .direct, .rates = .{ .input = 0.75, .output = 4.5, .cache_read = 0.075 } },
+    .{ .id = "claude-haiku-5-5", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 0.1, .output = 0.5, .cache_read = 0.01, .cache_write = 0.125, .long = .{ .above = 100_000, .input = 0.5, .output = 2.5, .cache_read = 0.05, .cache_write = 0.625 } } },
     .{ .id = "claude-opus-5-5", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 4, .output = 20, .cache_read = 0.2, .cache_write = 5 } },
     .{ .id = "claude-opus-5-6", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 4, .output = 20, .cache_read = 0.2, .cache_write = 5 } },
     .{ .id = "claude-sonnet-5-6", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 2, .output = 10, .cache_read = 0.1, .cache_write = 2.5 } },
@@ -102,6 +113,10 @@ const rows = [_]Row{
     .{ .id = "claude-fable-5-1", .provider = "Anthropic", .route = .direct, .rates = .{ .input = 10, .output = 50, .cache_read = 0.25, .cache_write = 12.5 } },
     .{ .id = "grok-4.7", .provider = "xAI", .route = .direct, .rates = .{ .input = 2, .output = 6, .cache_read = 0.5 } },
 };
+
+fn openaiLong(input: f64, output: f64, cache_read: f64, cache_write: f64) Long {
+    return .{ .above = 272_000, .input = input, .output = output, .cache_read = cache_read, .cache_write = cache_write };
+}
 
 const DashRow = struct { id: []const u8, rates: Rates };
 const dashscope_rates = [_]DashRow{
@@ -322,7 +337,11 @@ pub fn bill(u: types.Usage, rates: ?Rates, subscription: bool) Bill {
     return .{ .cost = formula(u, r), .estimate = true, .unpriced = false };
 }
 
-pub fn formula(u: types.Usage, r: Rates) f64 {
+pub fn formula(u: types.Usage, short: Rates) f64 {
+    var r = short;
+    if (short.long) |l| if (u.fresh_input + u.cache_read + u.cache_write > l.above) {
+        r = .{ .input = l.input, .output = l.output, .cache_read = l.cache_read, .cache_write = l.cache_write };
+    };
     const fresh: f64 = @floatFromInt(u.fresh_input);
     const cr: f64 = @floatFromInt(u.cache_read);
     const cw: f64 = @floatFromInt(u.cache_write);
@@ -354,4 +373,16 @@ test "worked examples of spec 09" {
     try std.testing.expectEqualStrings("qwen3.8-max", normalise(&b, "qwen3.8-max-0902"));
     try std.testing.expectEqualStrings("gemma3:1b", normalise(&b, "gemma3:1b"));
     try std.testing.expectEqual(@as(u64, 10534), estimateTokens(40028));
+}
+
+test "a prompt over the threshold is billed at the long rates, cached tokens counted" {
+    const near = std.testing.expectApproxEqAbs;
+    const haiku = lookup("claude-haiku-5-5", .anthropic, "2027-01-01").?;
+    try near(@as(f64, 0.0105), formula(.{ .fresh_input = 100_000, .output = 1000 }, haiku), 1e-12);
+    try near(@as(f64, 0.0525005), formula(.{ .fresh_input = 100_001, .output = 1000 }, haiku), 1e-12);
+    try near(@as(f64, 0.0005 + 0.0045 + 0.00625 + 0.0025), formula(.{ .fresh_input = 1000, .cache_read = 90_000, .cache_write = 10_000, .output = 1000 }, haiku), 1e-12);
+    const astra = lookup("gpt-6.3-astra", .openai, "2027-01-01").?;
+    try near(@as(f64, 2.176 + 0.04), formula(.{ .fresh_input = 272_000, .output = 1000 }, astra), 1e-12);
+    try near(@as(f64, 0.016 + 0.24 + 0.06), formula(.{ .fresh_input = 1000, .cache_read = 300_000, .output = 1000 }, astra), 1e-12);
+    try std.testing.expect(lookup("gpt-5.4-mini", .openai, "2027-01-01") != null);
 }

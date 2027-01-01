@@ -1,8 +1,8 @@
-//! zig-tui: the terminal frontend for the zig_agent runtime.
+//! zigix_agent: the terminal frontend for the zig_agent runtime.
 //!
-//!   zig-tui --demo                 a ScriptedAgent replays recorded turns, one per message
-//!   zig-tui --base-url URL --model M   the zig_agent runtime; the URL names the wire
-//!   zig-tui --config FILE          the same, from an agent_create config
+//!   zigix_agent --demo                 a ScriptedAgent replays recorded turns, one per message
+//!   zigix_agent --base-url URL --model M   the zig_agent runtime; the URL names the wire
+//!   zigix_agent --config FILE          the same, from an agent_create config
 //!
 //! One loop: draw a frame, write the renderer's diff, then wait in `poll` for keys, a
 //! resize, the agent's wake pipe, or the next scripted event, whichever comes first.
@@ -18,16 +18,17 @@ const App = @import("agent/app.zig").App;
 const host = @import("agent/host.zig");
 const scripted = @import("agent/scripted.zig");
 const fixtures = @import("agent/fixtures.zig");
+const splash = @import("agent/splash.zig");
 const store_mod = @import("agent/store.zig");
 const ffi_adapter = @import("agent/ffi_adapter.zig");
 const zigdb_store = if (build_options.zig_db) @import("agent/zigdb_store.zig") else struct {};
 
 const usage_text =
-    \\zig-tui: terminal frontend for the zig_agent runtime
+    \\zigix_agent: terminal frontend for the zig_agent runtime
     \\
-    \\usage: zig-tui --base-url URL --model MODEL [options]
-    \\       zig-tui --config FILE [options]
-    \\       zig-tui --demo
+    \\usage: zigix_agent --base-url URL --model MODEL [options]
+    \\       zigix_agent --config FILE [options]
+    \\       zigix_agent --demo
     \\
     \\options:
     \\  --tier ro|rw|auto        starting tier (default rw)
@@ -57,7 +58,7 @@ const usage_text =
 
 fn fail(comptime fmt: []const u8, args: anytype) noreturn {
     var buf: [512]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, "zig-tui: " ++ fmt ++ "\n", args) catch "zig-tui: error\n";
+    const msg = std.fmt.bufPrint(&buf, "zigix_agent: " ++ fmt ++ "\n", args) catch "zigix_agent: error\n";
     platform.writeAll(2, msg) catch {};
     std.process.exit(2);
 }
@@ -97,6 +98,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
 
+    const art = try artOf(arena.allocator(), init.environ);
+
     var mem_store = store_mod.MemoryStore.init(gpa);
     defer mem_store.deinit();
     const store = blk: {
@@ -111,7 +114,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         var agent = scripted.ScriptedAgent.init(gpa, turns, .{ .loop_turns = true });
         defer agent.deinit();
         try agent.addSession(.{ .id = "0b6f2c1e-1d2a-4c8e-9a51-6f4d2b7c9e10", .model = "conf-model", .title = "Remember the word kiwi." });
-        return run(gpa, agent.agentHost(), store, tier, "scripted demo: each message plays a recorded turn");
+        return run(gpa, agent.agentHost(), store, tier, art, "scripted demo: each message plays a recorded turn");
     }
     const ar = arena.allocator();
     const config = if (config_path) |path|
@@ -124,7 +127,20 @@ pub fn main(init: std.process.Init.Minimal) !void {
     };
     defer adapter.destroy();
     const hello = if (config_path == null) try std.fmt.allocPrint(ar, "{s} at {s}", .{ lane.model.?, lane.base_url.? }) else null;
-    return run(gpa, adapter.agentHost(), store, tier, hello);
+    return run(gpa, adapter.agentHost(), store, tier, art, hello);
+}
+
+fn artOf(ar: std.mem.Allocator, environ: std.process.Environ) !splash.Art {
+    const vars = try environ.createMap(ar);
+    const locale = for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |k| {
+        if (vars.get(k)) |v| if (v.len > 0) break v;
+    } else "";
+    return splash.artFor(.{
+        .term = vars.get("TERM") orelse "",
+        .colorterm = vars.get("COLORTERM") orelse "",
+        .no_color = vars.get("NO_COLOR") orelse "",
+        .locale = locale,
+    });
 }
 
 /// The endpoint named by flags, as an agent_create config.
@@ -200,7 +216,7 @@ const LoopCtx = struct {
     }
 };
 
-fn run(gpa: std.mem.Allocator, agent: host.AgentHost, store: store_mod.Store, tier: host.Tier, hello: ?[]const u8) !void {
+fn run(gpa: std.mem.Allocator, agent: host.AgentHost, store: store_mod.Store, tier: host.Tier, art: splash.Art, hello: ?[]const u8) !void {
     var term = try Terminal.init(.{});
     defer term.deinit();
 
@@ -212,12 +228,13 @@ fn run(gpa: std.mem.Allocator, agent: host.AgentHost, store: store_mod.Store, ti
     var app = App.init(gpa, agent, store);
     defer app.deinit();
     app.setTier(tier);
-    if (hello) |h| app.transcript.add(.info, h) catch {};
+    app.splash = .{ .art = art, .line = hello orelse "" };
 
     const start = platform.monotonicMs();
     var ctx = LoopCtx{ .app = &app, .buf = &buf, .renderer = &renderer };
     while (!app.quit and !ctx.failed) {
-        const next = agent.pump(platform.monotonicMs() - start);
+        const now = platform.monotonicMs() - start;
+        const next = agent.pump(now);
         app.pumpAgent();
 
         if (app.redraw) {
@@ -225,12 +242,16 @@ fn run(gpa: std.mem.Allocator, agent: host.AgentHost, store: store_mod.Store, ti
             app.redraw = false;
         }
         renderer.sync_output = term.sync_supported;
+        app.splash.now_ms = now;
         app.draw(&buf);
         renderer.setCursor(app.cursor);
         const bytes = try renderer.frame(&buf);
         if (bytes.len > 0) try platform.writeAll(platform.stdout_fd, bytes);
 
-        const timeout: ?u32 = if (next) |n| @intCast(@min(n, std.math.maxInt(u32))) else null;
+        var timeout: ?u32 = if (next) |n| @intCast(@min(n, std.math.maxInt(u32))) else null;
+        if (app.onStartScreen()) if (app.splash.next()) |n| {
+            timeout = @min(timeout orelse n, n);
+        };
         const r = try term.wait(timeout, agent.wakeFd(), &ctx, LoopCtx.onEvent);
         if (r.eof or r.quit) break;
     }

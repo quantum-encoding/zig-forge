@@ -382,5 +382,23 @@
   "guards": [
    "unit"
   ]
+ },
+ {
+  "id": "price-long-ignores-cache",
+  "file": "src/pricing.zig",
+  "old": "u.fresh_input + u.cache_read + u.cache_write > l.above",
+  "new": "u.fresh_input > l.above",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "price-long-at-threshold",
+  "file": "src/pricing.zig",
+  "old": "u.cache_write > l.above",
+  "new": "u.cache_write >= l.above",
+  "guards": [
+   "unit"
+  ]
  }
 ]
