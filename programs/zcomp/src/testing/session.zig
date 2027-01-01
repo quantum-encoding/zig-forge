@@ -29,6 +29,7 @@ const out_h = 800;
 pub const launchers = [_]bar.Launcher{
     .{ .name = "Terminal", .icon = .terminal, .program = "terminal" },
     .{ .name = "Files", .icon = .files, .program = "files" },
+    .{ .name = "Text editor", .icon = .notes, .program = "text" },
     .{ .name = "Monitor", .icon = .monitor, .program = "monitor" },
     .{ .name = "Settings", .icon = .settings, .program = "settings" },
     .{ .name = "Notes", .icon = .notes, .program = "zdemo-notes", .pinned = false },
@@ -241,11 +242,11 @@ const Login = struct {
                         l.end();
                         try l.toGreeter();
                     },
-                    .start => |i| if (i < 4) {
-                        // zterm_ui, zfiles_ui, zmonitor_ui and zsettings_ui have their own goldens; here they
+                    .start => |i| if (launchers[i].pinned) {
+                        // zterm_ui, zfiles_ui, zedit_ui, zmonitor_ui and zsettings_ui have their own goldens; here they
                         // are lines in the menu.
                         return error.NotInTheScript;
-                    } else if (i == 4) {
+                    } else if (i == 5) {
                         try l.bar.app.launched(l.p.w.nextPid());
                         try l.notes.init(testing.allocator);
                         l.has_notes = true;
@@ -409,7 +410,7 @@ fn smallScene(comptime what: enum { session, menu, app }, comptime light: bool) 
             const wide: i32 = @intCast(s.width);
             const high: i32 = @intCast(s.height);
             // In the middle; on the menu's button; and where "Notes" was in the menu, before the dock grew by it.
-            const left = @divTrunc(wide - 422, 2);
+            const left = @divTrunc(wide - 482, 2);
             const pointer: [2]i32 = switch (what) {
                 .session => .{ @divTrunc(wide, 2), @divTrunc(high, 2) },
                 .menu => .{ left + 36, high - 52 },

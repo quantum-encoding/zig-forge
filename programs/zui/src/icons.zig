@@ -12,7 +12,7 @@ pub const Icon = enum { zigix, terminal, files, monitor, settings, notes, window
 /// The icon of one of the desktop's own programs, by what it calls itself to the compositor.
 pub fn ofProgram(name: []const u8) ?Icon {
     const known = .{
-        .{ "terminal", .terminal },   .{ "files", .files }, .{ "monitor", .monitor },
+        .{ "terminal", .terminal }, .{ "files", .files },       .{ "text", .notes },           .{ "monitor", .monitor },
         .{ "settings", .settings }, .{ "zdemo-notes", .notes }, .{ "zdemo-counter", .window },
     };
     inline for (known) |k| if (std.mem.eql(u8, name, k[0])) return k[1];

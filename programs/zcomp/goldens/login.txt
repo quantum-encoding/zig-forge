@@ -14,44 +14,44 @@ shot session
 # The desktop: Notes, then Counter, from the menu, by the button and by the key; each has the
 # keyboard as it opens. Then Notes again by its icon in the bar, which is wider with each; shutting
 # down, thought better of; and logging out with programs open, once thought better of.
-to 464 746
+to 434 746
 down
 up
 shot menu
-to 470 587
+to 440 587
 down
 up
 shot app
 super
-to 440 613
+to 410 613
 down
 up
 shot second
-to 713 746
+to 743 746
 down
 up
 shot front
-to 404 746
+to 374 746
 down
 up
-to 410 691
+to 380 691
 down
 up
 shot shutdown
 enter
-to 404 746
+to 374 746
 down
 up
-to 410 639
+to 380 639
 down
 up
 shot leave
 enter
 shot stayed
-to 404 746
+to 374 746
 down
 up
-to 410 639
+to 380 639
 down
 up
 to 663 429

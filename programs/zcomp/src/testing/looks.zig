@@ -119,8 +119,8 @@ test "styles: each tells a screen reader the same things, by the same names" {
         const got = try heard(&panel, if (i == 0) &first else &buf);
         if (i == 0) {
             n = got.len;
-            // The menu, four programs, three windows and the time.
-            try expectEqual(@as(usize, 9), n);
+            // The menu, five programs, three windows and the time.
+            try expectEqual(@as(usize, 10), n);
         } else try testing.expectEqualSlices([80]u8, first[0..n], got);
     }
 }
