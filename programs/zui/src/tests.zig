@@ -240,7 +240,28 @@ fn windowScene(comptime s: u16, comptime state: State) *const fn (std.mem.Alloca
     }.render;
 }
 
+/// Every icon on its tile and in lines, on the bar's ground.
+fn iconScene(comptime scale: u16, comptime theme: []const u8) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, dst: zr.Surface) anyerror!void {
+            const t = try zui.Theme.of(a, zui.theme.named(theme).?);
+            const cv = zr.Canvas.init(dst);
+            cv.fillSrc(dst.bounds(), t.bar.ground);
+            for (std.enums.values(zui.Icon), 0..) |icon, i| {
+                const x = @as(f32, @floatFromInt(10 + 46 * i));
+                zui.icons.tile(cv, icon, x * scale, 10 * scale, 36 * scale, &t);
+                zui.icons.tile(cv, icon, (x + 6) * scale, 54 * scale, 24 * scale, &t);
+                zui.icons.small(cv, icon, (x + 9) * scale, 86 * scale, 18 * scale, t.ink, &t);
+            }
+        }
+    }.render;
+}
+
 const scenes = [_]harness.Scene{
+    .{ .name = "icons-dark@1x", .width = 332, .height = 114, .render = iconScene(1, "dark") },
+    .{ .name = "icons-light@1x", .width = 332, .height = 114, .render = iconScene(1, "light") },
+    .{ .name = "icons-dark@2x", .width = 664, .height = 228, .render = iconScene(2, "dark") },
+    .{ .name = "icons-light@2x", .width = 664, .height = 228, .render = iconScene(2, "light") },
     .{ .name = "window@1x", .width = 320, .height = 240, .render = windowScene(1, .window) },
     .{ .name = "window@2x", .width = 640, .height = 480, .render = windowScene(2, .window) },
     .{ .name = "menu@1x", .width = 320, .height = 240, .render = windowScene(1, .menu) },

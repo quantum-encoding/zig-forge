@@ -1,0 +1,72 @@
+# The dark theme's counterpart by day: near white, the same blue, and a light from the lower edge.
+
+[colors]
+ground = "#f6f8fb"
+card = "#ffffff"
+card-2 = "#e4eaf2"
+rule = "#d0d9e5"
+edge = "#738299"
+ink = "#16202e"
+ink-2 = "#4c5a6e"
+accent = "#0b67b2"
+signal = "#b45309"
+danger = "#b91c1c"
+hover = "#0000000f"
+pressed = "#00000024"
+
+[metrics]
+radius = 6
+font-size = 13
+mono-size = 13
+padding = 8
+
+[frame]
+height = 34
+size = 14
+radius = 8
+width = 1
+width-front = 2
+title = "#e6ecf4"
+title-front = "#e6ecf4"
+ink = "#16202e"
+ink-front = "#16202e"
+edge = "#a3b1c4"
+edge-front = "#0b67b2"
+hover = "#00000014"
+pressed = "#00000028"
+
+[bar]
+ground = "#f3f6fb"
+edge = "#a3b1c4"
+active = "#cfdcec"
+separator = "#b4c0d0"
+dot = "#0b67b2"
+
+[icons]
+tile = "#10151d"
+tile-edge = "#5d6a7c"
+ink = "#eef4fb"
+line = "#62c0f5"
+menu = "#1a2a42"
+menu-ink = "#ffffff"
+gear = "#8896a8"
+gear-ink = "#10151d"
+folder = "#4fb2ee"
+folder-back = "#1f74b5"
+paper = "#ffffff"
+paper-ink = "#4c5a6e"
+
+[background]
+center-x = 0.5
+center-y = 1.0
+colors = ["#fbfdff", "#e3edf9", "#c6d7ec", "#adc3df"]
+stops = [0, 0.26, 0.58, 1]
+
+[terminal]
+ground = "#fbfcfe"
+ink = "#16202e"
+cursor = "#3a4a60"
+cursor-ink = "#fbfcfe"
+selection = "#b9d6f4"
+selection-ink = "#16202e"
+ansi = ["#16202e", "#b42318", "#1a7030", "#855c00", "#0b67b2", "#8a3fa0", "#0d6f7a", "#5b6879", "#4c5a6e", "#c41e2a", "#116329", "#744f00", "#0550ae", "#7a45d0", "#14676f", "#2b3a4e"]

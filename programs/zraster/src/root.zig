@@ -9,6 +9,7 @@ pub const region = @import("region.zig");
 pub const damage = @import("damage.zig");
 pub const scanout = @import("scanout.zig");
 pub const boxdraw = @import("boxdraw.zig");
+pub const path = @import("path.zig");
 pub const canvas = @import("canvas.zig");
 
 pub const Pixel = color.Pixel;
@@ -31,5 +32,6 @@ test {
     _ = damage;
     _ = scanout;
     _ = boxdraw;
+    _ = path;
     _ = canvas;
 }

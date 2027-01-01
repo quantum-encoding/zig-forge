@@ -8,6 +8,7 @@ const zfont = @import("zfont");
 const Rect = zr.Rect;
 const Pixel = zr.Pixel;
 const Ui = @import("ui.zig").Ui;
+const icons = @import("icons.zig");
 
 pub const FontKind = enum(u1) { ui, mono };
 
@@ -53,6 +54,18 @@ pub const Painter = struct {
     pub fn shadow(p: Painter, r: Rect, radius: u16, sigma: u16, dy: i32, c: Pixel) void {
         const s = p.ui.scale;
         p.canvas.shadow(&p.ui.shadows, p.ui.allocator, p.dev(r), radius * s, sigma * s, 0, dy * s, c) catch {};
+    }
+
+    /// An icon on its tile, in the square of `size` at (`x`, `y`).
+    pub fn icon(p: Painter, which: icons.Icon, x: i32, y: i32, size: i32) void {
+        const r = p.devF(Rect.init(x, y, size, size));
+        icons.tile(p.canvas, which, r.x, r.y, r.w, &p.ui.theme);
+    }
+
+    /// An icon in lines of one colour.
+    pub fn smallIcon(p: Painter, which: icons.Icon, x: i32, y: i32, size: i32, ink: Pixel) void {
+        const r = p.devF(Rect.init(x, y, size, size));
+        icons.small(p.canvas, which, r.x, r.y, r.w, ink, &p.ui.theme);
     }
 
     /// `text` with its pen starting at logical `x` and its baseline at logical `baseline`.

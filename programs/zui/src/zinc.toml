@@ -1,16 +1,19 @@
-# The zinc theme (GUI_SPEC §3.6), zui's default. A theme file uses the same keys and may give
-# any subset of them.
+# The zinc theme (GUI_SPEC §3.6): grey and flat. A theme file has the same keys and may give any subset of
+# them; what it leaves out is as here.
 
 [colors]
 ground = "#1c1c1e"
 card = "#232326"
 card-2 = "#2c2c30"
 rule = "rgba(255,255,255,0.08)"
+edge = "rgba(255,255,255,0.08)"
 ink = "#f4f4f5"
 ink-2 = "#a1a1aa"
 accent = "#93b4f5"
 signal = "#fbbf24"
 danger = "#f87171"
+hover = "#ffffff12"
+pressed = "#0000003c"
 
 [metrics]
 radius = 6
@@ -20,3 +23,54 @@ padding = 8
 
 [display]
 scale = 1
+
+[frame]
+height = 28
+size = 13
+radius = 0
+width = 1
+width-front = 1
+title = "#232326"
+title-front = "#2c2c30"
+ink = "#a1a1aa"
+ink-front = "#f4f4f5"
+edge = "#3d3d40"
+edge-front = "#93b4f5"
+hover = "#ffffff1a"
+pressed = "#ffffff34"
+
+[bar]
+ground = "#232326"
+edge = "#343437"
+active = "#2c2c30"
+separator = "#3d3d40"
+dot = "#93b4f5"
+
+[icons]
+tile = "#1c1c1e"
+tile-edge = "#a1a1aa"
+ink = "#f4f4f5"
+line = "#93b4f5"
+menu = "#f4f4f5"
+menu-ink = "#1c1c1e"
+gear = "#a1a1aa"
+gear-ink = "#1c1c1e"
+folder = "#93b4f5"
+folder-back = "#6a8bcf"
+paper = "#f4f4f5"
+paper-ink = "#6d6d76"
+
+[background]
+center-x = 0.5
+center-y = 1.0
+colors = ["#1c1c1e"]
+stops = [0]
+
+[terminal]
+ground = "#121217"
+ink = "#d9dbe0"
+cursor = "#f5e0dc"
+cursor-ink = "#121217"
+selection = "#45475a"
+selection-ink = "#d9dbe0"
+ansi = ["#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5", "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"]

@@ -1,0 +1,72 @@
+# Dark blue, with a soft light from the lower edge.
+
+[colors]
+ground = "#131a26"
+card = "#1a2432"
+card-2 = "#253348"
+rule = "#33435a"
+edge = "#3d4e66"
+ink = "#eef4fb"
+ink-2 = "#b4c2d4"
+accent = "#62c0f5"
+signal = "#ffa63d"
+danger = "#ff8080"
+hover = "#ffffff14"
+pressed = "#0000003c"
+
+[metrics]
+radius = 6
+font-size = 13
+mono-size = 13
+padding = 8
+
+[frame]
+height = 34
+size = 14
+radius = 8
+width = 1
+width-front = 2
+title = "#1e2938"
+title-front = "#1e2938"
+ink = "#eef4fb"
+ink-front = "#eef4fb"
+edge = "#33435a"
+edge-front = "#62c0f5"
+hover = "#ffffff1a"
+pressed = "#ffffff34"
+
+[bar]
+ground = "#1d2a3c"
+edge = "#3d4e66"
+active = "#3a4a60"
+separator = "#4a5b73"
+dot = "#62c0f5"
+
+[icons]
+tile = "#10151d"
+tile-edge = "#8d98a6"
+ink = "#eef4fb"
+line = "#62c0f5"
+menu = "#e9eef4"
+menu-ink = "#1a2a42"
+gear = "#aeb7c2"
+gear-ink = "#1b2430"
+folder = "#67c4f7"
+folder-back = "#2b86c9"
+paper = "#e9eef4"
+paper-ink = "#4a5b73"
+
+[background]
+center-x = 0.5
+center-y = 1.0
+colors = ["#1f3f70", "#16294a", "#0e182b", "#0a101d"]
+stops = [0, 0.26, 0.58, 1]
+
+[terminal]
+ground = "#131a26"
+ink = "#eef4fb"
+cursor = "#c9d2de"
+cursor-ink = "#131a26"
+selection = "#34506f"
+selection-ink = "#eef4fb"
+ansi = ["#0a101d", "#f26d6d", "#6fcf87", "#e6c15c", "#5b9df5", "#c08cf0", "#62c0f5", "#cdd7e4", "#7486a1", "#ff8f8f", "#92e3a6", "#ffd97a", "#86b8ff", "#d6aeff", "#93d6fb", "#ffffff"]

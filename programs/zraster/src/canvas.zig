@@ -7,6 +7,7 @@ const ops = @import("ops.zig");
 const shape = @import("shape.zig");
 const scale_mod = @import("scale.zig");
 const boxdraw = @import("boxdraw.zig");
+const path = @import("path.zig");
 const Pixel = color.Pixel;
 const Rect = @import("geom.zig").Rect;
 const Surface = @import("surface.zig").Surface;
@@ -57,6 +58,16 @@ pub const Canvas = struct {
 
     pub fn shadow(c: Canvas, cache: *shape.ShadowCache, allocator: std.mem.Allocator, r: Rect, radius: u16, sigma: u16, dx: i32, dy: i32, p: Pixel) !void {
         try shape.boxShadow(.simd, c.surface, cache, allocator, r, radius, sigma, dx, dy, c.clip, p);
+    }
+
+    /// Filled contours (`path.fill`).
+    pub fn polygons(c: Canvas, contours: []const []const path.Point, place: path.Place, p: Pixel) void {
+        path.fill(c.surface, c.clip, contours, place, p);
+    }
+
+    /// A line through the points (`path.stroke`).
+    pub fn stroke(c: Canvas, points: []const path.Point, place: path.Place, width: f32, p: Pixel) void {
+        path.stroke(c.surface, c.clip, points, place, width, p);
     }
 
     /// A box-drawing or block character in the cell at (`x`, `y`); false when `cp` is not one.

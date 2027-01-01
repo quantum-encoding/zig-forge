@@ -33,6 +33,7 @@ Builds and tests with Zig 0.16 and 0.17.
 | `region` | `Region`: at most 32 rectangles whose union covers everything added within 2^30 of the origin, inside the bounding box of what was added; exact while under capacity |
 | `damage` | `History`: frame *t* into a buffer of age *n* repaints D*t* ∪ … ∪ D*t−n+1*; age 0, or older than the history, repaints everything |
 | `scanout` | `MemoryScanout`: two buffers flipped on present; the shown buffer becomes age 1, the other ages by one; resize gives age 0 |
+| `path` | `fill` (polygons with holes, by exact area) and `stroke` (lines with round ends), for icons |
 | `boxdraw` | `render` / `draw` for U+2500–U+259F into a cell-sized coverage mask |
 | `canvas` | `Canvas`: a surface plus clip, the API the compositor and toolkit draw through |
 

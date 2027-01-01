@@ -69,6 +69,8 @@ export fn zraster_freestanding_check(ptr: *anyopaque) void {
     c.image(a.r, a.t, a.r, .bilinear);
     c.shadow(a.cache, a.alloc, a.r, a.k, a.k, a.x, a.y, a.p) catch {};
     _ = c.boxChar(a.x, a.y, a.cp, a.n, a.n, a.k, a.p, a.bytes);
+    c.polygons(&.{&.{ .{ a.v, a.v }, .{ 1, a.v }, .{ a.v, 1 } }}, .{ .x = a.v, .y = a.v, .scale = a.v }, a.p);
+    c.stroke(&.{ .{ a.v, a.v }, .{ 1, a.v } }, .{ .x = a.v, .y = a.v, .scale = a.v }, a.v, a.p);
     a.cache.deinit(a.alloc);
     _ = zr.color.over(a.p, zr.color.scale(a.p, @truncate(a.n)));
     _ = zr.color.unpremultiply(zr.color.rgba(@truncate(a.n), @truncate(a.n)));
