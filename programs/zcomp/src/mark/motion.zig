@@ -209,6 +209,8 @@ pub const Motion = struct {
     idea: Idea,
     /// Nothing moves, and only the light changes.
     less: bool = false,
+    /// A right answer that came before the first turn was over does not cut it short. For where nobody waits for the end.
+    full: bool = false,
     began: f32,
     answered: ?Given = null,
     /// The answers to the three attempts before, the latest first, whose light and shaking may still go on.
@@ -239,9 +241,15 @@ pub const Motion = struct {
     const longest = 1.1;
     const still_after = 2.5;
 
-    /// The longest way home after a right answer, and until the light is at its brightest: all of it has been seen.
+    /// The longest way home after a right answer that somebody waits behind.
     const right_home = 0.4;
-    pub const right_done = 0.5;
+    /// From when the pieces may be home until the light is at its brightest: all of it has been seen.
+    const to_light = 0.1;
+    /// From a right answer until then. It is no more than half a second, if it is not for a turn in full.
+    pub fn done(m: Motion) f32 {
+        const a = m.answered orelse return right_home + to_light;
+        return @max(m.home(m.going(@max(a.at - m.began, 0)), .right).long, right_home) + to_light;
+    }
 
     /// Where the phase ends, how long it takes to, and how long until the pieces have closed as well.
     const Home = struct { goal: f32, turn: f32, long: f32 };
@@ -250,6 +258,11 @@ pub const Motion = struct {
         const near = beat * @round(go[0] / beat);
         // Nobody waits for the picture after a right answer: on to the next Z, or back if this one has hardly been left.
         if (what == .right) {
+            if (m.full and go[0] < beat) {
+                // What is left of it in its time, as all of it takes 0.7 s, or 1 s where a turn is a whole one.
+                const turn = @max((0.4 + 0.6 * beat) * (beat - go[0]) / beat, 0.3);
+                return .{ .goal = beat, .turn = turn, .long = turn };
+            }
             const next_z = beat * @ceil(go[0] / beat);
             const way = next_z - go[0];
             if (way > m.idea.reach()) return .{ .goal = near, .turn = right_home, .long = right_home };
@@ -323,7 +336,8 @@ pub const Motion = struct {
         switch (what) {
             .right => {
                 const from = if (less) 0 else @max(0, long - 0.2);
-                const wide = smooth(from, right_done, r) * (1 - 0.45 * smooth(0.7, 1.8, r));
+                const top = @max(long, right_home) + to_light;
+                const wide = smooth(from, top, r) * (1 - 0.45 * smooth(top + 0.2, top + 1.3, r));
                 p.wide = @max(p.wide, wide);
                 p.glow += wide;
             },
@@ -432,6 +446,31 @@ test "attempts that follow each other at once do not jump, nor does the light fl
             while (k < n) : (k += 1) try t.expect(tops[k] - tops[k - 3] > 1);
         }
     };
+}
+
+test "a right answer to a turn in full: the first is finished, the pieces nowhere too fast, and there is no second" {
+    const t = std.testing;
+    const corner = V{ 400, 371, 0 };
+    const step = 1.0 / 240.0;
+    var when: f32 = 0;
+    while (when < 6) : (when += 0.0137) {
+        var m = Motion{ .idea = .clockwork, .full = true, .began = 0 };
+        m.answer(when, .right);
+        const first = m.going(when)[0] < 0.5;
+        const long = m.done();
+        try t.expect(if (first) long <= 0.85 else long <= 0.501);
+        var last = m.at(when);
+        var now = when;
+        while (now < when + long) : (now += step) {
+            const p = m.at(now);
+            const d = p.piece[1].point(corner) - last.piece[1].point(corner);
+            try t.expect(@sqrt(dot(d, d)) < 45);
+            last = p;
+        }
+        try t.expect(last.solid < 0.01 and last.wide > 0.98);
+        // Half a turn of the bar from rest, if it was the first.
+        if (first) try t.expect(@reduce(.Add, @abs(last.piece[1].point(corner) + corner)) < 2);
+    }
 }
 
 test "a right answer is over in half a second, whenever it comes" {

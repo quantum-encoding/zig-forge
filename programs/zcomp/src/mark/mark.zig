@@ -1,8 +1,9 @@
 //! The moving Z on a display, by the clock of whoever shows it. A login screen has it for as long as it is there:
 //! at rest, turning while a password is checked, and saying no. After a yes that screen is gone at once, and the
 //! desktop's compositor, which knows when the attempt began and when the answer came, goes on from there over its own
-//! first frames: the pieces close, the light swells, and it fades. It is only a picture over the others. Nobody
-//! waits for it, and a pointer goes through it.
+//! first frames: the bar finishes the first half of its turn if that was not seen, the pieces close, the light swells,
+//! and it fades. It is only a picture over the others. Nobody waits for it, a pointer goes through it, and as soon as
+//! somebody does something else it goes.
 
 const std = @import("std");
 const zr = @import("zraster");
@@ -24,6 +25,10 @@ fn frameOf(side: i32) u64 {
 }
 /// After a yes: how long the picture takes to go when it has been seen.
 const fade = 0.35;
+/// And when somebody does something meanwhile.
+const quick_fade = 0.15;
+/// A desktop that comes later after the yes than this shows nothing of it: nobody has the movement in mind any more.
+const latest = 0.5;
 
 /// When an attempt began and when it was answered with a yes, by CLOCK_MONOTONIC.
 pub const Welcome = struct { began: u64, answered: u64 };
@@ -31,7 +36,7 @@ pub const Welcome = struct { began: u64, answered: u64 };
 pub const Mark = struct {
     allocator: std.mem.Allocator,
     less: bool,
-    state: union(enum) { login, welcome: struct { times: Welcome, first: ?u64 = null }, gone },
+    state: union(enum) { login, welcome: struct { times: Welcome, first: ?u64 = null, dismissed: ?u64 = null }, gone },
     motion: mo.Motion,
     /// What `motion` counts from.
     zero: u64 = 0,
@@ -50,6 +55,7 @@ pub const Mark = struct {
         var m = Mark{ .allocator = allocator, .less = less, .state = .{ .welcome = .{ .times = times } }, .motion = rest(less), .zero = times.began };
         if (times.answered < times.began) m.state = .gone;
         m.motion.began = 0;
+        m.motion.full = true;
         // For who wants no movement it only fades, from the light that it had.
         if (!less) m.motion.answer(seconds(times.began, times.answered), .right);
         return m;
@@ -87,6 +93,11 @@ pub const Mark = struct {
         m.motion.answer(seconds(m.zero, now), .wrong);
     }
 
+    /// Somebody has begun with the desktop: what is left of a welcome goes at once.
+    pub fn dismiss(m: *Mark, now: u64) void {
+        if (m.state == .welcome and m.state.welcome.dismissed == null) m.state.welcome.dismissed = now;
+    }
+
     /// When `step` has something to do; null: not until something happens.
     pub fn due(m: *const Mark) ?u64 {
         if (m.flat == null) return null;
@@ -116,12 +127,12 @@ pub const Mark = struct {
             .welcome => |*w| {
                 const first = w.first orelse now;
                 w.first = first;
-                // What stood still since the answer is the login screen's last frame: it goes on from that one. After
-                // as long as all of it takes nobody has the movement in mind any more.
-                const gone_by = first -| w.times.answered;
-                const shown: f32 = if (m.less) 0 else mo.Motion.right_done;
+                // What stood still since the answer is the login screen's last frame: it goes on from that one.
+                const shown: f32 = if (m.less) 0 else m.motion.done();
                 const r = seconds(first, now);
-                if (first < w.times.answered or seconds(0, gone_by) > mo.Motion.right_done or r >= shown + fade) {
+                strength = 1 - mo.smooth(shown, shown + fade, r);
+                if (w.dismissed) |d| strength *= 1 - mo.smooth(0, quick_fade, seconds(d, now));
+                if (first < w.times.answered or seconds(w.times.answered, first) > latest or strength <= 0) {
                     const was = m.at;
                     const drawn = !m.stale;
                     m.deinit();
@@ -130,7 +141,6 @@ pub const Mark = struct {
                 }
                 const answered = seconds(w.times.began, w.times.answered);
                 t = if (m.less) answered else answered + r;
-                strength = 1 - mo.smooth(shown, shown + fade, r);
             },
         }
         m.flat.?.render(if (m.motion.began == never) .{} else m.motion.at(t), strength);
@@ -189,12 +199,15 @@ test "login: still at rest, no more than 30 pictures a second, and still again a
 }
 
 test "welcome: goes on from the login screen's last picture, fades, and gives its memory back" {
-    for ([_]bool{ false, true }) |less| {
+    const Case = struct { less: bool, check: u64, long: u64 };
+    // The whole turn, if the check was over before it; what was left of one; and only the fade.
+    for ([_]Case{ .{ .less = false, .check = 100, .long = 1300 }, .{ .less = false, .check = 730, .long = 900 }, .{ .less = true, .check = 730, .long = 400 } }) |case| {
+        const less = case.less;
         var a = Mark.login(testing.allocator, less);
         defer a.deinit();
         a.place(1024, 768, 1);
         const began = 77 * s_ns;
-        const answered = began + 730 * ms;
+        const answered = began + case.check * ms;
         a.attempt(began);
         _ = a.step(answered);
 
@@ -208,13 +221,38 @@ test "welcome: goes on from the login screen's last picture, fades, and gives it
         for (a.flat.?.picture.pixels, b.flat.?.picture.pixels) |x, y| {
             for ([_]u5{ 0, 8, 16, 24 }) |k| try testing.expect(@abs(@as(i32, @intCast(x >> k & 255)) - @as(i32, @intCast(y >> k & 255))) <= 2);
         }
-        _ = run(&b, first, first + s_ns);
+        _ = run(&b, first, first + (case.long - 200) * ms);
+        try testing.expect(b.state != .gone);
+        _ = run(&b, first + (case.long - 200) * ms, first + case.long * ms);
         try testing.expect(b.state == .gone and b.flat == null and b.due() == null);
         var s = try zr.Surface.init(testing.allocator, 1024, 768);
         defer s.deinit(testing.allocator);
         b.paint(s, s.bounds());
         for (s.pixels) |p| try testing.expectEqual(0, p);
     }
+}
+
+test "welcome: who does something meanwhile is rid of it in 0.15 s" {
+    for ([_]u64{ 0, 40, 400, 900, 1100 }) |after| {
+        var m = Mark.welcome(testing.allocator, false, .{ .began = s_ns, .answered = s_ns + 100 * ms });
+        defer m.deinit();
+        m.place(1280, 800, 1);
+        const first = s_ns + 200 * ms;
+        _ = run(&m, first, first + after * ms);
+        const d = first + after * ms;
+        m.dismiss(d);
+        // Again changes nothing.
+        _ = run(&m, d, d + 90 * ms);
+        m.dismiss(d + 90 * ms);
+        _ = run(&m, d + 90 * ms, d + 200 * ms);
+        try testing.expect(m.state == .gone and m.flat == null);
+    }
+    // A login screen's stays.
+    var m = Mark.login(testing.allocator, false);
+    defer m.deinit();
+    m.place(1280, 800, 1);
+    m.dismiss(0);
+    try testing.expect(run(&m, 0, s_ns) == 1 and m.flat != null);
 }
 
 test "welcome: nothing of it if the desktop comes late, or the times cannot be" {

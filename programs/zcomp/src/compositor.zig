@@ -1197,6 +1197,7 @@ pub const Compositor = struct {
             c.lose(w);
         }
         if (w.dock != null) c.commitDock(w, was_mapped) else if (now_mapped and !was_mapped) c.focusNew(w, now);
+        if (w.dock == null and now_mapped and !was_mapped) if (c.mark) |*m| if (!m.at.intersect(c.outer(w)).isEmpty()) m.dismiss(now);
         c.pushWant(w);
     }
 
@@ -1753,6 +1754,7 @@ pub const Compositor = struct {
     pub fn input(c: *Compositor, ev: input_mod.Event, now: u64) void {
         if (c.paused) return;
         defer c.sweep();
+        if (ev == .key and ev.key.pressed) if (c.mark) |*m| m.dismiss(now);
         const s = c.screen();
         switch (ev) {
             .motion_abs => |m| c.movePointer(@intCast(@as(u64, m.x) * @as(u32, @intCast(s.w)) >> 8), @intCast(@as(u64, m.y) * @as(u32, @intCast(s.h)) >> 8), now),

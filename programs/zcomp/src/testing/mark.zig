@@ -51,11 +51,12 @@ test "mark: over a desktop it is a picture alone: clicks go through, windows mov
     const x = at.x + @divTrunc(at.w, 2);
     const y = at.y + @divTrunc(at.h, 2);
     try expect(win.content().contains(x, y));
+    // The window came under it, so it is on its way out already; with the pointer alone it would not be.
     w.clearLogs();
     try w.click(x, y);
     try expect(a.count(.pointer_button) == 2);
     try expect(w.comp.mark.?.due() != null);
-    for (0..70) |i| {
+    for (0..20) |i| {
         if (i % 7 == 0) {
             @memset(a.files.get(101).?.pixels(), zr.color.rgb(@intCast(0x102030 + i)));
             try a.show(1, 101, .{ .x = 0, .y = 0, .width = 500, .height = 400 });
@@ -71,6 +72,37 @@ test "mark: over a desktop it is a picture alone: clicks go through, windows mov
     try w.step();
     try w.step();
     try expect(w.comp.deadline() == null);
+}
+
+test "mark: the turn goes on while the pointer moves and the bar is there, and goes at a key, a click or a window" {
+    for (0..5) |what| {
+        var w: World = undefined;
+        const t0 = std.time.ns_per_s;
+        try w.init(.{ .w = 1024, .h = 768, .mark = .{ .welcome = .{ .began = t0 - 200 * ms, .answered = t0 - 100 * ms } } });
+        defer w.deinit();
+        const at = w.comp.mark.?.at;
+        const bar = try w.panelPeer();
+        try bar.hello();
+        for (0..10) |i| {
+            try w.point(at.x + @as(i32, @intCast(i)), at.y + 9);
+            try w.step();
+        }
+        try expect(w.comp.mark.?.state.welcome.dismissed == null);
+        switch (what) {
+            0 => try w.key(30, true),
+            1 => try w.click(at.x - 2, at.y - 2),
+            2 => _ = try (try w.peer()).window(1, 500, 400, zr.color.rgb(0x336699)),
+            // Let go of: Enter, of the password.
+            3 => try w.key(28, false),
+            else => {},
+        }
+        for (0..10) |_| try w.step();
+        try w.expectWhole();
+        try expect((w.comp.mark.?.flat == null) == (what < 3));
+        for (0..60) |_| try w.step();
+        try expect(w.comp.mark.?.flat == null);
+        try w.expectWhole();
+    }
 }
 
 test "mark: a desktop that comes late shows nothing of it, nor does one that was told nothing" {
