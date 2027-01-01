@@ -31,6 +31,8 @@ pub const Inks = struct {
 
 const gap = 8;
 const pad = 14;
+/// The size of the two numbers that are looked at first: the processors' share, and the memory in use.
+const large = 48;
 const row_h = 28;
 /// Programs in a list, at most.
 const listed = 40;
@@ -103,12 +105,14 @@ pub const View = struct {
                 add(out, &n, .total, 0, Rect.init(back.x + 1, back.y + 1, wide, back.h - 2));
                 self.cells(out, &n, Rect.init(back.x + wide + pad, back.y + 10, w - wide - 2 * pad, back.h - 20));
                 const half = @divTrunc(w - gap, 2);
-                const h = @divTrunc(b.h - top - 2 * gap, 2);
+                // With its large number the memory needs the more room of the two.
+                const left = if (w >= 600) @divTrunc((w - gap) * 58, 100) else half;
+                const h = @divTrunc((b.h - top - 2 * gap) * 54, 100);
                 const y1 = b.y + top + gap;
                 const y2 = y1 + h + gap;
                 const h2 = b.y + b.h - y2;
-                add(out, &n, .memory, 0, Rect.init(b.x, y1, half, h));
-                add(out, &n, .disks, 0, Rect.init(b.x + half + gap, y1, w - half - gap, h));
+                add(out, &n, .memory, 0, Rect.init(b.x, y1, left, h));
+                add(out, &n, .disks, 0, Rect.init(b.x + left + gap, y1, w - left - gap, h));
                 add(out, &n, .network, 0, Rect.init(b.x, y2, half, h2));
                 add(out, &n, .heat, 0, Rect.init(b.x + half + gap, y2, w - half - gap, h2));
                 const x = b.x + b.w - side;
@@ -342,8 +346,7 @@ pub const View = struct {
         const x = r.x + pad - 1;
         write(q, Rect.init(x, r.y + 7, w, 24), "CPUs", t.font_size, t.ink2, .left);
         const counted = self.now.cpu != null;
-        // The one large number of the window.
-        if (p.all.last()) |a| write(q, Rect.init(x, r.y + 33, w, 56), std.fmt.bufPrint(&buf, "{d:.0} %", .{a}) catch "", 48, t.ink, .left);
+        if (p.all.last()) |a| write(q, Rect.init(x, r.y + 33, w, 56), std.fmt.bufPrint(&buf, "{d:.0} %", .{a}) catch "", large, t.ink, .left);
         // A line that does not fit whole is left out.
         const end: i32 = r.y + r.h;
         var line = Rect.init(x, r.y + if (counted) @as(i32, 75) else 15, w, 20);
@@ -402,8 +405,20 @@ pub const View = struct {
         const m = self.now.memory orelse return word(q, r, "Not counted by this system");
         var a: [32]u8 = undefined;
         var b: [32]u8 = undefined;
+        var c_buf: [32]u8 = undefined;
         var buf: [120]u8 = undefined;
         const used = bytes(&a, m.total - m.free);
+        // As large as the processors' share, if the curve still has room beside it.
+        const wide: i32 = @intFromFloat(@ceil(p.ui.textWidth(.ui, large, used)));
+        const beside = r.w - 2 * pad - @max(wide, 150);
+        if (r.h >= 92 and beside >= 170) {
+            const x = r.x + pad;
+            write(q, Rect.init(x, r.y + 33, wide + 1, 56), used, large, t.ink, .left);
+            const under = if (self.now.cache) |c| std.fmt.bufPrint(&buf, "of {s}, {s} cache", .{ bytes(&b, m.total), bytes(&c_buf, c) }) else std.fmt.bufPrint(&buf, "of {s}", .{bytes(&b, m.total)});
+            if (r.h >= 112) write(q, Rect.init(x, r.y + 88, r.w - 2 * pad - beside, 20), under catch "", 12, t.ink2, .left);
+            if (m.total > 0) scaled(q, Rect.init(r.x + r.w - beside - pad, r.y, beside + pad, r.h), -22, &.{&self.past.memory}, 0, @floatFromInt(m.total), bytes(&b, m.total), "0");
+            return;
+        }
         write(q, line, (if (self.now.cache) |c| std.fmt.bufPrint(&buf, "{s} used, {s} cache", .{ used, bytes(&b, c) }) else std.fmt.bufPrint(&buf, "{s} used", .{used})) catch "", t.font_size, t.ink, .right);
         if (m.total > 0) scaled(q, r, 0, &.{&self.past.memory}, 0, @floatFromInt(m.total), bytes(&b, m.total), "0");
     }
