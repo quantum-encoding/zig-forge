@@ -22,6 +22,7 @@ pub const System = struct {
         .name_servers = "nameserver 192.168.1.1\n",
         .zone = "Berlin, Madrid, Paris, Rome",
         .keyboard = "English (US)",
+        .users = &.{ .{ .name = "anna", .full_name = "Anna Mu\u{f1}oz", .own = true }, .{ .name = "bea" } },
         // 31 December 2026, 21:05:09 UTC.
         .unix = 1798751109,
         .ahead = 3600,
@@ -34,11 +35,13 @@ pub const System = struct {
     /// What was asked for, and how often.
     wanted: ?struct { s.window.Setting, usize } = null,
     asks: usize = 0,
+    about: ?s.window.Account = null,
+    name: [64]u8 = undefined,
 
     const zones = [_][]const u8{ "UTC", "London, Dublin, Lisbon", "Berlin, Madrid, Paris, Rome", "Athens, Helsinki, Kyiv", "New York, Toronto", "Chicago", "Denver", "Los Angeles", "India", "China, Singapore", "Japan, Korea", "Sydney, Melbourne" };
 
     pub fn init(d: *System, gpa: std.mem.Allocator) !void {
-        try d.win.init(gpa, .{ .ctx = d, .zones = &zones, .keyboards = &.{ "English (US)", "English (UK)", "Spanish" }, .vt = &.{ .look = look, .room = room, .save = save, .ask = ask } });
+        try d.win.init(gpa, .{ .ctx = d, .zones = &zones, .keyboards = &.{ "English (US)", "English (UK)", "Spanish" }, .vt = &.{ .look = look, .room = room, .save = save, .ask = ask, .account = account } });
         d.win.ui.resize(680, 440);
     }
     fn of(ctx: *anyopaque) *System {
@@ -51,6 +54,11 @@ pub const System = struct {
         f.prefs = if (d.unread) null else a.dupe(u8, d.file[0..d.len]) catch null;
         f.mounts = a.dupe(u8, f.mounts) catch "";
         if (f.cards) |all| f.cards = a.dupe(s.window.Card, all) catch null;
+        if (f.users) |all| {
+            const own = a.dupe(s.window.User, all) catch return f;
+            for (own) |*u| u.name = a.dupe(u8, u.name) catch "";
+            f.users = own;
+        }
         return f;
     }
     fn room(_: *anyopaque, folder: []const u8) ?s.window.Room {
@@ -68,6 +76,16 @@ pub const System = struct {
     fn ask(ctx: *anyopaque, what: s.window.Setting, i: usize) void {
         const d = of(ctx);
         d.wanted = .{ what, i };
+        d.asks += 1;
+    }
+    fn account(ctx: *anyopaque, what: s.window.Account) void {
+        const d = of(ctx);
+        d.about = what;
+        // The name is the window's.
+        if (what == .remove) {
+            @memcpy(d.name[0..what.remove.len], what.remove);
+            d.about = .{ .remove = d.name[0..what.remove.len] };
+        }
         d.asks += 1;
     }
     pub fn key(d: *System, k: u32) void {
@@ -121,7 +139,7 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.sheet.lines.len == 2);
     try testing.expectEqual(@as(?u16, 240), d.win.sheet.lines[0].share);
     const b = d.win.pages.node.bounds;
-    d.click(b.x + 20, b.y + 10 + 8 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
+    d.click(b.x + 20, b.y + 10 + 9 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
     try expect(d.win.page == .about);
     try eq("0.10.0", d.value("Zigix version"));
     try eq("x86_64", d.value("Architecture"));
@@ -134,7 +152,89 @@ test "pages: by keys and by clicks, and what each says" {
     d.win.tick();
     try expect(d.win.sheet.lines.len == 0);
     d.key(sym.up);
+    try eq("Unavailable", d.value("Users"));
+    d.key(sym.up);
     try expect(d.win.sheet.lines.len == 0);
+}
+
+test "users: who there is, and what is asked for of the system" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.win.open(.users);
+    try testing.expectEqual(2, d.win.people.items.len);
+    try eq("anna  Anna Mu\u{f1}oz  (signed in)", d.win.people.items[0]);
+    try eq("bea", d.win.people.items[1]);
+    try testing.expectEqual(0, d.win.people.selected.?);
+    // By the keyboard: the list, then the three buttons.
+    for ([_]u32{ sym.tab, sym.tab, sym.@"return" }) |k| d.key(k);
+    try expect(d.about.? == .add and d.asks == 1);
+    // One at a time.
+    for ([_]u32{ sym.tab, sym.tab, sym.@"return" }) |k| d.key(k);
+    try testing.expectEqual(1, d.asks);
+    d.win.answered(.refused);
+    try expect(!d.win.ui.isOpen(d.win.dialog.widget()));
+    d.key(sym.@"return");
+    try expect(d.about.? == .password and d.asks == 2);
+    d.win.answered(.done);
+    try eq("Password changed", d.win.dialog.title);
+    d.key(sym.@"return");
+    try expect(!d.win.ui.isOpen(d.win.dialog.widget()));
+}
+
+test "users: removing asks first, says what goes, and is of who was asked about" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.win.open(.users);
+    const at = struct {
+        fn f(x: *System, i: usize) void {
+            const b = x.win.for_users[i].node.bounds;
+            x.click(b.x + 5, b.y + 5);
+        }
+    }.f;
+    // One's own: never.
+    at(&d, 1);
+    try eq("You are signed in to this account.", d.win.dialog.message);
+    d.key(sym.@"return");
+    try testing.expectEqual(0, d.asks);
+
+    d.win.people.select(&d.win.ui, 1);
+    _ = d.win.turn();
+    at(&d, 1);
+    try eq("Remove bea?", d.win.sure.title);
+    try eq("The home folder and all files in it are deleted.", d.win.sure.message);
+    // Enter is no.
+    d.key(sym.@"return");
+    try expect(d.asks == 0 and !d.win.ui.isOpen(d.win.sure.widget()));
+    at(&d, 1);
+    // Another account comes before it in the list meanwhile.
+    d.facts.users = &.{ .{ .name = "anna", .own = true }, .{ .name = "ari" }, .{ .name = "bea" } };
+    d.win.tick();
+    for ([_]u32{ sym.tab, sym.@"return" }) |k| d.key(k);
+    try testing.expectEqual(1, d.asks);
+    try eq("bea", d.about.?.remove);
+    try testing.expectEqual(2, d.win.people.selected.?);
+    d.win.answered(.in_use);
+    try eq("Account not removed", d.win.dialog.title);
+    try eq("It is signed in, or one of its programs runs.", d.win.dialog.message);
+    d.key(sym.@"return");
+    // Gone: nobody is selected, and nobody is removed.
+    d.facts.users = &.{.{ .name = "anna", .own = true }};
+    d.win.tick();
+    try testing.expectEqual(null, d.win.people.selected);
+    at(&d, 1);
+    try testing.expectEqual(1, d.asks);
+    d.facts.users = null;
+    d.win.tick();
+    at(&d, 1);
+    try testing.expectEqual(1, d.asks);
+    for ([_]struct { s.window.Account, []const u8 }{ .{ .add, "Account not created" }, .{ .password, "Password not changed" } }) |c| {
+        at(&d, if (c[0] == .add) 0 else 2);
+        d.win.answered(.failed);
+        try eq(c[1], d.win.dialog.title);
+        d.key(sym.@"return");
+    }
 }
 
 test "appearance: what there is, as the file has it, and each choice is its own line there" {

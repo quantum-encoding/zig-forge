@@ -23,6 +23,8 @@ pub const Card = struct {
     mask: ?info.Address = null,
 };
 pub const Room = struct { total: u64, free: u64 };
+/// A person's account. `own`: whose session this is.
+pub const User = struct { name: []const u8, full_name: []const u8 = "", own: bool = false };
 
 /// What the host found, each as the system has it. Empty: it could not be read.
 pub const Facts = struct {
@@ -39,6 +41,8 @@ pub const Facts = struct {
     routes: []const u8 = "",
     name_servers: []const u8 = "",
     screen: []const u8 = "",
+    /// Null: the system does not say.
+    users: ?[]const User = null,
     /// Whether there is a program that makes the device sounds.
     sounds: bool = true,
     /// What the machine's time zone and keyboard are called now, each as in the host's list if it is there.
@@ -51,6 +55,14 @@ pub const Facts = struct {
 
 /// What the machine has for all its users.
 pub const Setting = enum { zone, keyboard };
+/// What can be asked for about accounts. It takes a password, on a screen of the system's.
+pub const Account = union(enum) {
+    add,
+    /// The user's own.
+    password,
+    /// By name; the home folder goes with it.
+    remove: []const u8,
+};
 pub const Answer = union(enum) {
     done,
     /// By whoever was asked for the password.
@@ -59,6 +71,8 @@ pub const Answer = union(enum) {
     /// For so many seconds at the most.
     busy: u32,
     no_password,
+    /// The account that is to go has somebody in it, or a program that runs.
+    in_use,
     unavailable,
 };
 
@@ -78,11 +92,13 @@ pub const Host = struct {
         save: *const fn (*anyopaque, text: []const u8) Fault!void,
         /// Ask for the setting at `i` of its list. `answered` is called with what became of it, once.
         ask: *const fn (*anyopaque, what: Setting, i: usize) void,
+        /// The same for an account.
+        account: *const fn (*anyopaque, what: Account) void,
     };
 };
 
-pub const Page = enum { time, zone, keyboard, display, appearance, sound, network, disks, about };
-const titles = [_][]const u8{ "Date and time", "Time zone", "Keyboard", "Display", "Appearance", "Sound", "Network", "Disks", "About" };
+pub const Page = enum { time, zone, keyboard, display, appearance, sound, network, disks, users, about };
+const titles = [_][]const u8{ "Date and time", "Time zone", "Keyboard", "Display", "Appearance", "Sound", "Network", "Disks", "Users", "About" };
 
 /// What there is to choose from, as the user reads it, each in the order of its own list.
 const bar_names = names_: {
@@ -121,7 +137,19 @@ pub const Window = struct {
     picks: [2]w.List = .{ .{ .items = &.{} }, .{ .items = &.{} } },
     changes: [2]w.Button = .{ .{ .label = "Change time zone", .primary = true }, .{ .label = "Change keyboard", .primary = true } },
     /// Asked for, and no answer yet.
-    asked: ?Setting = null,
+    asked: ?union(enum) { setting: Setting, account: std.meta.Tag(Account) } = null,
+    people: w.List = .{ .items = &.{} },
+    /// Who is selected, by name: the list is made anew at each look.
+    wanted: [64]u8 = undefined,
+    wanted_len: usize = 0,
+    for_users: [3]w.Button = .{ .{ .label = "Add account" }, .{ .label = "Remove account" }, .{ .label = "Change my password" } },
+    user_kids: [3]zui.Widget = undefined,
+    user_row: w.Box = .{ .dir = .horizontal, .constraints = &.{ .{ .flex = 1 }, .{ .flex = 1 }, .{ .flex = 1 } } },
+    sure: w.Dialog = .{ .title = "", .message = "The home folder and all files in it are deleted.", .buttons = &.{ "Cancel", "Remove" } },
+    sure_title: [96]u8 = undefined,
+    /// Whom it is about, whatever the list has by the time of the answer.
+    going: [64]u8 = undefined,
+    going_len: usize = 0,
     words: [32]u8 = undefined,
     /// The one of the open page's list that the page says is the new one.
     told: ?usize = null,
@@ -142,6 +170,12 @@ pub const Window = struct {
         self.picks[1].items = host.keyboards;
         self.changes[0].on_click = .{ .ctx = self, .f = zoneAsked };
         self.changes[1].on_click = .{ .ctx = self, .f = keyboardAsked };
+        for (&self.for_users, &self.user_kids, [_]*const fn (?*anyopaque, *zui.Ui, usize) void{ addAsked, removeAsked, passwordAsked }) |*b, *k, f| {
+            b.on_click = .{ .ctx = self, .f = f };
+            k.* = b.widget();
+        }
+        self.user_row.kids = &self.user_kids;
+        self.sure.on_result = .{ .ctx = self, .f = removeSure };
         self.body_kids = .{ self.title.widget(), self.sheet.widget(), self.clock.widget(), undefined };
         self.body.kids = self.body_kids[0..3];
         self.kids = .{ self.pages.widget(), self.body.widget() };
@@ -152,6 +186,9 @@ pub const Window = struct {
         for ([_]*Choice{ &self.sounds, &self.scale, &self.bar, &self.theme }) |c| c.node.ui = &self.ui;
         for (&self.picks) |*p| p.node.ui = &self.ui;
         for (&self.changes) |*b| b.node.ui = &self.ui;
+        for (&self.for_users) |*b| b.node.ui = &self.ui;
+        self.people.node.ui = &self.ui;
+        self.user_row.node.ui = &self.ui;
         self.look();
         self.open(.time);
         self.ui.setFocus(self.pages.widget());
@@ -180,6 +217,10 @@ pub const Window = struct {
                 break :blk &self.body_kids;
             },
             .sound => if (self.facts.sounds) self.with(self.sounds.widget()) else self.body_kids[0..2],
+            .users => blk: {
+                self.body_kids[2..4].* = .{ self.people.widget(), self.user_row.widget() };
+                break :blk &self.body_kids;
+            },
             .network, .disks, .about => self.body_kids[0..2],
         };
         // Not with a control of another page: it would take the keys unseen.
@@ -237,6 +278,7 @@ pub const Window = struct {
     pub fn turn(self: *Window) bool {
         const at = self.pages.selected orelse 0;
         if (at == @backingInt(self.page)) {
+            if (self.page == .users) self.want();
             const what = self.setting() orelse return false;
             if (self.told == self.picks[@backingInt(what)].selected) return false;
             self.show();
@@ -254,9 +296,15 @@ pub const Window = struct {
 
     fn look(self: *Window) void {
         var fresh: std.heap.ArenaAllocator = .init(self.allocator);
+        // By the list that is shown.
+        self.want();
         self.facts = self.host.vt.look(self.host.ctx, fresh.allocator());
         // They are in what goes now.
         self.sheet.lines = &.{};
+        self.list(fresh.allocator()) catch {
+            self.people.items = &.{};
+            self.people.selected = null;
+        };
         self.seen.deinit();
         self.seen = fresh;
         self.clock.set(@backingInt(prefs.clock(self.facts.prefs orelse "")));
@@ -280,12 +328,13 @@ pub const Window = struct {
             .sound => if (!self.facts.sounds) self.put(&lines, "Device sounds", "Not installed", .{}),
             .network => self.networkPage(&lines),
             .disks => self.disksPage(&lines),
+            .users => if (self.facts.users == null) self.put(&lines, "Users", "Unavailable", .{}),
             .about => self.aboutPage(&lines),
         }) catch {};
         self.sheet.set(lines.items);
         // The list has what the others leave, in a window of any height.
         self.body.constraints = &.{};
-        if (self.setting() != null) {
+        if (self.setting() != null or self.page == .users) {
             for (self.body.kids, &self.heights) |k, *h| h.* = .{ .fixed = k.measure(&self.ui).h };
             self.heights[2] = .{ .flex = 1 };
             self.body.constraints = &self.heights;
@@ -426,8 +475,71 @@ pub const Window = struct {
         const p = &self.picks[@backingInt(what)];
         const i = p.selected orelse return;
         if (std.mem.eql(u8, p.items[i], self.current(what))) return;
-        self.asked = what;
+        self.asked = .{ .setting = what };
         self.host.vt.ask(self.host.ctx, what, i);
+    }
+
+    /// Remember who is selected.
+    fn want(self: *Window) void {
+        const all = self.facts.users orelse return;
+        const i = self.people.selected orelse return;
+        // The list is as the facts have it.
+        if (i >= all.len or all[i].name.len > self.wanted.len) return;
+        @memcpy(self.wanted[0..all[i].name.len], all[i].name);
+        self.wanted_len = all[i].name.len;
+    }
+
+    fn list(self: *Window, a: std.mem.Allocator) !void {
+        const all = self.facts.users orelse &.{};
+        const items = try a.alloc([]const u8, all.len);
+        var at: ?usize = null;
+        for (all, items, 0..) |u, *item, i| {
+            var b1: [names.max_shown]u8 = undefined;
+            var b2: [names.max_shown]u8 = undefined;
+            const more = names.safe(&b2, u.full_name);
+            item.* = try std.fmt.allocPrint(a, "{s}{s}{s}{s}", .{ names.safe(&b1, u.name), if (more.len == 0) "" else "  ", more, if (u.own) "  (signed in)" else "" });
+            if (std.mem.eql(u8, u.name, self.wanted[0..self.wanted_len]) or at == null and self.wanted_len == 0 and u.own) at = i;
+        }
+        self.people.items = items;
+        self.people.selected = at;
+        self.people.top = @min(self.people.top, all.len -| 1);
+        self.people.node.invalidate();
+    }
+
+    fn addAsked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).askAccount(.add);
+    }
+    fn passwordAsked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).askAccount(.password);
+    }
+    /// It asks first; so does the system, with the password.
+    fn removeAsked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        const self = of(ctx.?);
+        if (self.asked != null) return;
+        const u = (self.facts.users orelse return)[self.people.selected orelse return];
+        if (u.own) return self.tell("Account not removed", "You are signed in to this account.");
+        if (u.name.len > self.going.len) return;
+        @memcpy(self.going[0..u.name.len], u.name);
+        self.going_len = u.name.len;
+        var b: [names.max_shown]u8 = undefined;
+        self.sure.title = std.fmt.bufPrint(&self.sure_title, "Remove {s}?", .{names.safe(&b, u.name)}) catch "Remove this account?";
+        self.sure.open(&self.ui);
+    }
+    fn removeSure(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
+        const self = of(ctx.?);
+        if (button == 1) self.askAccount(.{ .remove = self.going[0..self.going_len] });
+    }
+
+    fn askAccount(self: *Window, what: Account) void {
+        if (self.asked != null) return;
+        self.asked = .{ .account = std.meta.activeTag(what) };
+        self.host.vt.account(self.host.ctx, what);
+    }
+
+    fn tell(self: *Window, title: []const u8, message: []const u8) void {
+        self.dialog.title = title;
+        self.dialog.message = message;
+        self.dialog.open(&self.ui);
     }
 
     /// What became of the change that was asked for.
@@ -436,14 +548,25 @@ pub const Window = struct {
         self.asked = null;
         self.tick();
         // After a no the one that was wanted stays selected.
-        if (a == .done) {
-            self.pick(what);
-            self.show();
-            self.reveal();
-        }
+        if (a == .done) switch (what) {
+            .setting => |x| {
+                self.pick(x);
+                self.show();
+                self.reveal();
+            },
+            // It can be seen in the list.
+            .account => |x| if (x == .password) return self.tell("Password changed", "It counts from the next login on."),
+        };
         self.dialog.title = switch (what) {
-            .zone => "Time zone not changed",
-            .keyboard => "Keyboard not changed",
+            .setting => |x| switch (x) {
+                .zone => "Time zone not changed",
+                .keyboard => "Keyboard not changed",
+            },
+            .account => |x| switch (x) {
+                .add => "Account not created",
+                .password => "Password not changed",
+                .remove => "Account not removed",
+            },
         };
         self.dialog.message = switch (a) {
             // Whoever said no knows it.
@@ -451,6 +574,7 @@ pub const Window = struct {
             .failed => "The change could not be saved.",
             .busy => |s| std.fmt.bufPrint(&self.words, "Retry in {d} s.", .{s}) catch unreachable,
             .no_password => "No administrator password is set.",
+            .in_use => "It is signed in, or one of its programs runs.",
             .unavailable => "The settings service is not running.",
         };
         self.dialog.open(&self.ui);
