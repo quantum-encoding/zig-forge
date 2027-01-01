@@ -154,7 +154,7 @@ pub const Window = struct {
     /// The panel's own window: along the bottom edge, over all others, with nothing drawn
     /// around it.
     dock: ?p.PanelDock = null,
-    /// Where in it the bar is, in its own pixels; null: all of it. `next_shape` until the commit.
+    /// Where in it there is something, in its own pixels; null: all of it. `next_shape` until the commit.
     shape: ?Rect = null,
     next_shape: ?p.PanelShape = null,
     /// What the panel calls it.
@@ -185,11 +185,16 @@ pub const Window = struct {
         const d = w.dock orelse return false;
         return w.shown() and w.h > d.reserve;
     }
-    /// What of its content there is to see and to click: all, but for a bar that says it is smaller.
+    /// What of its content there is to see: all, but for a bar that says it is smaller. A click beside that is none
+    /// of its, unless it is risen.
     fn seen(w: *const Window) Rect {
         const all = w.content();
         const s = w.shape orelse return all;
-        return if (w.risen()) all else s.translate(w.x, w.y).intersect(all);
+        return s.translate(w.x, w.y).intersect(all);
+    }
+    /// Where a click is its content's: all there is to see, and with a menu of the panel's open all of its window.
+    pub fn taken(w: *const Window) Rect {
+        return if (w.risen()) w.content() else w.seen();
     }
     /// Its program is of a version that can say what it shows (`Compositor.describe`).
     pub fn tells(w: *const Window) bool {

@@ -90,6 +90,15 @@ pub fn writeFile(path: []const u8, bytes: []const u8) !void {
 /// Render every scene and compare with the manifest, or (`update`) rewrite `dir`'s PNGs and
 /// manifest. Prints `golden NAME differs` for each mismatch, then fails.
 pub fn check(allocator: std.mem.Allocator, scenes: []const Scene, manifest: []const u8, update: bool, dir: []const u8) !void {
+    return checkIn(allocator, scenes, manifest, update, dir, "manifest.txt", true);
+}
+
+/// The same by hashes alone, in `file`: for pictures too large to keep, of what others show small.
+pub fn checkHashes(allocator: std.mem.Allocator, scenes: []const Scene, manifest: []const u8, update: bool, dir: []const u8, file: []const u8) !void {
+    return checkIn(allocator, scenes, manifest, update, dir, file, false);
+}
+
+fn checkIn(allocator: std.mem.Allocator, scenes: []const Scene, manifest: []const u8, update: bool, dir: []const u8, file: []const u8, pictures: bool) !void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(allocator);
     var failures: usize = 0;
@@ -99,10 +108,12 @@ pub fn check(allocator: std.mem.Allocator, scenes: []const Scene, manifest: []co
         try sc.render(allocator, s);
         const hex = hexDigest(pixelHash(s));
         if (update) {
-            const bytes = try encodePng(allocator, s);
-            defer allocator.free(bytes);
-            var path: [512]u8 = undefined;
-            try writeFile(try std.fmt.bufPrint(&path, "{s}/{s}.png", .{ dir, sc.name }), bytes);
+            if (pictures) {
+                const bytes = try encodePng(allocator, s);
+                defer allocator.free(bytes);
+                var path: [512]u8 = undefined;
+                try writeFile(try std.fmt.bufPrint(&path, "{s}/{s}.png", .{ dir, sc.name }), bytes);
+            }
             var line: [256]u8 = undefined;
             try out.appendSlice(allocator, try std.fmt.bufPrint(&line, "{s} {d}x{d} {s}\n", .{ sc.name, sc.width, sc.height, &hex }));
             continue;
@@ -119,7 +130,7 @@ pub fn check(allocator: std.mem.Allocator, scenes: []const Scene, manifest: []co
     }
     if (update) {
         var path: [512]u8 = undefined;
-        try writeFile(try std.fmt.bufPrint(&path, "{s}/manifest.txt", .{dir}), out.items);
+        try writeFile(try std.fmt.bufPrint(&path, "{s}/{s}", .{ dir, file }), out.items);
         return;
     }
     if (failures != 0) return error.GoldenMismatch;

@@ -13,6 +13,11 @@ tested on the host against a device that keeps the host's copy of each buffer.
 compares pixels exactly. Neither side makes the picture the other is checked with. The demo
 programs are therefore library code that both run.
 
+**The pictures are kept over one colour, and checked with the light as well.** A soft light with its pattern does not
+compress: thirty screens of it are 14 MB. The PNGs in `goldens/` have the ground that zcomp uses without memory for the
+light, and two small ones show the light alone. `goldens/shown.txt` has the hashes, and no pictures, of the same frames as
+a display shows them, light and all: that is what the guest's display is compared with.
+
 **Decorations are the compositor's.** The protocol gives a client no way to move or resize its
 window, and a client that drew its own title bar could draw a false one.
 
@@ -76,3 +81,16 @@ one file and a line in the list in `bar/style.zig`.
 
 **A program's name is its own word.** The panel groups windows by what each client called itself. A program can
 say it is another and get that one's icon, as it can take its title; nothing but the icon follows from it.
+
+**The dock keeps its height free of other windows.** It could float over a maximised window, but it would cover that
+window's last rows: a terminal's prompt, a program's status line and buttons, which nothing can scroll into sight. Hiding
+the dock until the pointer comes to the edge would give the rows back at the price of a bar that is not seen. So a
+maximised window ends above the dock; who wants the 52 pixels more has the taskbar. A window that is moved there by hand
+lies under the dock and can be seen and clicked beside it.
+
+**The theme is told by name.** The compositor has the setting, and one event reaches every program that is open. It
+carries a name and no colours: a list of colours on the wire would have to grow with every new use of one, and a program
+of another version would have to guess.
+
+**The window in use has the wider line, and no window moves for it.** The border has the room of the wider line always;
+the thinner one is drawn against the content, and the background shows outside of it.

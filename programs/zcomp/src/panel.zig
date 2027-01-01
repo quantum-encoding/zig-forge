@@ -86,11 +86,14 @@ pub const Panel = struct {
         self.next_style = if (style == self.bar.style and !self.changing) null else style;
     }
 
-    /// Where the bar is, if that is not all of its window.
+    /// Where the bar is, and its menu, if that is not all of its window: a dock's has much that is empty.
     fn shape(ctx: *anyopaque) ?Rect {
         const self: *Panel = @ptrCast(@alignCast(ctx));
         const g = self.bar.places.ground;
-        return if (g.eql(self.bar.strip()) or g.isEmpty()) null else g;
+        if (g.w == self.bar.node.bounds.w or g.isEmpty()) return null;
+        const top = self.ui.top() orelse return g;
+        // A question darkens all there is.
+        return if (top.eql(self.menu.widget())) g.unionBounds(self.menu.node.ink()).intersect(self.ui.bounds()) else null;
     }
 
     /// Something in the model is another: it may need more room than it had.

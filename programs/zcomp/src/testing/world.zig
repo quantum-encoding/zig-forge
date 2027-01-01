@@ -253,7 +253,17 @@ pub const Setup = struct {
     kiosk: bool = false,
     /// By its name. Without one the grey theme, whose sizes the rules' tests count with.
     theme: []const u8 = "",
+    /// One colour in place of the theme's light, for pictures that are small to keep.
+    plain: bool = false,
 };
+
+/// `theme` with the ground that there is without memory for the light.
+pub fn plain(theme: zcomp.Theme) zcomp.Theme {
+    var t = theme;
+    t.background.colors[0] = t.background.colors[t.background.n / 2];
+    t.background.n = 1;
+    return t;
+}
 
 /// A program using the client library, over the same in-memory socket.
 pub const Program = struct {
@@ -318,6 +328,7 @@ pub const World = struct {
     pub fn init(w: *World, s: Setup) !void {
         w.* = .{ .mem = try zcomp.backend.Memory.init(alloc, s.w, s.h), .comp = undefined };
         var theme = if (zui.theme.named(s.theme)) |t| try zcomp.Theme.of(alloc, t) else try zcomp.Theme.zinc(alloc);
+        if (s.plain) theme = plain(theme);
         theme.scale = s.scale;
         w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .theme_name = s.theme, .limits = s.limits, .kiosk = s.kiosk });
     }

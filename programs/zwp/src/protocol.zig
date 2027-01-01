@@ -185,9 +185,9 @@ pub const ClipboardRequest = struct { serial: u32, mime: []const u8 };
 /// other windows are kept off, and `height` in all, 0 for the whole output. While it is higher
 /// than its reserve (a menu is open) it has the keyboard and every click. Answered with a `configure`.
 pub const PanelDock = struct { reserve: u32, height: u32 };
-/// Where in the panel's window the bar is, in its pixels: what lies beside it is see-through, and a
-/// click there is for the windows below. All of it if `width` or `height` is 0. It holds from the next
-/// commit on, and not while the window is higher than its reserve.
+/// Where in the panel's window there is something, in its pixels: what lies beside it is see-through and need
+/// not be drawn, and a click there is for the windows below, unless the window is higher than its reserve. All of
+/// it if `width` or `height` is 0. It holds from the next commit on.
 pub const PanelShape = struct { x: u32, y: u32, width: u32, height: u32 };
 /// Bring forward the window `panel_window` called `window`. `serial` is that of a recent input
 /// event the panel received.

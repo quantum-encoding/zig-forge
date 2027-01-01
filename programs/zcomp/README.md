@@ -13,6 +13,7 @@ of `zig build test`) generates their code for x86_64- and aarch64-freestanding.
 zig build test                          # unit, rule, property and golden tests + freestanding check
 zig build test -Doptimize=ReleaseSafe   # the same; slower to build, much faster to run
 zig build test -Dupdate-goldens=true && python3 -I tools/pack_goldens.py   # then look at the PNGs
+zig build bench -Doptimize=ReleaseFast  # a dragged window, a window drawn whole, the menu
 python3 -I tools/mutate.py ~/.local/zig-0.17.0-p1/zig <empty dir>          # mutation tests
 ```
 
@@ -36,7 +37,7 @@ theme; the demos' widgets) by path.
 Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
 configure, buffer and frame rules) `zcomp_demo` (`demo.zig`: the exit test's two
 programs) `zcomp_login` (`login.zig`: the login screen, and the question before a setting of the machine is changed) and `zcomp_panel` (`panel.zig`: the bar of a
-session, with a menu, a button for each window and the clock). The last two show and ask, and
+session, with a menu, programs, windows and the clock; `bar/` has what is in it and the styles that draw it). The last two show and ask, and
 the program that runs them decides.
 
 ## Driving it
@@ -80,6 +81,12 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
   is, and it brings a window forward only with the serial of a click. While it is higher than its
   own height (a menu is open) it has the keyboard and every click, also those beside its window, and
   the window below gets the keyboard back. Each `panel_dock` is answered with a size.
+- A bar that does not reach from edge to edge says where it is in its window (`panel_shape`): beside it nothing is
+  drawn and clicks go to the windows below. What is maximised or in a half of the screen follows the panel's reserve.
+- `setTheme` changes frames and background, and tells every client the theme's name; a client that starts is told after
+  `welcome`. One of a version before 7 is not told.
+- The background is drawn once for each size of the output and copied from there. A frame is painted from the topmost
+  window that hides what is below it, in each part by itself, so a dragged window costs its frame and what it uncovers.
 - For its menu the bar is only as high as the menu needs, and the menu is in the first frame of that
   height. The memory of both heights is kept: opening the menu again takes none.
 - The program the panel says it started (`panel_launch`) gets the keyboard as its window opens:

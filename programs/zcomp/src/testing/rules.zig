@@ -2317,6 +2317,8 @@ test "panel: beside a bar that is smaller than its window, clicks are for what i
     const below = t.a.win(1);
     below.x = 0;
     below.y = 480 - 60;
+    // Put there by hand: nothing says that it was elsewhere.
+    t.w.comp.outputResized();
     try t.click(t.b);
     // Blue all over, so that what is drawn beside the bar would show.
     const f = try t.panel.createBuffer(900, 640, bar, .argb8888);

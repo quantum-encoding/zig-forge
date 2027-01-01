@@ -178,8 +178,8 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
   chooses another, so that one process reads the setting and every program follows. It is a name and
   no list of colours: the toolkit has those, and a program that draws by itself may read it its own way.
   `panel_program {window, name}` says what the client of a window calls itself, for an icon.
-  `panel_shape {x, y, width, height}` says where the bar is in the panel's window, for one that does not
-  reach from edge to edge: beside it clicks go to the windows below.
+  `panel_shape {x, y, width, height}` says where there is something in the panel's window, for a bar that
+  does not reach from edge to edge: beside it nothing is drawn, and clicks go to the windows below.
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

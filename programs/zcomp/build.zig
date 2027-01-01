@@ -54,6 +54,13 @@ pub fn build(b: *std.Build) void {
     if (update_goldens) run_suite.has_side_effects = true;
     test_step.dependOn(&run_suite.step);
 
+    const bench_mod = b.createModule(.{ .root_source_file = b.path("src/testing/bench.zig"), .target = target, .optimize = optimize, .link_libc = true });
+    deps.wire(bench_mod);
+    for (suite_mod.import_table.keys(), suite_mod.import_table.values()) |name, m| if (bench_mod.import_table.get(name) == null) bench_mod.addImport(name, m);
+    const bench = b.addRunArtifact(b.addTest(.{ .root_module = bench_mod }));
+    bench.has_side_effects = true;
+    b.step("bench", "Time a dragged window, a window drawn whole, and the menu (with -Doptimize=ReleaseFast)").dependOn(&bench.step);
+
     const fs_step = freestandingCheck(b);
     if (!quick) test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);
@@ -96,10 +103,12 @@ const Deps = struct {
 fn goldenFiles(b: *std.Build) *std.Build.Module {
     const wf = b.addWriteFiles();
     _ = wf.addCopyFile(b.path("goldens/manifest.txt"), "manifest.txt");
+    _ = wf.addCopyFile(b.path("goldens/shown.txt"), "shown.txt");
     _ = wf.addCopyFile(b.path("goldens/session.txt"), "session.txt");
     _ = wf.addCopyFile(b.path("goldens/login.txt"), "login.txt");
     const root = wf.add("goldens.zig",
         \\pub const manifest = @embedFile("manifest.txt");
+        \\pub const shown = @embedFile("shown.txt");
         \\pub const session = @embedFile("session.txt");
         \\pub const login = @embedFile("login.txt");
         \\

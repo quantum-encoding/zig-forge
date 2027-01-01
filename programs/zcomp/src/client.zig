@@ -61,8 +61,8 @@ pub const Options = struct {
     /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
     /// and close it. The descriptor is the callee's.
     on_copy: ?*const fn (*anyopaque, zwp.Fd) void = null,
-    /// Of the panel's window, the part that is the bar, in logical pixels; the rest of it is see-through, and a click
-    /// there is for the windows below. Null: all of it. Asked before each frame.
+    /// Of the panel's window, the part that has something in it, in logical pixels; the rest of it is see-through, and
+    /// while no menu is open a click there is for the windows below. Null: all of it. Asked before each frame.
     shape: ?*const fn (*anyopaque) ?zr.Rect = null,
     /// The window has the size zcomp gave it.
     on_size: ?*const fn (*anyopaque) void = null,

@@ -42,8 +42,8 @@ const Player = struct {
     keyboard: input.Decoder = .{},
     scale: u32,
 
-    fn init(s: *Player, scale: u16, kiosk: bool) !void {
-        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name });
+    fn init(s: *Player, scale: u16, kiosk: bool, plain: bool) !void {
+        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name, .plain = plain });
         s.scale = scale;
         s.tablet = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } };
         s.keyboard = .{};
@@ -140,8 +140,8 @@ const Session = struct {
     notes: demo.Notes,
     counter: demo.Counter,
 
-    fn init(s: *Session, scale: u16) !void {
-        try s.p.init(scale, false);
+    fn init(s: *Session, scale: u16, plain: bool) !void {
+        try s.p.init(scale, false, plain);
         try s.notes.init(testing.allocator);
         try s.counter.init(testing.allocator);
         _ = try s.p.w.launch(&s.notes.ui, s.notes.options(), &s.notes.quit);
@@ -173,20 +173,21 @@ const Login = struct {
     has_counter: bool = false,
     in_session: bool = false,
     scale: u16,
+    plain: bool,
     asked: usize = 0,
     ok: bool = false,
     never: bool = false,
     done: bool = false,
 
     fn toGreeter(l: *Login) !void {
-        try l.p.init(l.scale, true);
+        try l.p.init(l.scale, true, l.plain);
         try l.greeter.init(testing.allocator, l, submitted);
         _ = try l.p.w.launch(&l.greeter.ui, l.greeter.options(), &l.never);
         l.in_session = false;
     }
 
     fn toSession(l: *Login) !void {
-        try l.p.init(l.scale, false);
+        try l.p.init(l.scale, false, l.plain);
         try l.panel.init(testing.allocator, &launchers, bar.styles.default);
         l.panel.setClock("09:41");
         l.done = false;
@@ -295,7 +296,27 @@ const Shots = struct {
     }
 };
 
-var taken: [2]Shots = .{ .{}, .{} };
+/// At each scale; and the last at scale 1 as a display shows it, with the theme's light behind it all.
+var taken: [3]Shots = .{ .{}, .{}, .{} };
+const shown = 2;
+
+fn take(which: usize, scale: u16, plain: bool) !void {
+    var s: Session = undefined;
+    try s.init(scale, plain);
+    defer s.deinit();
+    try s.play(&taken[which], Shots.keep);
+    try testing.expectEqual(@as(usize, shots), taken[which].n);
+    var l: Login = .{ .scale = scale, .plain = plain };
+    try l.toGreeter();
+    defer l.end();
+    try l.play(&taken[which], Shots.keep);
+    try testing.expectEqual(@as(usize, shots + login_shots), taken[which].n);
+}
+
+/// The frame's name in the manifests.
+fn nameOf(buf: *[64]u8, which: usize, i: usize, scale: u16) ![]const u8 {
+    return if (i < shots) std.fmt.bufPrint(buf, "session-{s}@{d}x", .{ taken[which].names[i], scale }) else std.fmt.bufPrint(buf, "login-{s}@{d}x", .{ taken[which].names[i], scale });
+}
 
 fn frameScene(comptime which: usize, comptime i: usize) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -314,7 +335,7 @@ fn chromeScene(comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) an
 fn chromeIn(comptime name: []const u8, comptime scale: u16) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
-            var theme = if (zui.theme.named(name)) |t| try zcomp.Theme.of(a, t) else try zcomp.Theme.zinc(a);
+            var theme = if (zui.theme.named(name)) |t| world.plain(try zcomp.Theme.of(a, t)) else try zcomp.Theme.zinc(a);
             theme.scale = scale;
             var c = try zcomp.chrome.Chrome.init(a, theme, false);
             defer c.deinit();
@@ -344,10 +365,10 @@ fn deskScene(comptime style: []const u8, comptime theme: []const u8, comptime me
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
             var d: @import("looks.zig").Desk = undefined;
-            try d.init(bar.styles.default, .{ .w = s.width, .h = s.height, .theme = zui.theme.default.name });
+            try d.init(bar.styles.default, .{ .w = s.width, .h = s.height, .theme = zui.theme.default.name, .plain = true });
             defer d.deinit();
             d.panel.setStyle(bar.styles.named(style));
-            d.w.comp.setTheme(try zui.Theme.of(a, zui.theme.named(theme).?), theme);
+            d.w.comp.setTheme(world.plain(try zui.Theme.of(a, zui.theme.named(theme).?)), theme);
             try d.w.run();
             if (menu) {
                 try d.w.tap(zcomp.keymap.key.left_meta);
@@ -355,6 +376,53 @@ fn deskScene(comptime style: []const u8, comptime theme: []const u8, comptime me
             }
             try d.w.expectWhole();
             d.w.comp.paintReference(s);
+        }
+    }.render;
+}
+
+/// The start of a session on the screen that a machine without a display driver has. `light`: as it is shown there,
+/// but for the clock and the pointer, which the kernel draws into the picture: black squares where the test has them.
+fn smallScene(comptime what: enum { session, menu, app }, comptime light: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            var w: World = undefined;
+            try w.init(.{ .w = s.width, .h = s.height, .theme = zui.theme.default.name, .plain = !light });
+            defer w.deinit();
+            var panel: Panel = undefined;
+            try panel.init(a, &launchers, bar.styles.default);
+            defer panel.deinit();
+            panel.setClock("09:41");
+            const never = false;
+            _ = try w.launchWith(&panel.ui, panel.options(), &never, .{ .ctx = &panel, .f = Login.panelStep });
+            var notes: demo.Notes = undefined;
+            try notes.init(a);
+            defer notes.deinit();
+            switch (what) {
+                .session => {},
+                .menu => try w.tap(zcomp.keymap.key.left_meta),
+                .app => _ = try w.launch(&notes.ui, notes.options(), &notes.quit),
+            }
+            try w.run();
+            w.comp.paintReference(s);
+            if (!light) return;
+            const clock = panel.bar.places.clock;
+            const pointer: [2]i32 = switch (what) {
+                .session => .{ 400, 300 },
+                .menu => .{ 225, 548 },
+                .app => .{ 229, 387 },
+            };
+            const cv = zr.Canvas.init(s);
+            cv.fillSrc(zr.Rect.init(@intCast(panel.bar.places.ground.right() - 88), 524, 70, 48), zr.color.rgb(0));
+            cv.fillSrc(zr.Rect.init(pointer[0] - 63, pointer[1] - 63, 127, 127), zr.color.rgb(0));
+            try testing.expect(s.get(@intCast(clock.x), 548) == zr.color.rgb(0) and s.get(@intCast(clock.right() - 1), 548) == zr.color.rgb(0));
+        }
+    }.render;
+}
+
+fn lightScene(comptime theme: []const u8) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return struct {
+        fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+            zcomp.background.draw(s, (try zui.Theme.of(a, zui.theme.named(theme).?)).background);
         }
     }.render;
 }
@@ -534,27 +602,18 @@ test "the login screen says the keyboard's layout, also while a password is type
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 15]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 20]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
         t.* = .{};
     };
     inline for (scales, 0..) |scale, which| {
-        var s: Session = undefined;
-        try s.init(scale);
-        defer s.deinit();
-        try s.play(&taken[which], Shots.keep);
-        try testing.expectEqual(@as(usize, shots), taken[which].n);
-        var l: Login = .{ .scale = scale };
-        try l.toGreeter();
-        defer l.end();
-        try l.play(&taken[which], Shots.keep);
-        try testing.expectEqual(@as(usize, shots + login_shots), taken[which].n);
+        try take(which, scale, true);
         inline for (0..shots + login_shots) |i| {
             const at = which * (shots + login_shots) + i;
             scenes[at] = .{
-                .name = try std.fmt.bufPrint(&names[at], if (i < shots) "session-{s}@{d}x" else "login-{s}@{d}x", .{ taken[which].names[i], scale }),
+                .name = try nameOf(&names[at], which, i, scale),
                 .width = taken[which].frames[i].width,
                 .height = taken[which].frames[i].height,
                 .render = frameScene(which, i),
@@ -567,7 +626,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 15 ..].* = .{
+    scenes[scenes.len - 20 ..].* = .{
         .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
         .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
         .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
@@ -577,6 +636,11 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .{ .name = "arrange-full@1x", .width = 640, .height = 400, .render = arrangeScene(.full) },
         .{ .name = "arrange-snap@1x", .width = 640, .height = 400, .render = arrangeScene(.snap) },
         .{ .name = "arrange-switch@1x", .width = 640, .height = 400, .render = arrangeScene(.@"switch") },
+        .{ .name = "background-dark@1x", .width = 320, .height = 200, .render = lightScene("dark") },
+        .{ .name = "background-light@1x", .width = 320, .height = 200, .render = lightScene("light") },
+        .{ .name = "fb-session@1x", .width = 800, .height = 600, .render = smallScene(.session, false) },
+        .{ .name = "fb-menu@1x", .width = 800, .height = 600, .render = smallScene(.menu, false) },
+        .{ .name = "fb-app@1x", .width = 800, .height = 600, .render = smallScene(.app, false) },
         .{ .name = "rescue@1x", .width = 360, .height = 270, .render = rescueScene(1, false) },
         .{ .name = "rescue@2x", .width = 720, .height = 540, .render = rescueScene(2, false) },
         .{ .name = "rescue-wrong@1x", .width = 360, .height = 270, .render = rescueScene(1, true) },
@@ -587,11 +651,33 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }
 
+test "goldens: the same frames as a display shows them, by their hashes" {
+    var scenes: [shots + login_shots + 3]harness.Scene = undefined;
+    var names: [shots + login_shots][64]u8 = undefined;
+    defer {
+        taken[shown].deinit();
+        taken[shown] = .{};
+    }
+    try take(shown, 1, false);
+    inline for (0..shots + login_shots) |i| scenes[i] = .{
+        .name = try nameOf(&names[i], shown, i, 1),
+        .width = taken[shown].frames[i].width,
+        .height = taken[shown].frames[i].height,
+        .render = frameScene(shown, i),
+    };
+    scenes[shots + login_shots ..].* = .{
+        .{ .name = "fb-session@1x", .width = 800, .height = 600, .render = smallScene(.session, true) },
+        .{ .name = "fb-menu@1x", .width = 800, .height = 600, .render = smallScene(.menu, true) },
+        .{ .name = "fb-app@1x", .width = 800, .height = 600, .render = smallScene(.app, true) },
+    };
+    try harness.checkHashes(testing.allocator, &scenes, goldens.shown, build_options.update_goldens, "goldens", "shown.txt");
+}
+
 fn ignore(_: void, _: []const u8, _: zr.Surface) anyerror!void {}
 
 test "the script does what the goldens show" {
     var s: Session = undefined;
-    try s.init(1);
+    try s.init(1, true);
     defer s.deinit();
     try s.play({}, ignore);
     // Two notes typed before the counter was clicked, one after.
