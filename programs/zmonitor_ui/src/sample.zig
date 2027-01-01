@@ -68,6 +68,8 @@ pub const Sample = struct {
     queue: ?u64 = null,
     /// Degrees Celsius.
     chipset: ?u64 = null,
+    /// What the processor takes, in whole watts.
+    watts: ?u64 = null,
     healths: []Health = &.{},
     cache: ?u64 = null,
     disks: ?[]proc.Disk = null,
@@ -112,6 +114,7 @@ pub const Sample = struct {
             if (std.mem.startsWith(u8, l, "at_ns ")) s.vitals_at = std.fmt.parseInt(u64, l[6..], 10) catch null;
             if (std.mem.startsWith(u8, l, "queue ")) s.queue = std.fmt.parseInt(u64, l[6..], 10) catch null;
             if (std.mem.startsWith(u8, l, "chipset.celsius ")) s.chipset = std.fmt.parseInt(u64, l[16..], 10) catch null;
+            if (std.mem.startsWith(u8, l, "package.watts ")) s.watts = std.fmt.parseInt(u64, l[14..], 10) catch null;
             if (std.mem.startsWith(u8, l, "disk.")) try s.addHealth(l[5..]);
             const n, const name, const v = proc.vital(l) orelse continue;
             const c = try s.coreAt(n) orelse continue;

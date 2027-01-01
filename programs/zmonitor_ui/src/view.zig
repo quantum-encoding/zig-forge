@@ -178,7 +178,7 @@ pub const View = struct {
                 one(&h, p.heat.last());
                 one(&h, self.megahertz());
                 one(&h, p.lock_wait_known);
-                one(&h, self.now.queue);
+                one(&h, .{ self.now.queue, self.now.watts });
                 one(&h, p.cpus.len);
             },
             .cpu => {
@@ -364,6 +364,10 @@ pub const View = struct {
         if (p.heat.last()) |d| if (line.y + 40 <= end) {
             line = line.translate(0, 20);
             write(q, line, std.fmt.bufPrint(&buf, "{d:.0} \u{b0}C", .{d}) catch "", t.font_size, t.ink2, .left);
+        };
+        if (self.now.watts) |v| if (line.y + 40 <= end) {
+            line = line.translate(0, 20);
+            write(q, line, std.fmt.bufPrint(&buf, "{d} W", .{v}) catch "", t.font_size, t.ink2, .left);
         };
         if (self.now.queue) |k| if (line.y + 40 <= end) {
             line = line.translate(0, 20);

@@ -139,6 +139,7 @@ fn total(b: *Buffer, r: Rect, s: *const State) void {
     }
     if (n > 0) w.print("   {d}.{d} GHz", .{ sum / n / 1_000_000, sum / n / 100_000 % 10 }) catch {};
     if (p.heat.last()) |d| w.print("   {d:.0} \u{b0}C", .{d}) catch {};
+    if (s.now.watts) |v| w.print("   {d} W", .{v}) catch {};
     if (s.now.queue) |q| w.print("   {d} waiting", .{q}) catch {};
     x += draw.write(b, x, r.y, r.right() -| x, w.buffered(), theme.text);
     if (!p.lock_wait_known) return;
@@ -247,7 +248,10 @@ fn heat(b: *Buffer, r: Rect, s: *const State) void {
         return;
     }
     var buf: [48]u8 = undefined;
-    const a = panel(b, r, "Temperature", if (s.past.heat.last()) |d| std.fmt.bufPrint(&buf, "hottest CPU {d:.0} \u{b0}C", .{d}) catch "" else "");
+    var w: std.Io.Writer = .fixed(&buf);
+    if (r.width >= 52) if (s.now.chipset) |d| w.print("chipset {d} \u{b0}C   ", .{d}) catch {};
+    if (s.past.heat.last()) |d| w.print("hottest CPU {d:.0} \u{b0}C", .{d}) catch {};
+    const a = panel(b, r, "Temperature", w.buffered());
     scaled(b, a, .{ .track = &s.past.heat, .ink = theme.first }, 20, 100, "100 \u{b0}C", "20 \u{b0}C");
 }
 

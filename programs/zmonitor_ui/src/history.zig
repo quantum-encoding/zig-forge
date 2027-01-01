@@ -228,12 +228,13 @@ const net = "Inter-|   Receive                                                | 
 test "how a disk is, by its name" {
     var then = try sampleOf("cpu 1 0 0 1\n", "", " 8 0 sda 10 0 100 5 20 0 200 9 0 30 14\n 8 16 sdb 10 0 100 5 20 0 200 9 0 30 14\n", "", 1);
     defer then.arena.deinit();
-    var now = try sampleOf("cpu 2 0 0 2\n", "chipset.celsius 52\ndisk.sda.celsius 41\ndisk.sda.worn 3\ndisk.sda.hours 9\ndisk.sda.errors 2\ndisk. 4\ndisk.sdb.celsius x\n", " 8 0 sda 10 0 100 5 20 0 200 9 0 30 14\n 8 16 sdb 10 0 100 5 20 0 200 9 0 30 14\n", "", 1001);
+    var now = try sampleOf("cpu 2 0 0 2\n", "package.watts 12\nchipset.celsius 52\ndisk.sda.celsius 41\ndisk.sda.worn 3\ndisk.sda.hours 9\ndisk.sda.errors 2\ndisk. 4\ndisk.sdb.celsius x\n", " 8 0 sda 10 0 100 5 20 0 200 9 0 30 14\n 8 16 sdb 10 0 100 5 20 0 200 9 0 30 14\n", "", 1001);
     defer now.arena.deinit();
     var p: Past = .{};
     defer p.deinit(testing.allocator);
     try p.add(testing.allocator, &now, &then);
     try testing.expectEqual(52, now.chipset.?);
+    try testing.expectEqual(12, now.watts.?);
     const d = p.disks.slice();
     try testing.expect(d[0].celsius.? == 41 and d[0].worn.? == 3 and d[0].failures.? == 2);
     try testing.expect(d[1].celsius == null and d[1].worn == null and d[1].failures == null);
