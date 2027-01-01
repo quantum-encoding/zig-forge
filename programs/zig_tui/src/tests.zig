@@ -18,6 +18,7 @@ test {
     _ = @import("agent/composer.zig");
     _ = @import("agent/view.zig");
     _ = @import("agent/app.zig");
+    _ = @import("agent/splash.zig");
     _ = @import("agent/fixtures.zig");
     _ = @import("agent/golden_test.zig");
     _ = @import("agent/ffi_test.zig");

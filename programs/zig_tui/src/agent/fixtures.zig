@@ -70,7 +70,7 @@ pub const wide_text =
     plain_usage ++ "\n" ++
     "{\"type\":\"done\",\"reason\":\"end_turn\"}\n";
 
-/// The turns `zig-tui --demo` plays, one per message, then from the start again.
+/// The turns `zigix_agent --demo` plays, one per message, then from the start again.
 pub fn demo(arena: std.mem.Allocator) ![]Turn {
     var turns: std.ArrayListUnmanaged(Turn) = .empty;
     try turns.append(arena, .{ .steps = try recording(arena, "thinking/events.jsonl") });

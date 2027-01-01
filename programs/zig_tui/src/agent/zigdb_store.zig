@@ -1,6 +1,6 @@
 //! The storage seam over zig_db (`programs/zig_db`): prompt history and the session index
 //! kept in a database file, so they survive between runs. Built with
-//! `-Dzig-db=<path to programs/zig_db>`; without it zig-tui uses `MemoryStore`.
+//! `-Dzig-db=<path to programs/zig_db>`; without it zigix_agent uses `MemoryStore`.
 //!
 //! Keys (user namespace): `h` + 8-byte big-endian sequence -> the prompt text;
 //! `s` + session id -> the session's index entry as compact JSON with a recency sequence.

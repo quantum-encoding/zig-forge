@@ -72,6 +72,27 @@ MUTATIONS = [
         "find": "            '[' => {\n                self.state = .csi_entry;",
         "replace": "            '[' => {\n                self.state = .ground;\n                if (true) return Event{ .key = .{ .key = .{ .char = '[' }, .modifiers = .{ .alt = true } } };\n                self.state = .csi_entry;",
     },
+    {
+        "id": "splash-hole-filled",
+        "what": "start screen: the hole in the Z's frame is filled",
+        "file": "src/agent/splash.zig",
+        "find": "wind += if (b[1] > a[1]) 1 else -1;",
+        "replace": "wind += 1;",
+    },
+    {
+        "id": "splash-never-rests",
+        "what": "start screen: it keeps asking for frames after the light has crossed",
+        "file": "src/agent/splash.zig",
+        "find": "self.art == .scene and self.now_ms < sweep_ms",
+        "replace": "self.art == .scene",
+    },
+    {
+        "id": "splash-no-color-ignored",
+        "what": "start screen: NO_COLOR is ignored",
+        "file": "src/agent/splash.zig",
+        "find": "    if (e.no_color.len > 0) return .blocks;\n",
+        "replace": "",
+    },
 ]
 
 
@@ -85,7 +106,7 @@ def run_suite(zig, cache):
 
 def main():
     zig = sys.argv[1]
-    cache = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("TMPDIR", "/tmp"), "zig-tui-mutate-cache")
+    cache = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("TMPDIR", "/tmp"), "zigix_agent-mutate-cache")
     only = set(sys.argv[3:])
     rc, goldens, tests, out = run_suite(zig, cache)
     if rc != 0:
