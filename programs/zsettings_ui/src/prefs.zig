@@ -12,6 +12,8 @@ pub const Name = enum {
     clock,
     @"plug-sounds",
     @"display-scale",
+    bar,
+    theme,
 };
 
 pub const Clock = enum { h24, h12 };
@@ -30,6 +32,14 @@ pub fn plugSounds(text: []const u8) bool {
 pub fn scale(text: []const u8) ?u8 {
     const v = get(text, .@"display-scale") orelse return null;
     return if (v.len == 1 and v[0] >= '1' and v[0] <= '3') v[0] - '0' else null;
+}
+
+/// What the session's bar, or the theme, is called: whoever draws it knows which names there are, and what stands
+/// for one it does not know. Empty without a line.
+pub fn word(text: []const u8, name: enum { bar, theme }) []const u8 {
+    return switch (name) {
+        inline else => |n| get(text, @field(Name, @tagName(n))) orelse "",
+    };
 }
 
 /// `wanted`, or the largest below it that leaves room on a screen of this size to undo it in.

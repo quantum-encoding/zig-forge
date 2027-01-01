@@ -6,10 +6,12 @@ pub fn build(b: *std.Build) void {
     const update_goldens = b.option(bool, "update-goldens", "Rewrite goldens/ (PNG and manifest) from the current renderer") orelse false;
 
     const zr = b.dependency("zraster", .{ .target = target, .optimize = optimize });
+    const zcomp = b.dependency("zcomp", .{ .target = target, .optimize = optimize });
     const imports = [_]std.Build.Module.Import{
         .{ .name = "zraster", .module = zr.module("zraster") },
         .{ .name = "zui", .module = b.dependency("zui", .{ .target = target, .optimize = optimize }).module("zui") },
-        .{ .name = "zcomp_client", .module = b.dependency("zcomp", .{ .target = target, .optimize = optimize }).module("zcomp_client") },
+        .{ .name = "zcomp_client", .module = zcomp.module("zcomp_client") },
+        .{ .name = "zcomp_panel", .module = zcomp.module("zcomp_panel") },
     };
     const mod = b.addModule("zsettings_ui", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize, .imports = &imports });
     // Folders are shown as the file browser has them, memory and uptime are read as the monitor does.

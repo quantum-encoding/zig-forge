@@ -105,6 +105,8 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.page == .display);
     try eq("100%", d.value("Current scale"));
     d.key(sym.down);
+    try expect(d.win.page == .appearance and d.win.sheet.lines.len == 0);
+    d.key(sym.down);
     try expect(d.win.page == .sound and d.win.sheet.lines.len == 0);
     d.key(sym.down);
     try expect(d.win.page == .network);
@@ -119,7 +121,7 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.sheet.lines.len == 2);
     try testing.expectEqual(@as(?u16, 240), d.win.sheet.lines[0].share);
     const b = d.win.pages.node.bounds;
-    d.click(b.x + 20, b.y + 10 + 7 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
+    d.click(b.x + 20, b.y + 10 + 8 * @as(i32, @intCast(zui.widgets.List.rowHeight(&d.win.ui))));
     try expect(d.win.page == .about);
     try eq("0.10.0", d.value("Zigix version"));
     try eq("x86_64", d.value("Architecture"));
@@ -133,6 +135,59 @@ test "pages: by keys and by clicks, and what each says" {
     try expect(d.win.sheet.lines.len == 0);
     d.key(sym.up);
     try expect(d.win.sheet.lines.len == 0);
+}
+
+test "appearance: what there is, as the file has it, and each choice is its own line there" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.win.open(.appearance);
+    try eq("Dock", d.win.bar.of[d.win.bar.at]);
+    try eq("Dark", d.win.theme.of[d.win.theme.at]);
+    // By the pointer, and by the keys.
+    const taskbar = d.win.bar.place(&d.win.ui, 1);
+    d.click(taskbar.x + 4, taskbar.y + 4);
+    try eq("bar = taskbar\n", d.file[0..d.len]);
+    for ([_]u32{ sym.tab, sym.right }) |k| d.key(k);
+    try eq("bar = taskbar\ntheme = light\n", d.file[0..d.len]);
+    try eq("Taskbar", d.win.bar.of[d.win.bar.at]);
+    try eq("Light", d.win.theme.of[d.win.theme.at]);
+    d.key(sym.left);
+    try eq("bar = taskbar\ntheme = dark\n", d.file[0..d.len]);
+    // One that could not be saved stays as it was.
+    d.fault = error.DiskFull;
+    d.key(sym.right);
+    try eq("Dark", d.win.theme.of[d.win.theme.at]);
+    try expect(d.win.ui.isOpen(d.win.dialog.widget()));
+}
+
+test "appearance: a file that says nothing, or nonsense, is the default, and the rest of it stays" {
+    var d: System = .{};
+    try d.init(testing.allocator);
+    defer d.win.deinit();
+    d.win.open(.appearance);
+    const noise = "bar = \xff\x00\x01\ntheme\n===\ntheme = \n\x80";
+    for ([_][]const u8{ "", "bar=\ntheme=", "bar = Taskbar\ntheme = solarized", "bar taskbar\ntheme: light", "#bar = taskbar\n#theme = light", noise }) |text| {
+        @memcpy(d.file[0..text.len], text);
+        d.len = text.len;
+        d.win.tick();
+        try eq("Dock", d.win.bar.of[d.win.bar.at]);
+        try eq("Dark", d.win.theme.of[d.win.theme.at]);
+    }
+    const mine = "clock = 12h\nbar = what # mine\n";
+    @memcpy(d.file[0..mine.len], mine);
+    d.len = mine.len;
+    d.win.tick();
+    const r = d.win.bar.place(&d.win.ui, 1);
+    d.click(r.x + 4, r.y + 4);
+    try eq("clock = 12h\nbar = taskbar # mine\n", d.file[0..d.len]);
+    // Too long to be one of these, or not to be read: nothing is written over it.
+    d.unread = true;
+    d.win.tick();
+    try eq("Dock", d.win.bar.of[d.win.bar.at]);
+    const before = d.saved;
+    d.click(r.x + 4, r.y + 4);
+    try testing.expectEqual(before, d.saved);
 }
 
 test "device sounds: on unless the file says otherwise, and the clock's line stays" {

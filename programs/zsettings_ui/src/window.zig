@@ -3,6 +3,7 @@
 const std = @import("std");
 const zui = @import("zui");
 const client = @import("zcomp_client");
+const bars = @import("zcomp_panel").styles;
 const names = @import("names");
 const proc = @import("proc");
 const info = @import("info.zig");
@@ -80,8 +81,20 @@ pub const Host = struct {
     };
 };
 
-pub const Page = enum { time, zone, keyboard, display, sound, network, disks, about };
-const titles = [_][]const u8{ "Date and time", "Time zone", "Keyboard", "Display", "Sound", "Network", "Disks", "About" };
+pub const Page = enum { time, zone, keyboard, display, appearance, sound, network, disks, about };
+const titles = [_][]const u8{ "Date and time", "Time zone", "Keyboard", "Display", "Appearance", "Sound", "Network", "Disks", "About" };
+
+/// What there is to choose from, as the user reads it, each in the order of its own list.
+const bar_names = names_: {
+    var all: [bars.all.len][]const u8 = undefined;
+    for (&all, bars.all) |*n, s| n.* = s.label;
+    break :names_ all;
+};
+const theme_names = names_: {
+    var all: [zui.theme.all.len][]const u8 = undefined;
+    for (&all, zui.theme.all) |*n, t| n.* = t.label;
+    break :names_ all;
+};
 
 /// Milliseconds between two looks.
 pub const period = 1000;
@@ -100,6 +113,8 @@ pub const Window = struct {
     clock: Choice = .{ .name = "Clock format", .of = &.{ "24-hour", "12-hour" } },
     scale: Choice = .{ .name = "Scale", .of = &.{ "Automatic", "100%", "200%", "300%" } },
     sounds: Choice = .{ .name = "Device sounds", .of = &.{ "On", "Off" } },
+    bar: Choice = .{ .name = "Bar", .of = &bar_names },
+    theme: Choice = .{ .name = "Style", .of = &theme_names },
     body: w.Box = .{ .padding = 12, .spacing = 10 },
     body_kids: [4]zui.Widget = undefined,
     heights: [4]zui.layout.Constraint = undefined,
@@ -120,6 +135,8 @@ pub const Window = struct {
         self.* = .{ .allocator = allocator, .host = host, .seen = .init(allocator) };
         self.clock.chosen = .{ .ctx = self, .f = clockChosen };
         self.scale.chosen = .{ .ctx = self, .f = scaleChosen };
+        self.bar.chosen = .{ .ctx = self, .f = barChosen };
+        self.theme.chosen = .{ .ctx = self, .f = themeChosen };
         self.sounds.chosen = .{ .ctx = self, .f = soundsChosen };
         self.picks[0].items = host.zones;
         self.picks[1].items = host.keyboards;
@@ -132,8 +149,7 @@ pub const Window = struct {
         self.root.constraints = &.{ .{ .fixed = 160 }, .{ .flex = 1 } };
         try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         // Not in the tree yet, and still to be drawn again when it changes.
-        self.sounds.node.ui = &self.ui;
-        self.scale.node.ui = &self.ui;
+        for ([_]*Choice{ &self.sounds, &self.scale, &self.bar, &self.theme }) |c| c.node.ui = &self.ui;
         for (&self.picks) |*p| p.node.ui = &self.ui;
         for (&self.changes) |*b| b.node.ui = &self.ui;
         self.look();
@@ -159,6 +175,10 @@ pub const Window = struct {
             .zone => self.choosing(.zone),
             .keyboard => self.choosing(.keyboard),
             .display => self.with(self.scale.widget()),
+            .appearance => blk: {
+                self.body_kids[2..4].* = .{ self.bar.widget(), self.theme.widget() };
+                break :blk &self.body_kids;
+            },
             .sound => if (self.facts.sounds) self.with(self.sounds.widget()) else self.body_kids[0..2],
             .network, .disks, .about => self.body_kids[0..2],
         };
@@ -241,6 +261,10 @@ pub const Window = struct {
         self.seen = fresh;
         self.clock.set(@backingInt(prefs.clock(self.facts.prefs orelse "")));
         self.scale.set(prefs.scale(self.facts.prefs orelse "") orelse 0);
+        const text = self.facts.prefs orelse "";
+        self.bar.set(std.mem.indexOfScalar(*const bars.Style, &bars.all, bars.named(prefs.word(text, .bar))).?);
+        const theme = zui.theme.named(prefs.word(text, .theme)) orelse zui.theme.default;
+        self.theme.set(theme - &zui.theme.all[0]);
         self.sounds.set(@intFromBool(!prefs.plugSounds(self.facts.prefs orelse "")));
     }
 
@@ -252,6 +276,7 @@ pub const Window = struct {
             .zone => self.zonePage(&lines),
             .keyboard => self.settingLine(&lines, .keyboard),
             .display => self.displayPage(&lines),
+            .appearance => {},
             .sound => if (!self.facts.sounds) self.put(&lines, "Device sounds", "Not installed", .{}),
             .network => self.networkPage(&lines),
             .disks => self.disksPage(&lines),
@@ -378,6 +403,12 @@ pub const Window = struct {
     }
     fn scaleChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
         of(ctx.?).change(.@"display-scale", ([_][]const u8{ "auto", "1", "2", "3" })[i]);
+    }
+    fn barChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
+        of(ctx.?).change(.bar, bars.all[i].name);
+    }
+    fn themeChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
+        of(ctx.?).change(.theme, zui.theme.all[i].name);
     }
     fn soundsChosen(ctx: ?*anyopaque, _: *zui.Ui, i: usize) void {
         of(ctx.?).change(.@"plug-sounds", if (i == 0) "yes" else "no");

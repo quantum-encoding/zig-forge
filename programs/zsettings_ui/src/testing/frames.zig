@@ -11,7 +11,7 @@ const sym = zui.event.sym;
 
 const width = 680;
 const height = 440;
-const What = enum { time, zone, keyboard, display, sound, network, disks, about, unsaved };
+const What = enum { time, zone, keyboard, display, appearance, light, sound, network, disks, about, unsaved };
 
 fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -27,9 +27,17 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
                 .zone => for ([_]u32{ sym.down, sym.tab, sym.down }) |k| d.key(k),
                 .keyboard => for (0..2) |_| d.key(sym.down),
                 .display => for (0..3) |_| d.key(sym.down),
-                .sound => for (0..4) |_| d.key(sym.down),
-                .network => for (0..5) |_| d.key(sym.down),
-                .disks => for (0..6) |_| d.key(sym.down),
+                .appearance, .light => {
+                    for (0..4) |_| d.key(sym.down);
+                    if (what == .light) {
+                        for ([_]u32{ sym.tab, sym.right, sym.tab, sym.right }) |k| d.key(k);
+                        // As zcomp has it do once the file says so.
+                        d.win.ui.setTheme(try zui.Theme.of(a, zui.theme.named("light").?));
+                    }
+                },
+                .sound => for (0..5) |_| d.key(sym.down),
+                .network => for (0..6) |_| d.key(sym.down),
+                .disks => for (0..7) |_| d.key(sym.down),
                 .about => d.key(sym.end),
                 .unsaved => {
                     d.fault = error.DiskFull;
@@ -50,6 +58,8 @@ test "goldens: each page, and a setting that was not saved" {
         .{ .name = "zone@1x", .width = w, .height = h, .render = scene(1, .zone) },
         .{ .name = "keyboard@1x", .width = w, .height = h, .render = scene(1, .keyboard) },
         .{ .name = "display@1x", .width = w, .height = h, .render = scene(1, .display) },
+        .{ .name = "appearance@1x", .width = w, .height = h, .render = scene(1, .appearance) },
+        .{ .name = "appearance-light@1x", .width = w, .height = h, .render = scene(1, .light) },
         .{ .name = "sound@1x", .width = w, .height = h, .render = scene(1, .sound) },
         .{ .name = "network@1x", .width = w, .height = h, .render = scene(1, .network) },
         .{ .name = "disks@1x", .width = w, .height = h, .render = scene(1, .disks) },
