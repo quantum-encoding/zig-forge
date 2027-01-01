@@ -707,8 +707,9 @@ check "checkout keeps them too" "changed staged" "$(cat "$BR/stays.txt" "$BR/oth
 for a in "HEAD~1" "HEAD~1 HEAD" "task/deep..main" "--cached HEAD~1" "stays.txt" "HEAD~1 -- file.txt"; do
     check "diff $a" "$(cd "$BR" && git diff $a)" "$(cd "$BR" && "$ZIGIT_BIN" diff $a)"
 done
+( cd "$BR" && git diff nosuch 2>/dev/null ) && git_rc=0 || git_rc=$?
 ( cd "$BR" && "$ZIGIT_BIN" diff nosuch 2>/dev/null ) && rc=0 || rc=$?
-check "diff of what is not there fails" "1" "$rc"
+check "diff of what is not there fails as git's does" "128 128" "$git_rc $rc"
 ( cd "$BR" && git reset -q --hard && git branch -qD task/deep )
 
 # Branch -d removes a non-current branch.
@@ -2187,7 +2188,7 @@ if [[ "$SLT_OS" == "Linux" || "$SLT_OS" == "Darwin" ]]; then
     # genuine mode-120000 tree entries. Then strip everything to
     # the index + objects, hand them off to zigit, and exercise
     # the materialize + read path.
-    ( cd "$SLT" && git init -q -b main . )
+    ( cd "$SLT" && git init -q -b main . && git commit -q --allow-empty -m "before the links" && git branch before )
 
     # Make a real symlink target on disk first.
     echo "v1.2.3 release artifact" > "$SLT/v1.2.3.txt"
@@ -2203,17 +2204,19 @@ if [[ "$SLT_OS" == "Linux" || "$SLT_OS" == "Darwin" ]]; then
 
     ( cd "$SLT" && git add v1.2.3.txt latest broken && git commit -qm "add target + valid + dangling symlinks" )
 
-    # Now blow away the work tree, leaving just .git/, and have
-    # zigit reconstitute it from HEAD. This exercises the
-    # materialize side.
+    # Files that the user has deleted stay deleted when the commit stays the same, as with git.
     discard "$SLT/v1.2.3.txt" "$SLT/latest" "$SLT/broken"
-    ( cd "$SLT" && "$ZIGIT_BIN" checkout HEAD 2>/dev/null || true )
+    ( cd "$SLT" && git checkout -q HEAD ) && git_rc=0 || git_rc=$?
+    git_left=$(cd "$SLT" && git status --porcelain)
+    ( cd "$SLT" && "$ZIGIT_BIN" checkout HEAD >/dev/null 2>&1 && "$ZIGIT_BIN" switch main >/dev/null 2>&1 ) && rc=0 || rc=$?
+    check "32.0 checkout of the same commit keeps deletions" "$git_rc $git_left" "$rc $(cd "$SLT" && git status --porcelain)"
+    ( cd "$SLT" && git reset -q --hard )
 
-    # If checkout didn't materialize them, fall back to switch.
-    if [ ! -L "$SLT/latest" ] && [ ! -e "$SLT/latest" ]; then
-        # Use applyTree directly via switch's path.
-        ( cd "$SLT" && "$ZIGIT_BIN" switch main 2>/dev/null || true )
-    fi
+    # To a commit without the links and back, so that zigit has to
+    # write them. This exercises the materialize side.
+    ( cd "$SLT" && "$ZIGIT_BIN" checkout before >/dev/null )
+    check "32.0 the links go with their commit" "" "$(ls "$SLT")"
+    ( cd "$SLT" && "$ZIGIT_BIN" checkout main >/dev/null )
 
     # § 32.1a — valid symlink materialized as a real symlink (not a
     # regular file containing the target string).
