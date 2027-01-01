@@ -18,6 +18,7 @@ pub fn build(b: *std.Build) void {
     const login = b.addModule("zcomp_login", .{ .root_source_file = b.path("src/login.zig"), .target = target, .optimize = optimize });
     deps.wire(login);
     login.addImport("zcomp_client", client);
+    login.addImport("accounts", accountFiles(b, target, optimize));
 
     const panel = b.addModule("zcomp_panel", .{ .root_source_file = b.path("src/panel.zig"), .target = target, .optimize = optimize });
     deps.wire(panel);
@@ -44,6 +45,7 @@ pub fn build(b: *std.Build) void {
     suite_mod.addImport("zcomp_client", client);
     suite_mod.addImport("zcomp_demo", demo);
     suite_mod.addImport("zcomp_login", login);
+    suite_mod.addImport("accounts", login.import_table.get("accounts").?);
     suite_mod.addImport("zcomp_panel", panel);
     suite_mod.addImport("zraster_testing", deps.zraster_testing.?);
     suite_mod.addImport("goldens", goldenFiles(b));
@@ -64,6 +66,11 @@ pub fn build(b: *std.Build) void {
     const fs_step = freestandingCheck(b);
     if (!quick) test_step.dependOn(fs_step);
     b.getInstallStep().dependOn(fs_step);
+}
+
+/// What may be in the account files, by the code that writes them.
+fn accountFiles(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("../../zig_core_utils/zuseradd/src/accounts.zig"), .target = target, .optimize = optimize });
 }
 
 /// The Layer 3 libraries, for one target. zui brings the zraster and zfont it was built with,
@@ -134,6 +141,7 @@ fn freestandingCheck(b: *std.Build) *std.Build.Step {
         for ([_]*std.Build.Module{ core, client, demo, login, panel, m }) |x| d.wire(x);
         demo.addImport("zcomp_client", client);
         login.addImport("zcomp_client", client);
+        login.addImport("accounts", accountFiles(b, t, small));
         panel.addImport("zcomp_client", client);
         m.addImport("zcomp_panel", panel);
         m.addImport("zcomp_login", login);

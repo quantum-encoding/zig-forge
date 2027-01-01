@@ -4,6 +4,7 @@
 //! device's numbers to pixels is the one zigix runs.
 
 const std = @import("std");
+const account = @import("account.zig");
 const zcomp = @import("zcomp");
 const zr = @import("zraster");
 const harness = @import("zraster_testing");
@@ -183,6 +184,7 @@ const Login = struct {
         try l.p.init(l.scale, true, l.plain);
         try l.greeter.init(testing.allocator, l, submitted);
         l.greeter.offerText(wantsText);
+        l.greeter.offerCreate(wantsText);
         _ = try l.p.w.launch(&l.greeter.ui, l.greeter.options(), &l.never);
         l.in_session = false;
     }
@@ -649,8 +651,13 @@ test "the login screen says the keyboard's layout, also while a password is type
     try testing.expectEqualStrings("Repair", g.title.text);
 }
 
+fn accountScene(comptime name: []const u8, comptime what: account.What, comptime scale: u16) harness.Scene {
+    const size = account.size(what);
+    return .{ .name = name, .width = size[0] * scale, .height = size[1] * scale, .render = account.scene(what, scale) };
+}
+
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 21]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 26]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -674,7 +681,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 21 ..].* = .{
+    scenes[scenes.len - 26 ..].* = .{
         .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
         .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
         .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
@@ -696,6 +703,11 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .{ .name = "question@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, false) },
         .{ .name = "question@2x", .width = 960, .height = 880, .render = @import("question.zig").scene(2, false) },
         .{ .name = "question-wrong@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, true) },
+        accountScene("account-permission@1x", .permission, 1),
+        accountScene("account-first@1x", .first, 1),
+        accountScene("account-first@2x", .first, 2),
+        accountScene("account-filled@1x", .filled, 1),
+        accountScene("account-problems@1x", .problems, 1),
     };
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }
