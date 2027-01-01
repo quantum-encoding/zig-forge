@@ -656,6 +656,13 @@ fn copyTree(ar: Allocator, from: []const u8, to: []const u8) !void {
     }
 }
 
+/// A program's path, for a child that starts in another directory.
+fn absolute(ar: Allocator, path: []const u8) ![]const u8 {
+    if (path.len > 0 and path[0] == '/') return path;
+    var buf: [4096]u8 = undefined;
+    return std.fmt.allocPrint(ar, "{s}/{s}", .{ try os.getcwd(&buf), path });
+}
+
 fn canonical(ar: Allocator, path: []const u8) ![]const u8 {
     // walk symlinks (macOS /var → /private/var)
     var cur: []const u8 = path;
@@ -1258,10 +1265,10 @@ pub fn main(init: std.process.Init.Minimal) u8 {
             opts.scenarios = args.items[i];
         } else if (std.mem.eql(u8, a, "--cli")) {
             i += 1;
-            opts.cli = args.items[i];
+            opts.cli = absolute(ar, args.items[i]) catch args.items[i];
         } else if (std.mem.eql(u8, a, "--ffi-driver")) {
             i += 1;
-            opts.ffi_driver = args.items[i];
+            opts.ffi_driver = absolute(ar, args.items[i]) catch args.items[i];
         } else if (std.mem.eql(u8, a, "--keep")) {
             opts.keep = true;
         } else if (std.mem.eql(u8, a, "--verbose")) {

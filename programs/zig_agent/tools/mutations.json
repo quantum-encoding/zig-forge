@@ -373,5 +373,14 @@
   "guards": [
    "unit"
   ]
+ },
+ {
+  "id": "session-action-owned",
+  "file": "src/session.zig",
+  "old": "const key = try s.arena.dupe(u8, id);",
+  "new": "const key = id;",
+  "guards": [
+   "unit"
+  ]
  }
 ]

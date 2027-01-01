@@ -264,7 +264,18 @@ pub const Session = struct {
     pub fn recordAction(s: *Session, id: []const u8, tool: []const u8, input: Value, status: Status, result: ?[]const u8, client: ?Value, now_ms: u64) !void {
         if (s.actions.get(id)) |old| if (old.status != .pending and old.status != .auto) return;
         const order = if (s.actions.get(id)) |old| old.order else s.nextOrder();
-        try s.actions.put(s.arena, id, .{ .id = id, .tool = tool, .input = input, .status = status, .result = result, .result_client = client, .at_ms = now_ms, .order = order });
+        // The caller's strings live as long as its turn; a card outlives the turn that staged it.
+        const key = try s.arena.dupe(u8, id);
+        try s.actions.put(s.arena, key, .{
+            .id = key,
+            .tool = try s.arena.dupe(u8, tool),
+            .input = try json.deepCopy(s.arena, input),
+            .status = status,
+            .result = if (result) |r| try s.arena.dupe(u8, r) else null,
+            .result_client = if (client) |c| try json.deepCopy(s.arena, c) else null,
+            .at_ms = now_ms,
+            .order = order,
+        });
         var o = json.Out.init(s.arena);
         try o.raw("{\"kind\":\"action\",\"id\":");
         try o.str(id);
@@ -542,4 +553,26 @@ test "the anchor of a compacted epoch is capped" {
     try capAnchor(a, &msgs);
     for (msgs[1].content) |b| try std.testing.expect(json.charCount(b.tool_result.content) < 38_200);
     try std.testing.expect(std.mem.indexOf(u8, msgs[1].content[0].tool_result.content, "compaction cap: 12000 of 50000") != null);
+}
+
+test "a recorded action does not use its caller's memory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const s = try Session.create(arena.allocator(), "s", "cli", "m", null, 1);
+    {
+        var turn = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer turn.deinit();
+        const t = turn.allocator();
+        const id = try t.dupe(u8, "call_1");
+        const tool = try t.dupe(u8, "run_command");
+        const arg = try t.dupe(u8, "status");
+        var input = json.obj(t);
+        try json.put(&input, t, "arg", .{ .string = arg });
+        try s.recordAction(id, tool, .{ .object = input }, .pending, null, null, 2);
+        for ([_][]u8{ id, tool, arg }) |b| @memset(b, 'x');
+    }
+    const a = s.actions.get("call_1").?;
+    try std.testing.expectEqualStrings("call_1", a.id);
+    try std.testing.expectEqualStrings("run_command", a.tool);
+    try std.testing.expectEqualStrings("status", json.getStr(a.input, "arg").?);
 }

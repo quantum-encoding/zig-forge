@@ -42,7 +42,7 @@ The URL picks the provider, its wire and its key variable:
 zig-agent --base-url https://api.anthropic.com --model claude-opus-5-6 "…"                  # Messages
 zig-agent --base-url https://api.openai.com --model gpt-6.3-astra "…"                       # Responses
 zig-agent --base-url https://generativelanguage.googleapis.com --model gemini-3.8-flash "…" # Interactions
-zig-agent --base-url https://api.quantumencoding.ai --model gemini-3.8-flash "…"            # Quantum
+zig-agent --base-url https://api.quantumencoding.ai --model gemini-helium "…"               # Quantum
 zig-agent --base-url http://127.0.0.1:11434/v1 --model llama "…"                            # chat completions
 ```
 
