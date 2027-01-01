@@ -55,4 +55,15 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 - A program with two names has one set of rules, or `zrm` and `zigit push --force` would be ways around those of `rm`
   and `git`. Allow rules are not widened.
 - Seen on Zigix (x86_64, QEMU with KVM, 1 Jan 2027): all seven tools, and an edit, `zig build test`, commit round trip.
-  `zigit` has no `config`, `commit -a` or `status --short`, and Zigix has no `file`.
+  Zigix has no `file`.
+
+## Git (1 Jan 2027)
+
+- There is no git tool: `run_command` has git, and the guard knows what each subcommand does. Status, log and diff run
+  without a question at every tier that runs commands.
+- `commit`, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `am` and `push` wait for a person at `ro` and `rw`, and
+  are refused where there is none. An operator's allow rule (`run_command: git commit *`) or the tier `yolo` lets them
+  through. The rule is the builtin `git-history`, which is not in the floor: a host that sets its own list drops it.
+- `git config KEY VALUE` is held to the same list of harmless settings as `git -c KEY=VALUE`: others, such as
+  `core.hooksPath` or an alias, can make a later git start a program.
+- This is a question to the operator, not a wall: a build script or a program that the agent runs can call git itself.

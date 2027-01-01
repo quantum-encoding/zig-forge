@@ -37,7 +37,7 @@ pub const RuleSet = struct {
 };
 
 pub const default_binaries = [_][]const u8{ "rm", "rmdir", "shred", "srm", "unlink", "dd", "mkfs", "newfs", "hdiutil", "diskutil", "fdisk", "gpt", "parted", "wipefs", "mkswap", "gparted", "format" };
-pub const default_builtins = [_][]const u8{ "format-families", "raw-disk-write", "find-destructive", "recursive-perm-structural", "system-power", "fork-bomb", "download-to-shell", "inline-destructive" };
+pub const default_builtins = [_][]const u8{ "format-families", "raw-disk-write", "find-destructive", "recursive-perm-structural", "system-power", "fork-bomb", "download-to-shell", "inline-destructive", "git-history" };
 const floor_binaries = &[_][]const u8{ "rm", "rmdir", "shred", "srm", "dd", "mkfs", "newfs", "fdisk", "gpt", "parted", "wipefs", "mkswap" };
 const floor_builtins = &[_][]const u8{ "format-families", "raw-disk-write", "fork-bomb", "find-destructive", "download-to-shell" };
 
@@ -336,6 +336,50 @@ fn cluster(w: []const u8, letter: u8) bool {
     return std.mem.indexOfScalar(u8, w[1..], letter) != null;
 }
 
+/// What writes to a repository's history or sends it somewhere: nothing is lost by it, but it is a person's to decide.
+const git_history = [_][2][]const u8{
+    .{ "commit", "git commit records changes in the history" },
+    .{ "merge", "git merge adds to the history" },
+    .{ "pull", "git pull merges what others published" },
+    .{ "rebase", "git rebase rewrites commits" },
+    .{ "cherry-pick", "git cherry-pick adds to the history" },
+    .{ "revert", "git revert adds to the history" },
+    .{ "am", "git am adds to the history" },
+    .{ "push", "git push publishes commits" },
+};
+
+/// Whether a reason for approval is about the history, and not about something that could be destroyed.
+pub fn isHistory(why: []const u8) bool {
+    for (git_history) |h| if (std.mem.eql(u8, h[1], why)) return true;
+    return false;
+}
+
+/// The setting that `git config` with these arguments writes, or null if it only reads or removes.
+fn configWritten(args: []const []const u8) ?[]const u8 {
+    var words: [2][]const u8 = undefined;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (n == 0 and inList(&.{ "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--unset", "--unset-all", "--remove-section", "get", "list", "unset" }, a)) return null;
+        if (n == 0 and inList(&.{ "--edit", "-e", "edit" }, a)) return "--edit";
+        if (n == 0 and inList(&.{ "-f", "--file", "--blob", "--type", "--default", "--comment" }, a)) {
+            i += 1;
+            continue;
+        }
+        if (n == 0 and (std.mem.startsWith(u8, a, "-") or std.mem.eql(u8, a, "set"))) continue;
+        words[n] = a;
+        n += 1;
+        if (n == 2) return words[0];
+    }
+    return null;
+}
+
+fn inertSetting(c: Ctx, name: []const u8) bool {
+    const key = std.ascii.allocLowerString(c.arena, name) catch return false;
+    return inList(&git_inert, key) or std.mem.startsWith(u8, key, "color.") or std.mem.startsWith(u8, key, "advice.") or std.mem.startsWith(u8, key, "i18n.");
+}
+
 fn evalGit(c: Ctx, args: []const []const u8) Verdict {
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
@@ -347,9 +391,7 @@ fn evalGit(c: Ctx, args: []const []const u8) Verdict {
                 if (i + 1 < args.len) kv = args[i + 1];
                 i += 1;
             } else if (std.mem.startsWith(u8, a, "-c=")) kv = a[3..] else kv = a[2..];
-            const key = std.ascii.allocLowerString(c.arena, if (std.mem.indexOfScalar(u8, kv, '=')) |e| kv[0..e] else kv) catch kv;
-            const inert = inList(&git_inert, key) or std.mem.startsWith(u8, key, "color.") or std.mem.startsWith(u8, key, "advice.") or std.mem.startsWith(u8, key, "i18n.");
-            if (!inert) return needs(c, "`git -c {s}` sets config that can make git launch a program — run it only behind a fresh approval", .{kv});
+            if (!inertSetting(c, if (std.mem.indexOfScalar(u8, kv, '=')) |e| kv[0..e] else kv)) return needs(c, "`git -c {s}` sets config that can make git launch a program — run it only behind a fresh approval", .{kv});
             continue;
         }
         if (inList(&.{ "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix" }, a)) {
@@ -391,7 +433,10 @@ fn evalGit(c: Ctx, args: []const []const u8) Verdict {
         if (rest.len == 0 or !(eql(u8, rest[0], "list") or eql(u8, rest[0], "show"))) return needs(c, "git stash rewrites the working tree (and sweeps up other writers' edits in a shared checkout) — commit, or use a worktree", .{});
     } else if (eql(u8, sub, "filter-branch")) {
         return needs(c, "git filter-branch rewrites history", .{});
+    } else if (eql(u8, sub, "config")) {
+        if (configWritten(rest)) |key| if (!inertSetting(c, key)) return needs(c, "`git config {s}` keeps a setting that can make git launch a program", .{key});
     }
+    if (c.rules.builtin("git-history")) for (git_history) |h| if (eql(u8, sub, h[0])) return needs(c, "{s}", .{h[1]});
     return .allow;
 }
 
@@ -995,6 +1040,31 @@ test "a program of Zigix is held to the rules of its usual name" {
     for ([_][]const u8{ "curl", "zcurl" }) |n| try std.testing.expect((try evaluate(a, &.{&.{ n, "x" }}, "x", null, rules)) == .deny);
     try std.testing.expectEqualStrings("zsh", plainName("zsh"));
     try std.testing.expectEqualStrings("zig", plainName("zig"));
+}
+
+test "git reads freely, and asks before it writes history" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    for ([_][]const []const u8{ &.{"status"}, &.{"log"}, &.{"diff"}, &.{ "status", "--short" }, &.{ "-C", "x", "diff", "--cached" }, &.{ "config", "--get", "user.name" }, &.{ "config", "--list" } }) |args| for ([_][]const u8{ "git", "zigit" }) |git| {
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{git}, args });
+        try std.testing.expect(try autoSafe(a, &.{argv}, "x", null, defaults, .{}));
+    };
+    for ([_][]const []const u8{ &.{ "add", "." }, &.{ "config", "user.name", "Ann" }, &.{ "config", "-f", "x", "user.name", "Ann" }, &.{ "config", "--global", "user.email", "a@b" }, &.{ "config", "core.pager" }, &.{ "config", "--unset", "core.pager" } }) |args| {
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{"git"}, args });
+        try std.testing.expect((try evaluate(a, &.{argv}, "x", null, defaults)) == .allow);
+    }
+    for ([_][]const []const u8{ &.{ "commit", "-am", "x" }, &.{"push"}, &.{ "-C", "x", "commit" }, &.{"pull"}, &.{ "merge", "b" }, &.{ "rebase", "b" }, &.{ "cherry-pick", "b" }, &.{ "revert", "b" }, &.{"am"} }) |args| for ([_][]const u8{ "git", "/bin/zigit" }) |git| {
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{git}, args });
+        try std.testing.expect(isHistory((try evaluate(a, &.{argv}, "x", null, defaults)).needs_approval));
+        const without: RuleSet = .{ .binaries = &.{}, .builtins = &.{} };
+        try std.testing.expect((try evaluate(a, &.{argv}, "x", null, without)) == .allow);
+    };
+    try std.testing.expect(!isHistory((try evaluate(a, &.{&.{ "git", "push", "--force" }}, "x", null, defaults)).needs_approval));
+    for ([_][]const []const u8{ &.{ "config", "alias.x", "!sh" }, &.{ "config", "--global", "core.hooksPath", "h" }, &.{ "config", "set", "credential.helper", "x" }, &.{ "config", "-f", "x", "core.pager", "x" }, &.{ "config", "--edit" } }) |args| {
+        const argv = try std.mem.concat(a, []const u8, &.{ &.{"zigit"}, args });
+        try std.testing.expect((try evaluate(a, &.{argv}, "x", null, defaults)) == .needs_approval);
+    }
 }
 
 test "self-piping function is refused under any name" {

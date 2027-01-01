@@ -500,7 +500,7 @@ The card line is `Run: <canonical command>`:
 - stages are joined with ` | `, ` && `, ` || ` or ` ; `;
 - a lifted redirect is shown at the end.
 
-The guard's verdict prefixes the line with `⛔ BLOCKED — <why>: ` or `⚠️ DESTRUCTIVE — <why>: `. An
+The guard's verdict prefixes the line with `⛔ BLOCKED — <why>: ` or `⚠️ DESTRUCTIVE — <why>: ` (`✋ ASKS FIRST — <why>: ` for git's history). An
 interpreter running a script gives `` Run (executes the code in `<f>` — not shown on this line): … ``.
 An `output_file` adds a second line, `→ writes its output to <f> (created or overwritten)`. The
 background tool uses the prefix `background`.
