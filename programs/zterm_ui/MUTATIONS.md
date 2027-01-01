@@ -13,6 +13,11 @@ looked whether the focus is told to a program that did not ask.
 
 `folder-raw` was added and run on 31 Dec 2026, with Zig 0.17.0: red.
 
+On the same day, in ReleaseSafe with the sources of 42bc17e0: `select-wide` was written anew, for its text had come to stand in two
+places, and `wide-said` is the other one. It survived: in the test the wide character was the last of its line, where the space for
+its right half is trimmed. With a letter behind it, it is red, and so are `hidden-said`, `same-ink-said` and `instead-raw`,
+which are for what the window tells and for the folder a shell begins in.
+
 | mutation | what breaks | tests that turned red |
 |---|---|---|
 | `super-typed` | keys with Super are typed | text is sent as it is, Control's too, and after ESC with Alt |
@@ -52,6 +57,8 @@ looked whether the focus is told to a program that did not ask.
 | `close-no-question` | closing never asks | closing asks while a program runs in it |
 | `close-default` | Enter closes when asked | closing asks while a program runs in it; goldens: a shell's screen, its colours and lines, with and without the keyboard |
 | `close-any` | any answer closes | closing asks while a program runs in it |
+| `instead-raw` | the name of the folder it begins in is obeyed | the folder a shell begins in instead is told of, and its name does nothing |
+| `folder-raw` | the name of a folder that did not open is obeyed | a folder the shell could not begin in is told of, and its name does nothing |
 | `title-again` | a title is told again and again | a title is told once, clean |
 | `title-broken` | a broken title is passed on | a title is told once, clean |
 | `paste-controls` | control characters in a paste reach the program | paste: only text, whatever is in it, and a program that can tell is told |
@@ -71,6 +78,9 @@ looked whether the focus is told to a program that did not ask.
 | `select-wrapped` | a line that was too long is copied as two | copy: a line that goes on in the next is one; wide and hidden characters |
 | `select-hidden` | hidden text is copied | copy: a line that goes on in the next is one; wide and hidden characters |
 | `select-wide` | a wide character is copied with its other half | copy: a line that goes on in the next is one; wide and hidden characters |
+| `hidden-said` | the window says text that is hidden | describe: the lines that can be read, and neither what is hidden nor what has scrolled away |
+| `same-ink-said` | the window says text in the colour of its ground | describe: the lines that can be read, and neither what is hidden nor what has scrolled away |
+| `wide-said` | the window says a wide character with its other half | describe: the lines that can be read, and neither what is hidden nor what has scrolled away |
 | `select-stale` | what is copied is not what the screen shows | copy: it stays with its text as that scrolls, into the history, and goes when the text does |
 | `select-screen` | a selection outlives its screen | copy: it stays with its text as that scrolls, into the history, and goes when the text does |
 | `select-resize` | a selection outlives a new size | copy: it stays with its text as that scrolls, into the history, and goes when the text does |
@@ -82,4 +92,3 @@ looked whether the focus is told to a program that did not ask.
 | `click-blank` | a double click beside a word takes it | copy: a double click takes the word |
 | `braille-order` | Braille dots are in the wrong places | braille: each bit is its dot, where Unicode's chart has it; goldens: a shell's screen, its colours and lines, with and without the keyboard |
 | `missing-marks` | a mark the font lacks is an empty box | goldens: a shell's screen, its colours and lines, with and without the keyboard |
-| `folder-raw` | the name of a folder that did not open is obeyed | a folder the shell could not begin in is told of, and its name does nothing |

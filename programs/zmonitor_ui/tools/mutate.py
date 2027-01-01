@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEPS = ["zmonitor_ui", "zfiles_ui", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
-P, A, R, T, W = ("src/%s.zig" % n for n in ("proc", "sample", "rank", "table", "window"))
+P, A, R, T, V, W = ("src/%s.zig" % n for n in ("proc", "sample", "rank", "table", "view", "window"))
 
 
 def m(id, what, file, find, replace=""):
@@ -46,6 +46,14 @@ MUTATIONS = [
     m("reserved-as-used-said", "the window says that reserved memory is used", T, "if (c.column == .memory and !self.has_resident) \"Reserved\" else c.head;\n            const at", "c.head;\n            const at"),
     m("name-raw", "a name is drawn with what is in it", T, "names.safe(&safe, x.name), y,", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\", y,"),
     m("name-raw-said", "the window says a name with what is in it", T, "names.safe(&safe, x.name), @floatFromInt(", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\", @floatFromInt("),
+    m("owner-raw", "an owner's name is drawn with what is in it", T, "names.safe(&safe, x.owner), y,", "std.fmt.bufPrint(&safe, \"{s}\", .{x.owner}) catch \"\", y,"),
+    m("owner-raw-said", "the window says an owner's name with what is in it", T, "names.safe(&owner, x.owner)", "std.fmt.bufPrint(&owner, \"{s}\", .{x.owner}) catch \"\""),
+    m("busiest-raw", "the busiest programs' names are drawn with what is in them", V, "names.safe(&safe, x.name), t.font_size", "std.fmt.bufPrint(&safe, \"{s}\", .{x.name}) catch \"\", t.font_size"),
+    m("device-raw", "a device's name is drawn with what is in it", V, "self.pair(p, r, names.safe(&safe, d.name()),", "self.pair(p, r, std.fmt.bufPrint(&safe, \"{s}\", .{d.name()}) catch \"\","),
+    m("disk-raw-said", "the window says a disk's name with what is in it", V, ".disk => names.safe(&safe, self.past.disks.all[x.i].name()),", ".disk => std.fmt.bufPrint(&safe, \"{s}\", .{self.past.disks.all[x.i].name()}) catch \"\","),
+    m("card-raw-said", "the window says a network card's name with what is in it", V, ".card => names.safe(&safe, self.past.cards.all[x.i].name()),", ".card => std.fmt.bufPrint(&safe, \"{s}\", .{self.past.cards.all[x.i].name()}) catch \"\","),
+    m("status-raw", "the line below has a program's name as it is", W, "{ names.safe(&safe, p.name), p.pid }", "{ p.name, p.pid }"),
+    m("status-owner-raw", "the line below has an owner's name as it is", W, ".{names.safe(&safe, p.owner)}", ".{p.owner}"),
     m("anybodys", "others' programs can be ended", W, "self.host.uid == p.uid) and", "self.host.uid != p.uid + 1) and"),
     m("the-first", "the first program can be ended", W, " and p.pid != 1;", ";"),
     m("unasked", "a program is ended without a question", W, "and self.may(p)) self.ask(p, false);", "and self.may(p)) self.host.vt.end(self.host.ctx, p.pid, p.started, false) catch {};"),

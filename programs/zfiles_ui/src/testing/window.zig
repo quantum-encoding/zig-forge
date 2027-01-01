@@ -205,6 +205,10 @@ test "a file is looked at if it is text, and what is in it does nothing" {
     var s = try zr.Surface.init(testing.allocator, 720, 480);
     defer s.deinit(testing.allocator);
     d.win.ui.paintAll(s);
+    var memory: [zui.elements.size]u8 align(8) = @splat(0);
+    zui.describe.window(&d.win.ui, &memory);
+    try expect(std.mem.indexOf(u8, &memory, "\\x1B[31mtwo") != null and std.mem.indexOf(u8, &memory, "\\u{202E}three") != null);
+    try expect(std.mem.indexOf(u8, &memory, "\x1b[31m") == null and std.mem.indexOf(u8, &memory, "\u{202e}") == null);
     // Keys that change files do nothing here.
     d.press(sym.delete);
     d.ctrl('x');
@@ -491,6 +495,29 @@ test "a terminal gets the folder's name as it is, whatever is in it; the trash h
 
 fn clickAt(d: *Disk, x: i32, y: i32) void {
     for ([_]bool{ true, false }) |down| d.win.ui.dispatch(.{ .button = .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .pressed = down } });
+}
+
+test "the address: a folder's name is drawn and told with what would not show spelled out" {
+    var pictures: [2]zr.Surface = undefined;
+    // Two that look the same unless they are spelled out.
+    for ([_][]const u8{ "/a\x16b", "/a\x19b" }, &pictures, 0..) |p, *s, i| {
+        errdefer for (pictures[0..i]) |*x| x.deinit(testing.allocator);
+        var d: Disk = undefined;
+        var line: [16]u8 = undefined;
+        try d.init(&.{ "/home/u|d", try std.fmt.bufPrint(&line, "{s}|d", .{p}) });
+        defer d.deinit();
+        d.win.enter(p, null);
+        try d.at(p);
+        s.* = try zr.Surface.init(testing.allocator, 720, 480);
+        errdefer s.deinit(testing.allocator);
+        d.win.ui.paintAll(s.*);
+        var memory: [zui.elements.size]u8 align(8) = @splat(0);
+        zui.describe.window(&d.win.ui, &memory);
+        try expect(std.mem.indexOf(u8, &memory, if (i == 0) "a\\x16b" else "a\\x19b") != null);
+        try expect(std.mem.indexOf(u8, &memory, p[1..]) == null);
+    }
+    defer for (&pictures) |*x| x.deinit(testing.allocator);
+    try expect(!pictures[0].eql(pictures[1]));
 }
 
 /// Click the button of the address that says `label`.

@@ -76,12 +76,12 @@ test "describe: the lines that can be read, and neither what is hidden nor what 
     };
     try t.lines(0, 6);
     // Hidden, and black on black.
-    t.win.view.feed("a\x1b[8mxyzzy\x1b[0mb\x1b[38;2;1;2;3;48;2;1;2;3mplugh\x1b[0mc \u{4e2d}");
+    t.win.view.feed("a\x1b[8mxyzzy\x1b[0mb\x1b[38;2;1;2;3;48;2;1;2;3mplugh\x1b[0mc \u{4e2d}d");
     zui.describe.window(&t.win.ui, &S.memory);
     const r = try zui.elements.Reader.init(&S.memory);
     try testing.expectEqual(5, r.count);
     try expect((try r.get(0, t.s.width, t.s.height)).role == .terminal);
-    for ([_][]const u8{ "line 3", "line 4", "line 5", "a     b     c \u{4e2d}" }, 1..) |want, i| {
+    for ([_][]const u8{ "line 3", "line 4", "line 5", "a     b     c \u{4e2d}d" }, 1..) |want, i| {
         const e = try r.get(@intCast(i), t.s.width, t.s.height);
         try expect(e.role == .line and e.parent.? == 0);
         try testing.expectEqualStrings(want, e.value);
@@ -333,6 +333,15 @@ test "a folder the shell could not begin in is told of, and its name does nothin
         try expect(t.win.view.term.cursor.row == 1 and t.win.view.term.cursor.col == 0);
         try expect(t.win.newTitle() == null and t.sent().len == 0);
     }
+}
+
+test "the folder a shell begins in instead is told of, and its name does nothing" {
+    var t: T = undefined;
+    try t.init(100, 6);
+    defer t.deinit();
+    t.win.notOpened("/x", "not there", "/a/\x1b[2J");
+    const line = "zterm: cannot open /x: not there. Using /a/\\x1B[2J";
+    for (0..100) |col| try testing.expectEqual(if (col < line.len) @as(u21, line[col]) else ' ', t.win.view.term.grid.getCellConst(0, @intCast(col)).char);
 }
 
 test "a title is told once, clean" {
