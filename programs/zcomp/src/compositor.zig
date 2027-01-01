@@ -1214,12 +1214,16 @@ pub const Compositor = struct {
             w.placed = true;
             return;
         }
-        var best: Rect = Rect.init(24 * s, 24 * s, size.w, size.h);
+        // A little in from the corner, but nearer where it would reach under the panel for that.
+        const in = 24 * s;
+        const from_x = if (size.w <= scr.w) @min(in, scr.w - size.w) else in;
+        const from_y = if (size.h <= scr.h) @min(in, scr.h - size.h) else in;
+        var best: Rect = Rect.init(from_x, from_y, size.w, size.h);
         var least: u64 = std.math.maxInt(u64);
         var y = best.y;
-        while (y == 24 * s or y + size.h <= scr.h) : (y += 48 * s) {
-            var x: i32 = 24 * s;
-            while (x == 24 * s or x + size.w <= scr.w) : (x += 48 * s) {
+        while (y == from_y or y + size.h <= scr.h) : (y += 48 * s) {
+            var x: i32 = from_x;
+            while (x == from_x or x + size.w <= scr.w) : (x += 48 * s) {
                 const at = Rect.init(x, y, size.w, size.h);
                 var covered: u64 = 0;
                 for (c.stack.items) |o| {
