@@ -7,6 +7,7 @@ pub const room = @import("room.zig");
 pub const Glow = @import("glow.zig").Glow;
 pub const Flat = @import("flat.zig").Flat;
 pub const Mark = @import("mark.zig").Mark;
+pub const Welcome = @import("mark.zig").Welcome;
 
 test {
     _ = motion;
