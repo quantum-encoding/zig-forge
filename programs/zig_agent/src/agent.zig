@@ -1043,7 +1043,7 @@ const Run = struct {
                 .idle_timeout_ms = a.opts.idle_timeout_ms,
                 .control = &control,
             };
-            var detail: [256]u8 = undefined;
+            var detail: [256]u8 = @splat(0);
             const sk = ex.sink();
             sends += 1;
             var transport_err: ?[]const u8 = null;
@@ -1051,7 +1051,7 @@ const Run = struct {
                 error.Cancelled => return .cancelled,
                 error.SendFailed => {
                     if (a.cancelled()) return .cancelled;
-                    return .{ .failed = try std.fmt.allocPrint(r.arena, "http: error sending request for url ({s})", .{url}) };
+                    return .{ .failed = try std.fmt.allocPrint(r.arena, "http: error sending request for url ({s}): {s}", .{ url, std.mem.sliceTo(&detail, 0) }) };
                 },
                 error.OutOfMemory => return error.OutOfMemory,
                 error.Timeout => transport_err = try std.fmt.allocPrint(r.arena, "stream: no data from the provider for {d}s", .{(if (acc.count == 0) a.opts.first_event_timeout_ms else a.opts.idle_timeout_ms) / 1000}),

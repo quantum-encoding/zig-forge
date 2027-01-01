@@ -31,8 +31,9 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 
 ## The base URL picks the wire (1 Jan 2027)
 
-- The wires of spec 05 §9 to §11 are written from public documentation. No request has been sent to
-  a live provider on them.
+- The wires of spec 05 §9 to §11 are written from public documentation. Against the live providers
+  only the refusal of a bad key has been seen (1 Jan 2027: Anthropic, OpenAI, Gemini, xAI, DeepSeek,
+  Quantum); no model has answered on them yet.
 - Everything is stateless (`store: false`, full history each call): sessions live in the host's log,
   work the same on every provider, and can move between providers.
 - Server-side extras are left out: Anthropic's `fallbacks`, hosted tools, `previous_response_id` and

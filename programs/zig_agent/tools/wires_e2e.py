@@ -6,7 +6,8 @@
 Each wire gets a tool round trip: the model thinks, reads a file, and answers. The
 server refuses a request that breaks the provider's documented rules, so a wrong body
 fails the run the way the provider would fail it. A second pass has the server refuse
-the replayed reasoning once, and a third cuts the stream before its terminal event.
+the replayed reasoning once, a third cuts the stream before its terminal event, and a
+fourth refuses the key, which must be said on stderr.
 The wire is named by the URL alone.
 """
 import json, os, subprocess, sys, tempfile, threading
@@ -160,6 +161,8 @@ def serve(wire, mode):
                 faults.append("%s: %s" % (type(e).__name__, e))
                 return self.send(400, "application/json", json.dumps({"error": {"message": str(e)}}))
             seen.append((step, signed))
+            if mode == "denied":
+                return self.send(401, "application/json", json.dumps({"error": {"message": "no such key"}}))
             if mode == "refuse" and signed:
                 return self.send(400, "application/json", json.dumps({"error": {"type": "invalid_request_error", "message": wire.refusal}}))
             out = wire.reply(step)
@@ -185,13 +188,15 @@ def run(agent, wire, mode):
     with tempfile.TemporaryDirectory() as d:
         open(os.path.join(d, "notes.txt"), "w").write("alpha\nbeta\ngamma\n")
         p = subprocess.run([agent, "--base-url", "http://127.0.0.1:%d%s" % (srv.server_port, wire.ending), "--api-key-env", "K",
-                            "--model", "gpt-6.3-astra", "--db", "none", "--json", "--tools", "ro", "--cwd", d, "What is in notes.txt?"],
+                            "--model", "gpt-6.3-astra", "--db", "none"] + (["--json"] if mode != "denied" else []) + ["--tools", "ro", "--cwd", d, "What is in notes.txt?"],
                            env={"K": "k", "HOME": d, "PATH": "/usr/bin:/bin", "TMPDIR": d}, capture_output=True, text=True, timeout=60)
     srv.shutdown()
     want = {"plain": [(1, False), (2, True)],
             "refuse": [(1, False), (2, True), (2, False)],
-            "cut": [(1, False), (1, False), (2, True)]}[mode]
-    ok = p.returncode == 0 and ANSWER in p.stdout and seen == want and not faults
+            "cut": [(1, False), (1, False), (2, True)],
+            "denied": [(1, False)]}[mode]
+    told = p.returncode == 1 and "no such key" in p.stderr if mode == "denied" else p.returncode == 0 and ANSWER in p.stdout
+    ok = told and seen == want and not faults
     print("%s %s %s" % ("PASS" if ok else "FAIL", wire.__name__.lower(), mode))
     if not ok:
         print("  requests %s, want %s\n  faults %s\n  exit %d\n  %s\n  %s" % (seen, want, faults, p.returncode, p.stdout[:600], p.stderr[:600]))
@@ -199,6 +204,6 @@ def run(agent, wire, mode):
 
 
 if __name__ == "__main__":
-    results = [run(sys.argv[1], w, m) for w in (Messages, Responses, Interactions) for m in ("plain", "refuse", "cut")]
+    results = [run(sys.argv[1], w, m) for w in (Messages, Responses, Interactions) for m in ("plain", "refuse", "cut", "denied")]
     print("%d/%d" % (sum(results), len(results)))
     sys.exit(0 if all(results) else 1)

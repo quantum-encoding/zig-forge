@@ -96,7 +96,8 @@ and none) → `tool_use` if any tool call streamed, else `end_turn`.
 
 - Non-2xx: `api error <status>: <body, first 2,000 chars>`; 429/5xx retried per `04` §1.7 with
   `Retry-After`.
-- Send failure: `http: error sending request for url (<url>)`, not retried.
+- Send failure: `http: error sending request for url (<url>): <cause>`, not retried. The cause is
+  the transport's own name for it (`ConnectionRefused`, `TlsInitializationFailed`).
 - 400 bodies the loop recognises (context overflow, output cap, window headroom): `08-compaction.md`.
 
 ### 1.4 Ollama-specific behaviour

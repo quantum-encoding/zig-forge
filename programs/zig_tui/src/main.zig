@@ -36,6 +36,7 @@ const usage_text =
     \\  --effort LEVEL           reasoning effort
     \\  --cwd DIR                working directory (default .)
     \\  --sessions DIR           session files
+    \\  --ca-bundle FILE         trusted certificates (PEM)
     \\  --history FILE           prompt history and session list (built with -Dzig-db)
     \\
     \\keys:
@@ -135,11 +136,13 @@ const Lane = struct {
     effort: ?[]const u8 = null,
     cwd: ?[]const u8 = null,
     sessions: ?[]const u8 = null,
+    ca_bundle: ?[]const u8 = null,
 
     fn take(self: *Lane, flag: []const u8, args: *std.process.Args.Iterator) bool {
         const flags = .{
             .{ "--base-url", "base_url" }, .{ "--model", "model" },   .{ "--api-format", "api_format" }, .{ "--api-key-env", "api_key_env" },
             .{ "--effort", "effort" },     .{ "--cwd", "cwd" },       .{ "--sessions", "sessions" },
+            .{ "--ca-bundle", "ca_bundle" },
         };
         inline for (flags) |f| if (std.mem.eql(u8, flag, f[0])) {
             @field(self, f[1]) = args.next() orelse fail(f[0] ++ " needs a value", .{});
@@ -161,7 +164,12 @@ const Lane = struct {
             try std.fmt.allocPrint(ar, "{s}/.local/share/zig-agent/sessions", .{d})
         else
             null;
+        const pem: ?[]const u8 = if (self.ca_bundle) |path|
+            platform.readFile(ar, path, 8 << 20) catch |err| fail("--ca-bundle {s}: {s}", .{ path, @errorName(err) })
+        else
+            null;
         return std.json.Stringify.valueAlloc(ar, .{
+            .ca_bundle_pem = pem,
             .backend = .{ .base_url = base, .kind = self.api_format orelse "auto", .api_key_env = self.api_key_env },
             .default_model = model,
             .effort = self.effort,

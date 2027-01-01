@@ -15,7 +15,7 @@ No C source, no `@cImport`; HTTP is `http_sentinel`'s promoted `HttpClient`.
 ```sh
 zig build                       # zig-agent, zig-agent-selftest, the replayer, libzig_agent.a
 zig build test                  # unit tests
-python3 tools/wires_e2e.py zig-out/bin/zig-agent   # the three newer wires over loopback; 9/9
+python3 tools/wires_e2e.py zig-out/bin/zig-agent   # the three newer wires over loopback; 12/12
 zig build conformance           # replay all 37 scenarios on 127.0.0.1:0; prints 37/37
 zig build -Dtarget=x86_64-linux-none -Doptimize=ReleaseSafe    # static, no libc
 zig build -Dtarget=aarch64-linux-none -Doptimize=ReleaseSafe   # static, no libc

@@ -585,7 +585,8 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
     } else {
         try os.writeAll(out_fd, collector.text.items);
         if (collector.text.items.len > 0) try os.writeAll(out_fd, "\n");
-        if (agent.sessionId()) |sid| stderrWrite(try std.fmt.allocPrint(ar, "[session {s} — resume with --session]\n", .{sid}));
+        for (collector.errors.items) |e| stderrWrite(try std.fmt.allocPrint(ar, "error: {s}\n", .{e}));
+        if (log != null) if (agent.sessionId()) |sid| stderrWrite(try std.fmt.allocPrint(ar, "[session {s} — resume with --session]\n", .{sid}));
     }
     // an ADK host reports the run's failure in band (errorCode), not in its exit
     return if (ok or adk_mode) 0 else 1;
