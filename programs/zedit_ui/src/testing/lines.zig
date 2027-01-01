@@ -130,6 +130,16 @@ test "places: the nearest, never inside characters that belong together" {
     try equal(9, l.width(row));
 }
 
+test "places: a picture made of two is one character, though the joiner between them is spelled out" {
+    var d = try doc("\u{1f469}\u{200d}\u{1f4bb}x");
+    defer d.deinit();
+    const l: lines.Lines = .{ .text = &d.text, .cols = 0 };
+    const row = l.rowOf(0);
+    try equal(13, l.width(row));
+    for ([_]f32{ 0.5, 2.1, 6, 10.4 }) |x| try equal(0, l.offAt(row, x));
+    try equal(11, l.offAt(row, 12.2));
+}
+
 test "a byte order mark is before the first row" {
     var d = try doc("\u{feff}one\ntwo");
     defer d.deinit();
