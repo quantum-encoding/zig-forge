@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Show that a Linux ELF is static and carries no C library.
 
-    python3 -I tools/check_static.py zig-out/cross/x86_64-linux-none/zig-tui ...
+    python3 -I tools/check_static.py zig-out/cross/x86_64-linux-none/zigix_agent ...
 
 For each file: machine, type, whether it has a PT_INTERP (a dynamic loader) or a
 PT_DYNAMIC segment (shared-library linking), and whether any libc marker string (glibc

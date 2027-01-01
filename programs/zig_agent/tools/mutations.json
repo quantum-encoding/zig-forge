@@ -193,5 +193,212 @@
   "guards": [
    "unit"
   ]
+ },
+ {
+  "id": "wires-origin-gate",
+  "file": "src/dialects.zig",
+  "old": "std.mem.eql(u8, from orelse return false, r.origin)",
+  "new": "(from != null)",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "wires-safe-id",
+  "file": "src/dialects.zig",
+  "old": "if (ok) return id;",
+  "new": "if (ok or id.len > 0) return id;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-usage-merge",
+  "file": "src/messages.zig",
+  "old": "if (json.getU64(u, \"input_tokens\")) |n| s.usage.fresh_input = n;",
+  "new": "s.usage.fresh_input = json.getU64(u, \"input_tokens\") orelse 0;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-role-merge",
+  "file": "src/messages.zig",
+  "old": "const joined = if (open) |r| eql(u8, r, role) else false;",
+  "new": "const joined = false;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-signature",
+  "file": "src/messages.zig",
+  "old": "if (eql(u8, kind, \"signature_delta\"))",
+  "new": "if (eql(u8, kind, \"signature\"))",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-terminal",
+  "file": "src/messages.zig",
+  "old": "pub fn end(_: *Decoder) !void {}",
+  "new": "pub fn end(s: *Decoder) !void {\n        try s.acc.messageStop();\n    }",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-binding",
+  "file": "src/messages.zig",
+  "old": "if (req.first_party and bound(req.model))",
+  "new": "if (false and bound(req.model))",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "messages-first-party",
+  "file": "src/messages.zig",
+  "old": "if (req.first_party) try o.raw(\",\\\"cache_control",
+  "new": "if (true) try o.raw(\",\\\"cache_control",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "responses-usage-write",
+  "file": "src/responses.zig",
+  "old": "input -| read -| written",
+  "new": "input -| read",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "responses-item-replay",
+  "file": "src/responses.zig",
+  "old": "if (sealed) s.acc.slots.items[n].item = item;",
+  "new": "",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "responses-incomplete",
+  "file": "src/responses.zig",
+  "old": "if (eql(u8, ev, \"incomplete\")) {",
+  "new": "if (false) {",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "responses-strict",
+  "file": "src/responses.zig",
+  "old": ",\\\"strict\\\":false}",
+  "new": "}",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "responses-call-id",
+  "file": "src/responses.zig",
+  "old": "json.getStr(item, \"call_id\") orelse json",
+  "new": "json.getStr(item, \"x\") orelse json",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "interactions-thoughts-billed",
+  "file": "src/interactions.zig",
+  "old": " + thoughts,",
+  "new": ",",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "interactions-arguments",
+  "file": "src/interactions.zig",
+  "old": "\"arguments_delta\"",
+  "new": "\"arguments\"",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "interactions-signature",
+  "file": "src/interactions.zig",
+  "old": "\"thought_signature\"",
+  "new": "\"signature\"",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "interactions-result-name",
+  "file": "src/interactions.zig",
+  "old": "if (names.get(r.tool_use_id)) |n|",
+  "new": "if (names.get(\"\")) |n|",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "endpoint-userinfo",
+  "file": "src/endpoint.zig",
+  "old": "if (std.mem.indexOfScalar(u8, authority, '@') != null) return null;",
+  "new": "",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "endpoint-tls-only",
+  "file": "src/endpoint.zig",
+  "old": "if (s.https) for (providers)",
+  "new": "for (providers)",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "endpoint-suffix",
+  "file": "src/endpoint.zig",
+  "old": "path = path[0 .. path.len - e.path.len];",
+  "new": "",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "session-action-owned",
+  "file": "src/session.zig",
+  "old": "const key = try s.arena.dupe(u8, id);",
+  "new": "const key = id;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "price-long-ignores-cache",
+  "file": "src/pricing.zig",
+  "old": "u.fresh_input + u.cache_read + u.cache_write > l.above",
+  "new": "u.fresh_input > l.above",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "price-long-at-threshold",
+  "file": "src/pricing.zig",
+  "old": "u.cache_write > l.above",
+  "new": "u.cache_write >= l.above",
+  "guards": [
+   "unit"
+  ]
  }
 ]

@@ -3,10 +3,9 @@
 // Two modes:
 //   * TARGET is an existing branch name → equivalent to `switch TARGET`
 //     (HEAD becomes "ref: refs/heads/<name>\n").
-//   * TARGET is a commit oid (full or ≥ 4-char prefix) → DETACHED HEAD
-//     checkout. We resolve the prefix against the loose store, run the
-//     same workdir-update workflow `switch` uses, but write the raw
-//     40-char hex into HEAD instead of a symbolic ref.
+//   * TARGET names a commit another way (revision.zig) → DETACHED HEAD
+//     checkout: as `switch`, but the raw 40-char hex goes into HEAD
+//     instead of a symbolic ref.
 //
 // We don't yet support `checkout <file>` (restore-from-index) — use
 // `zigit restore <file>` instead. Bundling them is a follow-up.
@@ -33,7 +32,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     if (try zigit.refs.tryResolve(allocator, io, repo.git_dir, ref_path)) |branch_commit| {
         const new_head = try std.fmt.allocPrint(allocator, "ref: {s}\n", .{ref_path});
         defer allocator.free(new_head);
-        try switch_cli.applyCommit(allocator, io, &repo, branch_commit, new_head);
+        try switch_cli.applyCommit(allocator, io, branch_commit, new_head);
 
         var msg_buf: [256]u8 = undefined;
         const msg = try std.fmt.bufPrint(&msg_buf, "Switched to branch '{s}'\n", .{target});
@@ -43,13 +42,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
 
     // Otherwise resolve as an oid (or prefix) → detached HEAD.
     var store = repo.looseStore();
-    const detached_oid = if (target.len == 40)
-        try zigit.Oid.fromHex(target)
-    else
-        store.resolvePrefix(target) catch |err| switch (err) {
-            error.ObjectNotFound => return error.NoSuchBranchOrCommit,
-            else => return err,
-        };
+    const detached_oid = zigit.revision.resolve(allocator, io, repo.git_dir, &store, target) catch |err| switch (err) {
+        error.ObjectNotFound => return error.NoSuchBranchOrCommit,
+        else => return err,
+    };
 
     var hex: [40]u8 = undefined;
     detached_oid.toHex(&hex);
@@ -57,7 +53,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     @memcpy(new_head_buf[0..40], &hex);
     new_head_buf[40] = '\n';
 
-    try switch_cli.applyCommit(allocator, io, &repo, detached_oid, new_head_buf[0..41]);
+    try switch_cli.applyCommit(allocator, io, detached_oid, new_head_buf[0..41]);
 
     var msg_buf: [256]u8 = undefined;
     const msg = try std.fmt.bufPrint(

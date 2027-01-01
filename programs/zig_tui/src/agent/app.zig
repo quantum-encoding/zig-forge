@@ -15,6 +15,7 @@ const host_mod = @import("host.zig");
 const ev = @import("event.zig");
 const tr = @import("transcript.zig");
 const view = @import("view.zig");
+const Splash = @import("splash.zig").Splash;
 const store_mod = @import("store.zig");
 const Composer = @import("composer.zig").Composer;
 
@@ -81,6 +82,8 @@ pub const App = struct {
     frame_arena: std.heap.ArenaAllocator,
     event_arena: std.heap.ArenaAllocator,
     pending_ctrl_c: bool = false,
+    /// Shown until the transcript has an entry.
+    splash: Splash = .{},
 
     pub fn init(allocator: std.mem.Allocator, agent: AgentHost, store: store_mod.Store) App {
         var self = App{
@@ -344,7 +347,7 @@ pub const App = struct {
         const sid = self.session_id orelse "";
         const tool = self.transcript.findTool(card.id);
         if (card.client) {
-            // zig-tui registers no client tools; a runtime that hands one out gets it back
+            // zigix_agent registers no client tools; a runtime that hands one out gets it back
             // without a result (`{"error":"no client result"}`, 07 §1.6).
             self.phase = .deciding;
             self.host.confirm(sid, card.id, .allow) catch |err| return self.notice(.err, "could not answer the host tool: {s}", .{@errorName(err)});
@@ -649,6 +652,7 @@ pub const App = struct {
 
         // Transcript.
         const area_h = box_top;
+        if (self.onStartScreen()) self.splash.draw(buf, area_h);
         const lines = view.layoutTranscript(a, &self.transcript, W, .{ .thinking_collapsed = self.thinking_collapsed }) catch &.{};
         const max_scroll = if (lines.len > area_h) lines.len - area_h else 0;
         if (self.scroll > max_scroll) self.scroll = max_scroll;
@@ -679,6 +683,10 @@ pub const App = struct {
 
         self.drawFooter(buf, footer_y, W);
         if (self.picker != null) self.drawPicker(buf, W, sep_y);
+    }
+
+    pub fn onStartScreen(self: *const App) bool {
+        return self.transcript.entries.items.len == 0;
     }
 
     fn tabsAsSpaces(a: std.mem.Allocator, s: []const u8) []const u8 {

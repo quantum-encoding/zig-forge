@@ -32,6 +32,8 @@ const Handle = struct {
     arena: std.heap.ArenaAllocator,
     agent: *za.agent.Agent,
     transport: za.transport.Transport,
+    logs: za.host.DirLogs,
+    builtins: za.builtins.Context,
     cb: EventCallback,
     user_data: ?*anyopaque,
 
@@ -44,6 +46,11 @@ const Handle = struct {
 };
 
 const allowed_tool_keys = [_][]const u8{ "name", "description", "input_schema", "confirm", "describe", "primary_arg" };
+
+fn envGet(env: []const [2][]const u8, name: []const u8) ?[]const u8 {
+    for (env) |kv| if (std.mem.eql(u8, kv[0], name) and kv[1].len > 0) return kv[1];
+    return null;
+}
 
 fn createImpl(config: []const u8, cb: EventCallback, user_data: ?*anyopaque) !*Handle {
     const h = try gpa.create(Handle);
@@ -61,41 +68,100 @@ fn createImpl(config: []const u8, cb: EventCallback, user_data: ?*anyopaque) !*H
         setError("agent_create: backend is required", .{});
         return error.BadConfig;
     };
-    const kind = json.getStr(backend, "kind") orelse "openai_chat";
-    const dialect = za.dialects.Dialect.parse(kind) orelse {
-        setError("agent_create: backend kind '{s}' is not one of openai_chat, quantum, generate_content", .{kind});
+    const kind = json.getStr(backend, "kind") orelse "auto";
+    const explicit = za.dialects.Dialect.parse(kind);
+    if (explicit == null and !std.mem.eql(u8, kind, "auto")) {
+        setError("agent_create: backend kind '{s}' is not one of auto, {s}", .{ kind, za.dialects.Dialect.names });
         return error.BadConfig;
-    };
+    }
     const base = json.getStr(backend, "base_url") orelse {
         setError("agent_create: backend.base_url is required", .{});
+        return error.BadConfig;
+    };
+    const ep = za.endpoint.resolve(ar, base, explicit) catch {
+        setError("agent_create: backend.base_url is not a usable http:// or https:// address", .{});
         return error.BadConfig;
     };
     const model = json.getStr(cfg, "default_model") orelse {
         setError("agent_create: default_model is required", .{});
         return error.BadConfig;
     };
+    var env: std.ArrayList([2][]const u8) = .empty;
+    if (json.getObj(cfg, "env")) |o| {
+        var it = o.iterator();
+        while (it.next()) |kv| if (kv.value_ptr.* == .string) try env.append(ar, .{ kv.key_ptr.*, kv.value_ptr.string });
+    }
+    var key = json.getStr(backend, "api_key");
+    if (key == null and env.items.len > 0) {
+        const named = json.getStr(backend, "api_key_env");
+        if (named orelse za.endpoint.keyVar(ep)) |name| {
+            key = envGet(env.items, name);
+            if (key == null and (named != null or ep.key_env != null)) {
+                setError("agent_create: {s} needs a key, and {s} is not set", .{ ep.base_url, name });
+                return error.BadConfig;
+            }
+        }
+    }
     h.transport.init(gpa, za.host.native_clock);
     if (json.getStr(cfg, "ca_bundle_pem")) |pem| h.transport.setCaBundlePem(pem) catch {
         setError("agent_create: ca_bundle_pem holds no usable certificate", .{});
         return error.BadConfig;
     };
+    var log: ?za.host.SessionLog = null;
+    if (json.getStr(cfg, "sessions_dir")) |dir| {
+        h.logs = .{ .gpa = gpa, .dir = dir };
+        za.workspace.makeParents(ar, try std.fmt.allocPrint(ar, "{s}/x", .{dir})) catch {
+            setError("agent_create: sessions_dir {s}: cannot be created", .{dir});
+            return error.BadConfig;
+        };
+        log = h.logs.log();
+    }
     const host: za.host.Host = .{
         .clock = za.host.native_clock,
         .random = za.host.native_random,
         .http = h.transport.http(),
         .events = .{ .ctx = h, .deliver = Handle.deliver },
+        .session_log = log,
     };
+    const home = envGet(env.items, "HOME");
+    var root: ?[]const u8 = null;
+    if (json.getStr(cfg, "workdir")) |dir| {
+        var buf: [4096]u8 = undefined;
+        const abs = if (dir.len > 0 and dir[0] == '/') dir else try std.fmt.allocPrint(ar, "{s}/{s}", .{ try za.os.getcwd(&buf), dir });
+        root = za.workspace.canonical(ar, abs) catch {
+            setError("agent_create: workdir {s}: not found", .{dir});
+            return error.BadConfig;
+        };
+    }
     var system: ?[]const u8 = za.context.page_context_rule;
     if (json.getStr(cfg, "system_prompt")) |s| system = try std.fmt.allocPrint(ar, "{s}\n\n{s}", .{ s, za.context.page_context_rule });
+    if (root) |r| if (try za.context.section(ar, r, if (home) |d| try std.fmt.allocPrint(ar, "{s}/.baton/BATON.md", .{d}) else null)) |files| {
+        system = try std.fmt.allocPrint(ar, "{s}\n\n{s}", .{ system.?, files });
+    };
     h.agent = try za.agent.Agent.create(gpa, host, .{
-        .endpoint = .{ .dialect = dialect, .base_url = base, .key = json.getStr(backend, "api_key") },
+        .endpoint = .{ .dialect = ep.dialect, .base_url = ep.base_url, .key = key },
         .model = model,
         .scope = json.getStr(cfg, "scope") orelse "default",
         .system_prompt = system,
         .max_iterations = if (json.getU64(cfg, "max_iterations")) |n| @intCast(n) else null,
         .max_output_tokens = json.getU64(cfg, "max_output_tokens") orelse 128_000,
         .context_window = json.getU64(cfg, "context_window"),
+        .effort = json.getStr(cfg, "effort"),
     });
+    if (root) |r| {
+        h.agent.workdir = r;
+        var pinned: std.ArrayList([]const u8) = .empty;
+        for ([_][]const u8{ "AGENT_CONFIG_HOME", "BATON_HOME" }) |n| if (envGet(env.items, n)) |v| try pinned.append(ar, v);
+        if (envGet(env.items, "XDG_DATA_HOME")) |v| try pinned.append(ar, try std.fmt.allocPrint(ar, "{s}/rust-agent", .{v}));
+        h.builtins = .{
+            .w = .{ .root = r, .home = home, .pinned_homes = pinned.items, .env = env.items },
+            .random = za.host.native_random.fill,
+            .mono_ns = za.host.native_clock.mono_ns,
+        };
+        var reg: za.tools.Registry = .{};
+        try za.builtins.register(&reg, ar, &h.builtins);
+        for (reg.list.items) |t| try h.agent.addTool(t);
+    }
     if (json.getArr(cfg, "client_tools")) |list| for (list) |t| {
         if (t != .object) {
             setError("agent_create client_tools: each entry must be an object", .{});

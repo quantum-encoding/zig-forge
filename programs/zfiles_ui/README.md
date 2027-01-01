@@ -7,7 +7,7 @@ step.
 
 ```zig
 var win: zfiles_ui.Window = undefined;
-try win.init(allocator, host, home, trash_files);   // Host: list, read, start, stop, terminal, now
+try win.init(allocator, host, home, trash_files);   // Host: list, read, start, stop, terminal, edit, now
 // client.App.init(..., &win.ui, win.options()). `start` gets a Job, to be done in a process of its
 // own by a jobs.Runner over a jobs.Sys; what that reports goes back to
 win.begun(i); win.failed(i, why); win.finished(stopped);
@@ -47,11 +47,14 @@ Builds and tests with Zig 0.16 and 0.17.
   the home, `..` goes up by the names, and `\\x0A` and the like are read as they are shown.
 - **Open in Terminal**, in the menu of a folder, on the empty part of the list and under Actions, gives
   the program that uses it the folder's path, as it is.
-- **Text files** open to read, the first 256 KiB. Nothing is run or handed to another program.
+- **A new file** is asked for its name, with the cursor before `.txt`: another ending can be given instead. It is empty.
+- **Text files** open in the text editor (`zedit_ui`), which the program that uses this starts. One that cannot be
+  edited, for it is too large or may not be written to, opens here to read, the first 256 KiB, and the reason is said.
+  Nothing else is run or handed to another program.
 
 Keys: arrows, Page Up and Down, Home, End and first letters move; Shift extends and Ctrl+click adds.
 Enter opens, Backspace or Alt+Up goes up, Alt+Home goes home. Ctrl+C, X, V copy, cut and paste, Ctrl+A
-selects all, Delete trashes, F2 renames, Ctrl+N makes a folder, Ctrl+H shows hidden files, F5 reads the
+selects all, Delete trashes, F2 renames, Ctrl+N makes a folder, Ctrl+Shift+N a file, Ctrl+H shows hidden files, F5 reads the
 folder again, Ctrl+Alt+T opens a terminal in it, and Ctrl+L
 edits the address, where Ctrl+C copies it. The other button of the mouse opens the menu.
 

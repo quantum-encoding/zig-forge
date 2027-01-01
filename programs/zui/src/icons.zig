@@ -3,6 +3,7 @@
 const std = @import("std");
 const zr = @import("zraster");
 const Theme = @import("theme.zig").Theme;
+const z_mark = @import("z_mark.zig");
 const Pixel = zr.Pixel;
 const Point = zr.path.Point;
 const Place = zr.path.Place;
@@ -12,22 +13,15 @@ pub const Icon = enum { zigix, terminal, files, monitor, settings, notes, window
 /// The icon of one of the desktop's own programs, by what it calls itself to the compositor.
 pub fn ofProgram(name: []const u8) ?Icon {
     const known = .{
-        .{ "terminal", .terminal },   .{ "files", .files }, .{ "monitor", .monitor },
+        .{ "terminal", .terminal }, .{ "files", .files },       .{ "text", .notes },           .{ "monitor", .monitor },
         .{ "settings", .settings }, .{ "zdemo-notes", .notes }, .{ "zdemo-counter", .window },
     };
     inline for (known) |k| if (std.mem.eql(u8, name, k[0])) return k[1];
     return null;
 }
 
-/// The Z, in a box of 800 by 742: two hooks, and between them a slanted frame.
-const z_box: Point = .{ 800, 742 };
-const z = [_][]const Point{
-    &.{ .{ 0, 0 }, .{ 453, 0 }, .{ 413, 61 }, .{ 111, 61 }, .{ 171, 158 }, .{ 338, 158 }, .{ 299, 221 }, .{ 137, 221 } },
-    &.{ .{ 528, 0 }, .{ 800, 0 }, .{ 272, 742 }, .{ 0, 742 } },
-    // Round the other way: the hole.
-    &.{ .{ 561, 61 }, .{ 115, 681 }, .{ 240, 681 }, .{ 685, 61 } },
-    &.{ .{ 502, 521 }, .{ 666, 521 }, .{ 800, 742 }, .{ 348, 742 }, .{ 388, 681 }, .{ 693, 681 }, .{ 634, 584 }, .{ 462, 584 } },
-};
+const z_box = z_mark.box;
+const z = z_mark.shape;
 
 /// Its mark alone, as wide as `width`, from (`x`, `y`) in device pixels.
 pub fn mark(cv: zr.Canvas, x: f32, y: f32, width: f32, ink: Pixel) void {

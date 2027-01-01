@@ -1,7 +1,8 @@
 # zig_agent
 
-zig_agent is a pure-Zig agent runtime: it sends a conversation to a model endpoint (OpenAI chat
-completions, the Quantum gateway, or Gemini `generateContent`), streams the reply, runs the tools the
+zig_agent is a pure-Zig agent runtime: it sends a conversation to a model endpoint (Anthropic
+Messages, OpenAI Responses or chat completions, Gemini Interactions or `generateContent`, or the
+Quantum gateway; the base URL says which), streams the reply, runs the tools the
 model calls under the operator's permissions, and reports every step to its host as JSON events.
 
 It is a library first (`src/root.zig`, module `zig_agent`), with a C ABI (`libzig_agent.a` +
@@ -14,24 +15,38 @@ No C source, no `@cImport`; HTTP is `http_sentinel`'s promoted `HttpClient`.
 ```sh
 zig build                       # zig-agent, zig-agent-selftest, the replayer, libzig_agent.a
 zig build test                  # unit tests
+python3 tools/wires_e2e.py zig-out/bin/zig-agent   # the three newer wires over loopback; 12/12
 zig build conformance           # replay all 37 scenarios on 127.0.0.1:0; prints 37/37
 zig build -Dtarget=x86_64-linux-none -Doptimize=ReleaseSafe    # static, no libc
 zig build -Dtarget=aarch64-linux-none -Doptimize=ReleaseSafe   # static, no libc
 zig build -Dtarget=aarch64-macos.26.0 -Doptimize=ReleaseSafe   # links libSystem
 ```
 
-Builds with Zig 0.17.0 (patched, `scripts/patch-zig-0.17.sh`) and 0.16.0.
+Builds with the forge's patched Zig 0.17.0 (`scripts/patch-zig-0.17.sh`), which `http_sentinel` needs.
 `zig-agent-selftest` takes no arguments, touches nothing beyond loopback and `$TMPDIR` (else
 `/tmp`), replays six embedded scenarios and prints `SELFTEST PASS` (exit 0) or `SELFTEST FAIL`.
 
 ## CLI
 
 ```sh
-zig-agent --base-url URL --api-format openai|quantum|gemini --model M [--api-key-env VAR] \
+zig-agent --base-url URL --model M [--api-key-env VAR] [--effort LEVEL] \
+          [--api-format openai|responses|anthropic|interactions|gemini|quantum] \
           [--tools none|ro|rw|yolo] [--approvals reject|park] [--deny RULE]... \
           [--db DIR|none] [--session ID] [--events FILE] [--json] [--cwd DIR] PROMPT
 zig-agent ... --session ID --confirm-action ACTION --decision approve|deny   # resume a parked card
 ```
+
+The URL picks the provider, its wire and its key variable:
+
+```sh
+zig-agent --base-url https://api.anthropic.com --model claude-opus-5-6 "…"                  # Messages
+zig-agent --base-url https://api.openai.com --model gpt-6.3-astra "…"                       # Responses
+zig-agent --base-url https://generativelanguage.googleapis.com --model gemini-3.8-flash "…" # Interactions
+zig-agent --base-url https://api.quantumencoding.ai --model gemini-helium "…"               # Quantum
+zig-agent --base-url http://127.0.0.1:11434/v1 --model llama "…"                            # chat completions
+```
+
+The whole table is `spec/05-dialects.md` §8.
 
 Exit 0 on a finished turn, 1 on an error or an unfinished turn, 2 on a usage error, 3 when a card is
 parked (`--approvals park`). `--events` writes one JSON event per line (spec 01); `--json` prints the
@@ -59,7 +74,8 @@ const host: za.host.Host = .{
     .session_log = logs.log(),              // or null: the session lives in memory
 };
 const agent = try za.Agent.create(gpa, host, .{
-    .endpoint = .{ .dialect = .openai_chat, .base_url = "https://…/v1", .key = key },
+    // ep = try za.endpoint.resolve(arena, "https://api.anthropic.com", null)
+    .endpoint = .{ .dialect = ep.dialect, .base_url = ep.base_url, .key = key },
     .model = "…",
     .system_prompt = null,                  // za.context.section() builds the context-file section
 });

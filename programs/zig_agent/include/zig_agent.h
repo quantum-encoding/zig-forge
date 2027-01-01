@@ -35,13 +35,20 @@ typedef void (*AgentEventCallback)(void *user_data, const char *event_json);
 #define AGENT_CANCELLED 4   /* agent_cancel stopped the turn */
 
 /* Create an agent. config_json:
- *   {"backend": {"kind": "openai_chat" | "quantum" | "generate_content",
- *                "base_url": "https://…", "api_key": "…"?},
+ *   {"backend": {"base_url": "https://…", "api_key": "…"?, "api_key_env": "VAR"?,
+ *                "kind": "auto" | "openai" | "responses" | "anthropic" |
+ *                        "interactions" | "gemini" | "quantum"?},
  *    "default_model": "…",
  *    "system_prompt": "…"?, "max_iterations": N?, "max_output_tokens": N?,
- *    "context_window": N?, "ca_bundle_pem": "-----BEGIN CERTIFICATE-----…"?,
+ *    "context_window": N?, "effort": "low" | "medium" | "high" | …?, "ca_bundle_pem": "-----BEGIN CERTIFICATE-----…"?,
  *    "client_tools": [{"name", "description", "input_schema",
- *                      "confirm": bool?, "describe": "…"?, "primary_arg": "…"?}]?}
+ *                      "confirm": bool?, "describe": "…"?, "primary_arg": "…"?}]?,
+ *    "workdir": "/path"?, "sessions_dir": "/path"?, "env": {"PATH": "…", …}?}
+ * Without a kind (or with "auto") the base URL names the wire.
+ * workdir adds the built-in file and command tools, rooted there; writes and
+ * commands arrive as cards to answer. sessions_dir keeps each session on disk.
+ * env is the host's environment: commands get a fixed subset of it, and with no
+ * api_key the provider's own variable (or api_key_env) is read from it.
  * Returns NULL on a bad config; agent_last_error says why. */
 AgentHandle *agent_create(const char *config_json, AgentEventCallback cb, void *user_data);
 

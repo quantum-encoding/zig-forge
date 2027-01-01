@@ -25,11 +25,26 @@ pub const ToolUse = struct {
     signature: ?[]const u8 = null,
     /// generate_content: the id was minted locally, so it is not replayed.
     local_id: bool = false,
+    /// `endpoint.origin` of the provider that signed the call.
+    origin: ?[]const u8 = null,
 };
 
 pub const Block = union(enum) {
-    text: struct { text: []const u8, signature: ?[]const u8 = null },
-    thinking: struct { thinking: []const u8, signature: ?[]const u8 = null },
+    text: struct {
+        text: []const u8,
+        signature: ?[]const u8 = null,
+        origin: ?[]const u8 = null,
+        /// Responses: `commentary` or `final_answer`, replayed as given.
+        phase: ?[]const u8 = null,
+    },
+    thinking: struct {
+        thinking: []const u8,
+        signature: ?[]const u8 = null,
+        origin: ?[]const u8 = null,
+        /// The provider's own item, replayed verbatim where the wire needs it
+        /// (a Responses reasoning item, a Messages redacted_thinking block).
+        item: ?Value = null,
+    },
     tool_use: ToolUse,
     tool_result: struct { tool_use_id: []const u8, content: []const u8, is_error: bool = false },
     /// A block kind v1 does not model, stored and replayed verbatim.
@@ -71,6 +86,14 @@ pub fn writeBlock(o: *json.Out, b: Block) !void {
                 try o.raw(",\"thought_signature\":");
                 try o.str(s);
             }
+            if (t.origin) |s| {
+                try o.raw(",\"origin\":");
+                try o.str(s);
+            }
+            if (t.phase) |s| {
+                try o.raw(",\"phase\":");
+                try o.str(s);
+            }
             try o.byte('}');
         },
         .thinking => |t| {
@@ -79,6 +102,14 @@ pub fn writeBlock(o: *json.Out, b: Block) !void {
             if (t.signature) |s| {
                 try o.raw(",\"signature\":");
                 try o.str(s);
+            }
+            if (t.origin) |s| {
+                try o.raw(",\"origin\":");
+                try o.str(s);
+            }
+            if (t.item) |v| {
+                try o.raw(",\"item\":");
+                try o.value(v);
             }
             try o.byte('}');
         },
@@ -94,6 +125,10 @@ pub fn writeBlock(o: *json.Out, b: Block) !void {
                 try o.str(s);
             }
             if (t.local_id) try o.raw(",\"local_id\":true");
+            if (t.origin) |s| {
+                try o.raw(",\"origin\":");
+                try o.str(s);
+            }
             try o.byte('}');
         },
         .tool_result => |t| {
@@ -121,9 +156,9 @@ pub fn writeBlocks(o: *json.Out, blocks: []const Block) !void {
 pub fn readBlock(arena: Allocator, v: Value) !Block {
     const ty = json.getStr(v, "type") orelse return .{ .other = v };
     if (std.mem.eql(u8, ty, "text")) {
-        return .{ .text = .{ .text = json.getStr(v, "text") orelse "", .signature = json.getStr(v, "thought_signature") } };
+        return .{ .text = .{ .text = json.getStr(v, "text") orelse "", .signature = json.getStr(v, "thought_signature"), .origin = json.getStr(v, "origin"), .phase = json.getStr(v, "phase") } };
     } else if (std.mem.eql(u8, ty, "thinking")) {
-        return .{ .thinking = .{ .thinking = json.getStr(v, "thinking") orelse "", .signature = json.getStr(v, "signature") } };
+        return .{ .thinking = .{ .thinking = json.getStr(v, "thinking") orelse "", .signature = json.getStr(v, "signature"), .origin = json.getStr(v, "origin"), .item = json.get(v, "item") } };
     } else if (std.mem.eql(u8, ty, "tool_use")) {
         return .{ .tool_use = .{
             .id = json.getStr(v, "id") orelse "",
@@ -131,6 +166,7 @@ pub fn readBlock(arena: Allocator, v: Value) !Block {
             .input = json.get(v, "input") orelse json.emptyObject(arena),
             .signature = json.getStr(v, "thought_signature"),
             .local_id = json.getBool(v, "local_id") orelse false,
+            .origin = json.getStr(v, "origin"),
         } };
     } else if (std.mem.eql(u8, ty, "tool_result")) {
         const content: []const u8 = blk: {

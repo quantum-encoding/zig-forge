@@ -8,5 +8,7 @@
         "build.zig.zon",
         "src",
     },
-    .dependencies = .{},
+    .dependencies = .{
+        .zig_agent = .{ .path = "../zig_agent" },
+    },
 }

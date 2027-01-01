@@ -2,16 +2,26 @@
 
 `zig_tui` is a pure-Zig terminal UI framework (cell buffer, Unicode width tables, input
 parser, differential ANSI renderer, poll-based terminal loop, layouts, themes, widgets) and,
-built on it, `zig-tui`, the interactive terminal frontend that drives the `zig_agent`
+built on it, `zigix_agent`, the interactive terminal frontend that drives the `zig_agent`
 runtime through one small seam, `AgentHost`.
 
-## zig-tui
+## zigix_agent
 
 ```sh
-zig build                       # zig-out/bin/zig-tui (and tui-demo, the widget demo)
-zig-out/bin/zig-tui --demo      # a scripted agent replays recorded turns, one per message
-zig-out/bin/zig-tui --config agent.json      # the zig_agent runtime (build with -Dzig-agent-lib)
+zig build                       # zig-out/bin/zigix_agent (and tui-demo, the widget demo)
+zig-out/bin/zigix_agent --demo      # a scripted agent replays recorded turns, one per message
+zig-out/bin/zigix_agent --base-url https://api.anthropic.com --model claude-opus-5-6
+zig-out/bin/zigix_agent --config agent.json      # the same, from an agent_create config
 ```
+
+It starts on the Zigix Z: in 24-bit colour where `COLORTERM` says so, in plain blocks or ASCII elsewhere.
+The first message replaces it.
+
+The base URL picks the provider, its wire and the variable its key is read from
+(`programs/zig_agent/spec/05-dialects.md` §8). The agent works in `--cwd` (default: here) with the
+runtime's file and command tools; sessions are kept in `--sessions` (default
+`~/.local/share/zig-agent/sessions`). `--effort`, `--api-format` and `--api-key-env` are optional. On a system with no certificate store,
+such as a Zigix image built without one, `--ca-bundle FILE` names the trusted certificates.
 
 `--demo` plays recordings from `programs/zig_agent/conformance/scenarios` (thinking, a code
 block, tool cards, an approval card, a mid-turn tier change, the builtins tour, a steer, a
@@ -50,12 +60,12 @@ list sessions, a wake descriptor and a pump. Two implementations:
   timing; cancel, steer and interject generate what the spec says the runtime emits.
 - `FfiAgent` (`src/agent/ffi_adapter.zig`): the zig_agent C ABI (`agent_create`, `agent_send`,
   `agent_confirm`, `agent_steer`, `agent_cancel`, `agent_take_pending_steer`), blocking calls
-  on a worker thread, events through a queue and a wake pipe. Built in with
-  `-Dzig-agent-lib=/path/to/libzig_agent.a`.
+  on a worker thread, events through a queue and a wake pipe. The runtime is built from
+  `../zig_agent`; `-Dzig-agent-lib=/path/to/libzig_agent.a` links a prebuilt one.
 
 `src/agent/store.zig` is the storage seam (prompt history, session index): `MemoryStore`, or
 `ZigDbStore` (`src/agent/zigdb_store.zig`) over a zig_db file with `-Dzig-db=../zig_db` and
-`zig-tui --history FILE`.
+`zigix_agent --history FILE`.
 
 ## Framework
 
@@ -81,11 +91,12 @@ list sessions, a wake descriptor and a pump. Two implementations:
 
 ```sh
 zig build test                                   # unit tests, goldens, renderer property
-zig build cross -Doptimize=ReleaseSmall          # zig-out/cross/{aarch64-macos.26.0,x86_64-linux-none,aarch64-linux-none}/zig-tui
-python3 -I tools/check_static.py zig-out/cross/*-linux-none/zig-tui    # no PT_INTERP / PT_DYNAMIC / libc
+zig build cross -Doptimize=ReleaseSmall          # zig-out/cross/{aarch64-macos.26.0,x86_64-linux-none,aarch64-linux-none}/zigix_agent
+python3 -I tools/check_static.py zig-out/cross/*-linux-none/zigix_agent    # no PT_INTERP / PT_DYNAMIC / libc
 python3 -I tools/update_goldens.py <zig>         # rewrite src/agent/goldens/ from what renders now
 python3 -I tools/mutate.py <zig>                 # MUTATIONS.md
-python3 -I tools/e2e_zig_agent.py zig-out/bin/zig-tui ../zig_agent/conformance thinking /tmp/e2e "What is 2+2?"
+python3 -I tools/e2e_wires.py zig-out/bin/zigix_agent   # one turn on each newer wire; 4/4
+python3 -I tools/e2e_zig_agent.py zig-out/bin/zigix_agent ../zig_agent/conformance thinking /tmp/e2e "What is 2+2?"
 ```
 
 Builds and tests with Zig 0.17.0 (the forge's patched toolchain) and 0.16.0. The test suite
@@ -96,11 +107,11 @@ screen, and every frame is checked against what the app drew. The renderer prope
 ## Status
 
 v1. Decisions and their reasons: `DECISIONS.md`. Mutation results: `MUTATIONS.md`.
-`tools/e2e_zig_agent.py` runs zig-tui on the real zig_agent runtime against the conformance
+`tools/e2e_zig_agent.py` runs zigix_agent on the real zig_agent runtime against the conformance
 fake provider (checked with the runtime at commit `5ddd41d3`: a full turn, and a cancel).
 
 ### Known issues
 
-- Once, on a very busy host, a zig-tui whose terminal had been resized went on showing an earlier
+- Once, on a very busy host, a zigix_agent whose terminal had been resized went on showing an earlier
   size until the next key. It was not seen again in 38 repeats in an emulated machine and 120 on a
   pseudo-terminal of macOS, and is not explained.

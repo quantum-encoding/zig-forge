@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// Conformance recordings from programs/zig_agent used as realistic agent input: the
-/// ScriptedAgent replays them in the test suite and in `zig-tui --demo`.
+/// ScriptedAgent replays them in the test suite and in `zigix_agent --demo`.
 const scenario_files = [_][]const u8{
     "plain_text/events.jsonl",
     "thinking/events.jsonl",
@@ -33,8 +33,8 @@ pub fn build(b: *std.Build) void {
     // `*-linux-none` target is a static binary; macOS links libSystem.
     const libc: ?bool = if (target.result.os.tag == .linux) null else true;
 
-    const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "libzig_agent.a implementing the zig_agent C ABI; builds the zig_agent adapter into zig-tui");
-    const zig_db_dir = b.option([]const u8, "zig-db", "Path to programs/zig_db: build the zig_db storage adapter (zig-tui --history FILE)");
+    const zig_agent_lib = b.option([]const u8, "zig-agent-lib", "Link this libzig_agent.a instead of building the runtime from ../zig_agent");
+    const zig_db_dir = b.option([]const u8, "zig-db", "Path to programs/zig_db: build the zig_db storage adapter (zigix_agent --history FILE)");
     const golden_dump = b.option(bool, "golden-dump", "Print every golden screen the suite renders (tools/update_goldens.py)") orelse false;
 
     // Main library module — exposed as a consumable module for other
@@ -49,7 +49,6 @@ pub fn build(b: *std.Build) void {
     const scenarios = scenarioModule(b);
 
     const options = b.addOptions();
-    options.addOption(bool, "zig_agent", zig_agent_lib != null);
     options.addOption(bool, "zig_db", zig_db_dir != null);
     options.addOption(bool, "golden_dump", golden_dump);
 
@@ -75,15 +74,15 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());
     if (@hasDecl(std.Build.Step.Run, "addPassthruArgs")) run_cmd.addPassthruArgs() else if (b.args) |args| run_cmd.addArgs(args);
-    const run_step = b.step("run", "Run zig-tui (pass --demo for the scripted agent)");
+    const run_step = b.step("run", "Run zigix_agent (pass --demo for the scripted agent)");
     run_step.dependOn(&run_cmd.step);
 
     const demo_run = b.addRunArtifact(demo);
     const demo_step = b.step("run-demo", "Run the widget demo application");
     demo_step.dependOn(&demo_run.step);
 
-    // `zig build cross`: zig-tui for the three supported targets, under zig-out/cross/.
-    const cross_step = b.step("cross", "Build zig-tui for aarch64-macos, x86_64-linux-none and aarch64-linux-none");
+    // `zig build cross`: zigix_agent for the three supported targets, under zig-out/cross/.
+    const cross_step = b.step("cross", "Build zigix_agent for aarch64-macos, x86_64-linux-none and aarch64-linux-none");
     const v26: std.Target.Query.OsVersion = .{ .semver = .{ .major = 26, .minor = 0, .patch = 0 } };
     const cross_targets = [_]struct { name: []const u8, query: std.Target.Query }{
         .{ .name = "aarch64-macos.26.0", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = v26 } },
@@ -116,6 +115,7 @@ pub fn build(b: *std.Build) void {
     });
     test_mod.addImport("scenarios", scenarios);
     test_mod.addImport("zterm_vt", zterm);
+    test_mod.addImport("z_mark", zMark(b));
     test_mod.addOptions("build_options", options);
     if (zig_db) |m| test_mod.addImport("zig_db", m);
     const lib_tests = b.addTest(.{ .root_module = test_mod });
@@ -140,9 +140,19 @@ fn addTuiExe(
         .link_libc = libc,
     });
     mod.addImport("scenarios", scenarios);
+    mod.addImport("z_mark", zMark(b));
     mod.addOptions("build_options", options);
-    if (zig_agent_lib) |path| mod.addObjectFile(.{ .cwd_relative = path });
-    return b.addExecutable(.{ .name = "zig-tui", .root_module = mod });
+    if (zig_agent_lib) |path| {
+        mod.addObjectFile(.{ .cwd_relative = path });
+    } else {
+        mod.linkLibrary(b.dependency("zig_agent", .{ .target = target, .optimize = optimize }).artifact("zig_agent"));
+    }
+    return b.addExecutable(.{ .name = "zigix_agent", .root_module = mod });
+}
+
+/// The shape of the Zigix Z, which the desktop's toolkit draws from the same file.
+fn zMark(b: *std.Build) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("../zui/src/z_mark.zig") });
 }
 
 /// zig_db as a module, from its source directory (`-Dzig-db=../zig_db`).

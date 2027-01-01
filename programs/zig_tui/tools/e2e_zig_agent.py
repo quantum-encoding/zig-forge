@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""One turn of zig-tui on the real zig_agent runtime, in a pseudo-terminal.
+"""One turn of zigix_agent on the real zig_agent runtime, in a pseudo-terminal.
 
-    python3 -I tools/e2e_zig_agent.py <zig-tui built with -Dzig-agent-lib> \\
+    python3 -I tools/e2e_zig_agent.py <zigix_agent built with -Dzig-agent-lib> \\
         <programs/zig_agent/conformance> <scenario> <work-dir> "<prompt>" [--cancel-after S]
 
 Starts the conformance fake provider (harness/fake_provider.py) on 127.0.0.1:0 with the
-scenario's script.json, writes an agent_create config pointing at it, runs zig-tui
+scenario's script.json, writes an agent_create config pointing at it, runs zigix_agent
 --config in a pty, types the prompt, optionally presses Esc after S seconds, quits with
 Ctrl+D, and prints which of the scenario's recorded text deltas reached the screen.
 """
@@ -70,7 +70,7 @@ def main():
         pump(1.0)
         _, status = os.waitpid(pid, 0)
         text = bytes(out)
-        print(f"zig-tui exit {os.waitstatus_to_exitcode(status)}, {len(text)} bytes written")
+        print(f"zigix_agent exit {os.waitstatus_to_exitcode(status)}, {len(text)} bytes written")
         events = [json.loads(l) for l in open(os.path.join(sdir, "events.jsonl")) if l.strip()]
         for e in events:
             if e["type"] in ("text", "thinking", "error"):

@@ -113,3 +113,14 @@ zig_agent terminal frontend); the spec references are to `programs/zig_agent/spe
 - Goldens are text rows + one style letter per cell + legend, compared byte for byte; `-Dgolden-dump=true` + `tools/update_goldens.py` regenerate. Why: readable diffs in review; styles are part of the screen.
 - Every frame of every golden test is checked against the VT (no torn cells, no wrap, no scroll, no unknown sequence). Why: a golden only checks chosen moments; the check covers every frame in between, resizes included.
 - The VT takes widths from the generated table, not from the renderer's policy. Why: a policy mutation must show as a moved character.
+
+## Start screen (1 Jan 2027)
+
+- The executable is `zigix_agent`; the library module stays `zig_tui`.
+- The Z comes from `../zui/src/z_mark.zig`, which the desktop's toolkit draws from too. Colours are
+  those of the system's boot picture.
+- Half blocks, not quadrants: a quadrant cell has two colours for four pixels, which loses the soft edges.
+- 24-bit colour needs COLORTERM `truecolor` or `24bit`; NO_COLOR or no COLORTERM gives plain blocks;
+  TERM `linux` or `dumb`, or a locale that is not UTF-8, gives ASCII.
+- The light crosses once, in 0.7 s, while input already works; then nothing is redrawn. The first
+  transcript entry replaces the screen.

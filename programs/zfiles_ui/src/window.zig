@@ -45,12 +45,26 @@ pub const Host = struct {
         stop: *const fn (*anyopaque) void,
         /// Open a terminal in this folder.
         terminal: *const fn (*anyopaque, path: []const u8) jobs.Fault!void,
+        /// Open the text editor with this file, if it is one that can be changed there.
+        edit: *const fn (*anyopaque, path: []const u8) Editing,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
     };
 };
 
-const Act = enum { open, terminal, up, home, trash, new_folder, rename, copy, cut, paste, delete, restore, erase, empty, all, hidden, refresh };
+/// What became of a text file that was to be edited.
+pub const Editing = enum {
+    opened,
+    /// The user may not write to it.
+    read_only,
+    too_large,
+    /// The program is missing, or did not start.
+    no_editor,
+};
+
+/// A new file is a text file unless its name is given another ending.
+const text_ending = ".txt";
+const Act = enum { open, terminal, up, home, trash, new_folder, new_file, rename, copy, cut, paste, delete, restore, erase, empty, all, hidden, refresh };
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
@@ -88,7 +102,7 @@ pub const Window = struct {
     fold_text: [max_folds][names.max_shown + 3]u8 = undefined,
     dialog: w.Dialog = .{ .title = "", .message = "", .buttons = &.{} },
     asking: enum { none, conflict, erase, told } = .none,
-    naming: enum { none, new_folder, rename } = .none,
+    naming: enum { none, new_folder, new_file, rename } = .none,
     renaming: []const u8 = "",
     /// The folder the menu was opened on, by its row; null: the one that is shown.
     menu_folder: ?usize = null,
@@ -258,6 +272,8 @@ pub const Window = struct {
             return self.tell("This file cannot be opened", e.name, jobs.explain(&b, x, ""));
         };
         if (!isText(got)) return self.tell("This cannot be shown", e.name, "It is not text.");
+        const editing = self.host.vt.edit(self.host.ctx, path);
+        if (editing == .opened) return;
         self.reading = true;
         self.relabel();
         self.reader.set(got);
@@ -265,7 +281,13 @@ pub const Window = struct {
         self.ui.relayout();
         self.ui.setFocus(self.reader.widget());
         self.address.set(path);
-        if (got.len == self.read_buf.len) self.say("Only the first {d} kB are shown.", .{read_limit >> 10}) else self.say("{d} lines", .{self.reader.lines});
+        const why = switch (editing) {
+            .opened => unreachable, // zig-lens-ignore: UNREACHABLE returned above
+            .read_only => "Read only: you may not write to this file.",
+            .too_large => "Read only: this file is too large for the text editor.",
+            .no_editor => "Read only: the text editor did not open.",
+        };
+        if (got.len == self.read_buf.len) self.say("{s} Only the first {d} kB are shown.", .{ why, read_limit >> 10 }) else self.say("{s} {d} lines", .{ why, self.reader.lines });
     }
 
     fn closeReader(self: *Window) void {
@@ -443,6 +465,7 @@ pub const Window = struct {
             add(self, &k, .rename, "Rename\u{2026}", n == 1 and idle);
             add(self, &k, .delete, "Move to the trash", n > 0 and idle);
             add(self, &k, .new_folder, "New folder\u{2026}", idle);
+            add(self, &k, .new_file, "New file\u{2026}", idle);
         }
         add(self, &k, .all, "Select all", self.list.entries.len > 0);
         add(self, &k, .hidden, if (self.show_hidden) "Hide hidden files" else "Show hidden files", true);
@@ -473,6 +496,7 @@ pub const Window = struct {
             .copy, .cut => if (n > 0 and !self.underTrash()) self.hold(act == .cut),
             .paste => if (!locked and !self.underTrash()) self.paste(),
             .new_folder => if (!locked and !self.underTrash()) self.name(.new_folder, ""),
+            .new_file => if (!locked and !self.underTrash()) self.name(.new_file, text_ending),
             .rename => if (!locked and !self.underTrash() and n == 1) self.name(.rename, self.list.entries[self.firstSelected().?].name),
             .delete => if (!locked and n > 0) {
                 if (self.inTrash()) return self.askErase(false);
@@ -625,9 +649,15 @@ pub const Window = struct {
         self.endAddress();
         self.naming = what;
         self.renaming = self.listing.arena.allocator().dupe(u8, text) catch return;
-        self.field.placeholder = if (what == .rename) "New name" else "Name of the new folder";
+        self.field.placeholder = switch (what) {
+            .rename => "New name",
+            .new_file => "Name of the new file",
+            else => "Name of the new folder",
+        };
         // One that cannot be typed is not put there to be kept by mistake.
         self.field.setText(if (names.wrong(text) == null) text else "");
+        // What is typed goes before the ending, which can be changed as well.
+        if (what == .new_file) _ = self.field.edit.home();
         self.kids[2] = self.field.widget();
         self.ui.relayout();
         self.ui.setFocus(self.field.widget());
@@ -644,13 +674,20 @@ pub const Window = struct {
 
     fn named(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         const self = of(ctx.?);
-        const text = self.field.text();
         const what = self.naming;
+        const typed = self.field.text();
+        // The ending alone would be a hidden file.
+        const plain = what == .new_file and std.mem.eql(u8, typed, text_ending);
+        const text = if (plain) "New file" ++ text_ending else typed;
         if (what == .rename and std.mem.eql(u8, text, self.renaming)) return self.endNaming();
         if (names.wrong(text)) |bad| return self.tell("That name will not do", text, names.why(bad));
-        const a = self.fresh(if (what == .rename) .rename else .make_dir);
+        const a = self.fresh(switch (what) {
+            .rename => .rename,
+            .new_file => .make_file,
+            else => .make_dir,
+        });
         const from = if (what == .rename) names.join(a, self.path.items, self.renaming) catch return else "";
-        self.job.append(a, .{ .from = from, .to = names.join(a, self.path.items, text) catch return }) catch return;
+        self.job.append(a, .{ .from = from, .to = (if (plain and self.taken(text) != null) self.free(a, text) else names.join(a, self.path.items, text) catch null) orelse return }) catch return;
         self.endNaming();
         self.start();
     }
@@ -686,7 +723,7 @@ pub const Window = struct {
             .restore => "Putting back",
             .erase => "Deleting",
             .rename => "Renaming",
-            .make_dir => "Making",
+            .make_dir, .make_file => "Making",
         };
         var b: [names.max_shown + 3]u8 = undefined;
         self.say("{s} {s} ({d} of {d})", .{ verb, self.short(&b, self.subject(i)), i + 1, self.job.items.len });
@@ -711,7 +748,7 @@ pub const Window = struct {
         }
         // To what is new, or to where the old one was.
         const keep: ?[]const u8 = switch (self.kind) {
-            .copy, .move, .rename, .make_dir => names.base(self.job.items[self.job.items.len - 1].to),
+            .copy, .move, .rename, .make_dir, .make_file => names.base(self.job.items[self.job.items.len - 1].to),
             else => null,
         };
         if (!self.reading) self.again(if (self.failures == 0 and !stopped) keep else null);
@@ -832,7 +869,7 @@ pub const Window = struct {
             'x' => .cut,
             'v' => .paste,
             'h' => .hidden,
-            'n' => .new_folder,
+            'n' => if (k.mods.shift) .new_file else .new_folder,
             else => return false,
         } else if (k.mods.alt) (if (k.sym == sym.up) .up else if (k.sym == sym.home) .home else return false) else switch (k.sym) {
             sym.backspace => .up,
