@@ -10,7 +10,7 @@ pub const max = 255;
 pub const max_shown = max * 5;
 
 /// Whether this character would not show as itself.
-fn hidden(cp: u21) bool {
+pub fn hidden(cp: u21) bool {
     return switch (cp) {
         0...0x1f, 0x7f...0x9f => true,
         // Soft hyphen, zero width, direction marks and overrides, separators, invisible operators,
@@ -19,6 +19,14 @@ fn hidden(cp: u21) bool {
         0xe0000...0xe0fff => true,
         else => false,
     };
+}
+
+/// Longest that `spell` writes.
+pub const max_spelled = 10;
+
+/// A character that is `hidden` as it is shown: `\x1B`, or `\u{202E}`.
+pub fn spell(buf: *[max_spelled]u8, cp: u21) []const u8 {
+    return (if (cp < 0x80) std.fmt.bufPrint(buf, "\\x{X:0>2}", .{cp}) else std.fmt.bufPrint(buf, "\\u{{{X}}}", .{cp})) catch unreachable; // zig-lens-ignore: CATCH-UNREACHABLE at most six digits and four characters
 }
 
 const Piece = struct { len: usize, cp: ?u21 };
@@ -51,9 +59,10 @@ pub fn safe(buf: []u8, name: []const u8) []const u8 {
     while (i < name.len) {
         const p = next(name[i..]);
         const kept = w.end;
+        var b: [max_spelled]u8 = undefined;
         const r = if (as_is)
             w.writeAll(name[i..][0..p.len])
-        else if (p.cp) |cp| (if (cp == '\\') w.writeAll("\\\\") else if (!hidden(cp)) w.writeAll(name[i..][0..p.len]) else if (cp < 0x80) w.print("\\x{X:0>2}", .{cp}) else w.print("\\u{{{X}}}", .{cp})) else w.print("\\x{X:0>2}", .{name[i]});
+        else if (p.cp) |cp| (if (cp == '\\') w.writeAll("\\\\") else if (!hidden(cp)) w.writeAll(name[i..][0..p.len]) else w.writeAll(spell(&b, cp))) else w.print("\\x{X:0>2}", .{name[i]});
         r catch {
             w.end = kept;
             break;

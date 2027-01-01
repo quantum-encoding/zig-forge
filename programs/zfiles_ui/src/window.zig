@@ -45,9 +45,21 @@ pub const Host = struct {
         stop: *const fn (*anyopaque) void,
         /// Open a terminal in this folder.
         terminal: *const fn (*anyopaque, path: []const u8) jobs.Fault!void,
+        /// Open the text editor with this file, if it is one that can be changed there.
+        edit: *const fn (*anyopaque, path: []const u8) Editing,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
     };
+};
+
+/// What became of a text file that was to be edited.
+pub const Editing = enum {
+    opened,
+    /// The user may not write to it.
+    read_only,
+    too_large,
+    /// The program is missing, or did not start.
+    no_editor,
 };
 
 /// A new file is a text file unless its name is given another ending.
@@ -260,6 +272,8 @@ pub const Window = struct {
             return self.tell("This file cannot be opened", e.name, jobs.explain(&b, x, ""));
         };
         if (!isText(got)) return self.tell("This cannot be shown", e.name, "It is not text.");
+        const editing = self.host.vt.edit(self.host.ctx, path);
+        if (editing == .opened) return;
         self.reading = true;
         self.relabel();
         self.reader.set(got);
@@ -267,7 +281,13 @@ pub const Window = struct {
         self.ui.relayout();
         self.ui.setFocus(self.reader.widget());
         self.address.set(path);
-        if (got.len == self.read_buf.len) self.say("Only the first {d} kB are shown.", .{read_limit >> 10}) else self.say("{d} lines", .{self.reader.lines});
+        const why = switch (editing) {
+            .opened => unreachable, // zig-lens-ignore: UNREACHABLE returned above
+            .read_only => "Read only: you may not write to this file.",
+            .too_large => "Read only: this file is too large for the text editor.",
+            .no_editor => "Read only: the text editor did not open.",
+        };
+        if (got.len == self.read_buf.len) self.say("{s} Only the first {d} kB are shown.", .{ why, read_limit >> 10 }) else self.say("{s} {d} lines", .{ why, self.reader.lines });
     }
 
     fn closeReader(self: *Window) void {
