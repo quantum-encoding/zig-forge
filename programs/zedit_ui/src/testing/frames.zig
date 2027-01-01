@@ -19,7 +19,7 @@ const text =
     "A colour: \x1b[31mred\x1b[0m. Turned round: \u{202e}abc\u{202c}. Put together: e\u{301} a\u{308}. Wide: \u{6f22}\u{5b57}.\n" ++
     "\n{\n    \"name\": \"value\",\n    \"list\": [1, 2, 3]\n}\n";
 
-const What = enum { text, selected, long, sideways, menu, actions, find, place, close, theirs, restore, read_only, new, small, refused };
+const What = enum { text, selected, name, long, sideways, menu, actions, find, place, close, theirs, restore, read_only, new, small, refused };
 
 fn scene(comptime scale: u16, comptime theme: []const u8, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -39,7 +39,7 @@ fn scene(comptime scale: u16, comptime theme: []const u8, comptime what: What) *
                 try d.rewrite(path, out.items);
             }
             if (what == .read_only) d.fs.fail_at = d.fs.ops;
-            if (what != .new) d.win.open(if (what == .refused) home else path);
+            if (what != .new and what != .name) d.win.open(if (what == .refused) home else path);
             switch (what) {
                 .text, .new, .read_only, .refused => {},
                 .selected => {
@@ -72,6 +72,11 @@ fn scene(comptime scale: u16, comptime theme: []const u8, comptime what: What) *
                 .place => {
                     d.ctrl('n');
                     d.ctrlShift('S');
+                },
+                .name => {
+                    d.typed("A letter\n");
+                    d.ctrl('s');
+                    d.typed("letter");
                 },
                 .close => {
                     d.typed("x");
@@ -113,6 +118,7 @@ test "goldens: a text, its menus, and the questions" {
         .{ .name = "actions-light@1x", .width = w, .height = h, .render = scene(1, "light", .actions) },
         .{ .name = "find@1x", .width = w, .height = h, .render = scene(1, "dark", .find) },
         .{ .name = "place@1x", .width = w, .height = h, .render = scene(1, "dark", .place) },
+        .{ .name = "name@1x", .width = w, .height = h, .render = scene(1, "dark", .name) },
         .{ .name = "close@1x", .width = w, .height = h, .render = scene(1, "dark", .close) },
         .{ .name = "theirs-light@1x", .width = w, .height = h, .render = scene(1, "light", .theirs) },
         .{ .name = "restore@1x", .width = w, .height = h, .render = scene(1, "dark", .restore) },

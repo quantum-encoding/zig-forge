@@ -88,6 +88,7 @@ test "a new text asks where it goes, and asks before it takes the place of anoth
     d.typed("new\n");
     d.ctrl('s');
     try eq(desk.home ++ "/.txt", d.win.field.text());
+    try equal(0, d.win.field.scroll);
     d.press(sym.@"return");
     try expect(d.asks("That name will not do"));
     d.press(sym.@"return");

@@ -348,6 +348,9 @@ pub const Window = struct {
             for (0..ending.len) |_| _ = self.field.edit.left();
         }
         self.rearrange(self.field.widget());
+        // How much of it is seen goes by the width it has now.
+        self.field.scroll = 0;
+        self.field.insert(&self.ui, "");
     }
 
     fn askLine(self: *Window) void {
@@ -400,6 +403,7 @@ pub const Window = struct {
         var b: [200]u8 = undefined;
         const n = self.file.doc.text.copy(s.from(), b[0..@intCast(@min(b.len, s.to() - s.from()))]);
         if (n > 0 and n < b.len and names.plain(b[0..n])) self.query.setText(b[0..n]);
+        self.query.scroll = 0;
         self.find_from = s.from();
         self.find_open = true;
         self.rearrange(self.query.widget());
