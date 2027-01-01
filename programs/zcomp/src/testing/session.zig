@@ -593,6 +593,59 @@ test "the button for the command line: by the pointer and the keyboard, also whi
     try testing.expectEqual(4, asked.texts);
 }
 
+test "root is told that it has no session here, and its password goes nowhere" {
+    const ways = [_][]const u8{ "root\r", "root\r\r", "root\tsecret\r", "root\tsecret\t\r" };
+    for (ways, 0..) |keys, i| {
+        var asked: Asked = .{};
+        var g: login.Greeter = undefined;
+        try g.init(testing.allocator, &asked, Asked.submit);
+        defer g.deinit();
+        if (i % 2 == 0) g.offerText(Asked.toText);
+        Asked.type_(&g, keys);
+        try testing.expect(asked.submits == 0 and !g.busy and g.password.text().len == 0);
+        // What is typed right behind the name is hidden; after that there is another name to give.
+        try testing.expect(if (i == 0) g.password.node.focused else g.name.node.focused);
+        g.ui.setFocus(g.name.widget());
+        try testing.expectEqualStrings("Root cannot sign in here. Use your own", g.message.text);
+        try testing.expectEqualStrings(if (i % 2 == 0) "name, or the command line (Ctrl+Alt+F2)." else "name.", g.more.text);
+        // Both lines have room.
+        for ([_]*const zui.widgets.Label{ &g.message, &g.more }) |l| try testing.expect(g.ui.textWidth(.ui, g.ui.theme.font_size, l.text) <= 312);
+        // Any other name, one that only begins so too, is asked about, and the words are gone.
+        Asked.type_(&g, "y\tx\r");
+        try testing.expect(asked.submits == 1 and g.more.text.len == 0);
+    }
+}
+
+test "Caps Lock is said at the password, as soon as it is on, and before the first key" {
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    g.ui.resize(360, 270);
+    g.setCaps(true);
+    try testing.expectEqualStrings("Caps Lock is on", g.password.note);
+    const o = g.options();
+    // The key itself types nothing, and says it. So does any while nothing is taken.
+    for ([_]bool{ false, true, false }) |on| {
+        g.busy = on;
+        _ = o.on_key.?(o.ctx, .{ .sym = 0xffe5, .mods = .{ .caps = on } });
+        try testing.expectEqualStrings(if (on) "Caps Lock is on" else "", g.password.note);
+    }
+    // A long password ends before the words: none of it is drawn over them.
+    g.ui.setFocus(g.password.widget());
+    g.setCaps(true);
+    var a = try zr.Surface.init(testing.allocator, 360, 270);
+    defer a.deinit(testing.allocator);
+    var b = try zr.Surface.init(testing.allocator, 360, 270);
+    defer b.deinit(testing.allocator);
+    g.ui.paintAll(a);
+    for (0..100) |_| g.ui.dispatch(.{ .key = .{ .sym = 'x', .text = "x" } });
+    g.ui.paintAll(b);
+    const f = g.password.node.bounds;
+    const from: u32 = @intCast(f.right() - 12 - @as(i32, @intFromFloat(@ceil(g.ui.textWidth(.ui, g.ui.theme.font_size, "Caps Lock is on")))));
+    for (@intCast(f.y)..@intCast(f.bottom())) |y| for (from..@intCast(f.right())) |x| try testing.expectEqual(a.get(@intCast(x), @intCast(y)), b.get(@intCast(x), @intCast(y)));
+}
+
 test "the form for repairing asks for one password, says one thing of a wrong one, and lets one go back" {
     var asked: Asked = .{};
     var g: login.Greeter = undefined;

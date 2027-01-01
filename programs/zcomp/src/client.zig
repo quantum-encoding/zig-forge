@@ -306,7 +306,7 @@ pub const App = struct {
                 if (a.opts.on_focus) |f| f(a.opts.ctx, ev == .focus_in);
             },
             .key => |m| {
-                a.mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super };
+                a.mods = .{ .shift = m.modifiers.shift, .ctrl = m.modifiers.ctrl, .alt = m.modifiers.alt, .super = m.modifiers.super, .caps = m.modifiers.caps_lock };
                 if (m.state == .released) return;
                 a.input_serial = m.serial;
                 const k: zui.event.Key = .{

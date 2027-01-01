@@ -11,6 +11,9 @@ const sym = zui.event.sym;
 pub const Question = @import("question.zig").Question;
 pub const question = @import("question.zig");
 
+/// For any field that takes a password (`TextField.setNote`).
+pub const caps_note = "Caps Lock is on";
+
 /// What to give as the name for repairing the computer as root. No account can be called so.
 pub const rescue_name = ":rescue";
 
@@ -21,6 +24,10 @@ pub const Greeter = struct {
     password: w.TextField = .{ .placeholder = "Password", .password = true },
     sign_in: w.Button = .{ .label = "Sign in", .primary = true },
     message: w.Label = .{ .text = "" },
+    /// The message's second line.
+    more: w.Label = .{ .text = "", .ink = .ink2 },
+    words: [2]Widget = undefined,
+    below: w.Box = .{ .spacing = 0, .constraints = &.{ .{ .fixed = 20 }, .{ .fixed = 20 } } },
     /// Below all, if there is a text console to go to (`offerText`). It says the keys, too, which a program cannot press.
     to_text: w.Button = .{ .label = "Command line (Ctrl+Alt+F2)" },
     root: w.Box = .{ .padding = 24, .spacing = 12 },
@@ -50,7 +57,9 @@ pub const Greeter = struct {
         self.* = .{ .ctx = ctx, .on_submit = on_submit };
         self.message.ink = .ink2;
         self.root.background = .card;
-        self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.message.widget(), self.to_text.widget() };
+        self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.below.widget(), self.to_text.widget() };
+        self.words = .{ self.message.widget(), self.more.widget() };
+        self.below.kids = &self.words;
         self.root.kids = self.kids[0..5];
         self.root.constraints = &.{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 }, .{ .fixed = 34 } };
         self.name.on_submit = .{ .ctx = self, .f = nameEntered };
@@ -102,6 +111,8 @@ pub const Greeter = struct {
     fn nameEntered(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
         const self: *Greeter = @ptrCast(@alignCast(ctx.?));
         if (self.rescue()) return;
+        // Who is used to it types the password right behind the name: that must not land in the name, for all to see.
+        _ = self.isRoot();
         if (self.name.text().len > 0) ui.setFocus(self.password.widget());
     }
 
@@ -116,10 +127,27 @@ pub const Greeter = struct {
         return true;
     }
 
+    /// Every system has root, so to say that it has no session here tells nobody anything, and nobody takes the answer
+    /// for one about the password. None is sent, and no attempt counted.
+    fn isRoot(self: *Greeter) bool {
+        if (self.rescuing or !std.mem.eql(u8, self.name.text(), "root")) return false;
+        self.password.setText("");
+        self.say("Root cannot sign in here. Use your own", .danger);
+        self.more.setText(if (self.on_text == null) "name." else "name, or the command line (Ctrl+Alt+F2).");
+        self.more.ink = .danger;
+        return true;
+    }
+
+    /// Caps Lock, as the service that starts this screen knows it. From then on each key says it.
+    pub fn setCaps(self: *Greeter, on: bool) void {
+        self.password.setNote(if (on) caps_note else "");
+    }
+
     fn submit(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
         const self: *Greeter = @ptrCast(@alignCast(ctx.?));
         if (self.busy or self.rescue()) return;
         if (self.name.text().len == 0) return ui.setFocus(self.name.widget());
+        if (self.isRoot()) return ui.setFocus(self.name.widget());
         self.busy = true;
         self.on_submit(self.ctx, self.name.text(), self.password.text());
         self.password.setText("");
@@ -135,6 +163,7 @@ pub const Greeter = struct {
     fn say(self: *Greeter, words: []const u8, ink: zui.theme.Tone) void {
         self.message.ink = ink;
         self.message.setText(words);
+        self.more.setText("");
     }
 
     fn again(self: *Greeter, words: []const u8) void {
@@ -172,6 +201,7 @@ pub const Greeter = struct {
 
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Greeter = @ptrCast(@alignCast(ctx));
+        self.setCaps(k.mods.caps);
         // Tab still leads to the button for the text console, and that takes its keys.
         if (self.busy) return self.on_text == null or !(k.sym == sym.tab or self.to_text.node.focused);
         if (self.rescuing) {
