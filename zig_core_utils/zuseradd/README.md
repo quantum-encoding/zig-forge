@@ -29,6 +29,11 @@ text of the files and needs no operating system.
 
 ## Home directories
 
+`zuseradd -m --whole` makes the user and the home directory, or neither: the home is made as `/home/.ann.new` and
+is on the disk before the account is written; then it gets its name. `/etc/.accounts.home` says so meanwhile, and after
+a crash the next of these programs finishes it or removes the directory. Without `--whole` the home
+comes after the account, as with shadow-utils, and a home that cannot be made is exit status 12 with the account there.
+
 They are filled while only root can enter them. Links in `/etc/skel` are copied as links, set-user-ID bits are
 not. `zusermod -u` gives away only files that belong to the user, by handle, so that names exchanged
 meanwhile lead nowhere else. `zuserdel -r` keeps a home that is `/`, holds another user's home, belongs to
@@ -41,11 +46,13 @@ someone else, is a mount point, or has `..` in its path.
 says so). Accounts without `/etc/shadow`. NIS and LDAP. Logging of changes. macOS, whose accounts are elsewhere.
 Names are at most 32 bytes, as utmp has no room for more.
 
-Setting a password from a hash (`-p`) shows it in the list of processes; use `passwd`.
+Setting a password from a hash with `-p` shows it in the list of processes; `--password-fd N` reads it from a
+descriptor, and `passwd` asks for the password.
 
 ## Tests
 
     zig build test       unit tests, fuzzing, freestanding build
+    zig build whole      --whole and --password-fd, stopped at every step; no root, and not only on Linux
     zig build anchors    all four programs with --prefix on copies, in a user namespace: compared with
                          shadow-utils command by command; stopped at every step and continued; run at
                          the same time as each other and shadow-utils; hostile homes and journals

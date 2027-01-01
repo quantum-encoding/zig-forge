@@ -14,6 +14,7 @@ const accounts = @import("accounts");
 const sys = core.sys;
 const linux = std.os.linux;
 const Journal = accounts.Journal;
+pub const staged = @import("staged.zig");
 
 /// In the order in which shadow-utils locks them.
 pub const Which = enum { passwd, group, gshadow, shadow };
@@ -53,7 +54,7 @@ pub fn open(prefix: []const u8) Store {
     const dir = s.path("/etc");
     s.etc = sys.open(dir, .{ .directory = true }) catch |e| core.dieErr(failure, e, "cannot open {f}", .{core.qa(dir)});
     etc = s.etc;
-    core.at_exit = &unlock;
+    core.at_exit = &atExit;
     inline for (.{ "HUP", "INT", "TERM", "QUIT" }) |n| {
         const x = comptime core.proc.sig(n);
         if (!sys.isIgnored(x)) sys.onSignal(x, .{ .call = onSignal }) catch {};
@@ -68,6 +69,9 @@ pub fn open(prefix: []const u8) Store {
         };
         s.old[i] = text;
         s.tables[i] = accounts.Table.parse(core.arena, text, counts[i]) catch core.oom();
+    }
+    if (read(staged.note_name)) |text| staged.recover(&s, text, s.table(.passwd)) else |e| {
+        if (e != error.ENOENT) core.dieErr(failure, e, "cannot read /etc/{s}", .{staged.note_name});
     }
     s.defs = read("login.defs") catch "";
     s.defaults = core.input.readFile(s.path("/etc/default/useradd")) catch "";
@@ -88,6 +92,12 @@ fn read(name: []const u8) sys.Error![]const u8 {
 
 var etc: sys.fd_t = -1;
 var locked: [names.len]bool = @splat(false);
+
+fn atExit() void {
+    // With a journal there the account comes with the next change, and then so does the home.
+    if (etc >= 0) if (sys.statAt(etc, journal_name, .nofollow)) |_| {} else |e| if (e == error.ENOENT) staged.abandon();
+    unlock();
+}
 
 fn unlock() void {
     for (&locked, names) |*l, n| if (l.*) {
@@ -219,18 +229,22 @@ fn prepare(name: []const u8, text: []const u8, like: ?[]const u8) sys.Error!void
 /// power had failed, after so many steps that change the disk.
 var steps_left: ?usize = null;
 
-fn step() void {
+pub fn step() void {
     const n = steps_left orelse return;
     if (n == 0) sys.exit(99);
     steps_left = n - 1;
 }
 
+pub fn countSteps() void {
+    if (@import("crash").possible and steps_left == null) if (core.getenv("CRASH_AFTER")) |v| {
+        steps_left = std.fmt.parseInt(usize, v, 10) catch null;
+    };
+}
+
 /// Replace what changed. `order` is such that an account never appears before what belongs
 /// to it: files that give rights last, or first when rights are taken away.
 pub fn commit(s: *Store, order: []const Which) void {
-    if (@import("crash").possible) if (core.getenv("CRASH_AFTER")) |v| {
-        steps_left = std.fmt.parseInt(usize, v, 10) catch null;
-    };
+    countSteps();
     var steps: std.ArrayListUnmanaged(Journal.Step) = .empty;
     for (order) |w| {
         const i = @intFromEnum(w);
@@ -278,12 +292,22 @@ pub fn commit(s: *Store, order: []const Which) void {
 }
 
 fn writeJournal(text: []const u8) sys.Error!void {
-    const new = journal_name ++ "+";
-    try prepare(new, text, null);
     // The prepared files must be found again as well.
     try sys.fsync(etc);
-    try sys.renameAt(etc, new, etc, journal_name, .replace);
+    try replace(journal_name, text);
+}
+
+/// Write a file of root's alone in etc, whole or not at all.
+pub fn replace(name: []const u8, text: []const u8) sys.Error!void {
+    const new = suffixed(name, "+");
+    try prepare(new, text, null);
+    try sys.renameAt(etc, new, etc, name, .replace);
     try sys.fsync(etc);
+}
+
+pub fn removeFromEtc(name: []const u8) void {
+    sys.unlinkAt(etc, name) catch {};
+    sys.fsync(etc) catch {};
 }
 
 fn backup(name: []const u8, text: []const u8) void {
@@ -296,7 +320,8 @@ fn backup(name: []const u8, text: []const u8) void {
 /// then so are all.
 fn recover() void {
     const text = read(journal_name) catch |e| {
-        if (e == error.ENOENT) return;
+        // Prepared, and never written down: nobody waits for them, and one may hold a password.
+        if (e == error.ENOENT) return for (names) |n| sys.unlinkAt(etc, suffixed(n, "+")) catch {};
         core.dieErr(failure, e, "cannot read /etc/{s}", .{journal_name});
     };
     finish: {

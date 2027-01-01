@@ -6,7 +6,7 @@ The list is `test/mutations.json`. Again with:
 
     cd ../zunzip && python3 -I test/mutate.py ~/.local/zig-0.17.0-p2/zig zuseradd
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23 red.
+Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23 red. The seven of the suite `whole` on macOS, all red.
 
 | mutation | file | suite | result | red |
 |---|---|---|---|---|
@@ -33,3 +33,10 @@ Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23
 | chown-others: all files in a home get the new number | `src/common.zig` | anchors | red |  |
 | home-link: a home that is a link is filled | `src/common.zig` | anchors | red |  |
 | skel-setuid: skel's set-user-ID bits are kept | `src/common.zig` | anchors | red |  |
+| whole-late: the home gets its name before the account is there | `src/main.zig` | whole | red | stopped after 3, then zusermod: whole or not at all; stopped after 4, then zusermod: whole or not at all; stopped after 5, then zusermod: whole or not at all; s… |
+| whole-no-note: nothing says whose the new home is | `src/staged.zig` | whole | red | stopped after 2, then zusermod: nothing is left over; stopped after 3, then zusermod: nothing is left over; stopped after 4, then zusermod: nothing is left over… |
+| whole-keeps: a home without its account gets its name | `src/staged.zig` | whole | red | stopped after 2, then zusermod: whole or not at all; stopped after 3, then zusermod: whole or not at all; stopped after 4, then zusermod: whole or not at all; s… |
+| whole-drops: a home is removed though its account is there | `src/staged.zig` | whole | red | stopped after 5, then zusermod: whole or not at all; stopped after 6, then zusermod: whole or not at all; stopped after 7, then zusermod: whole or not at all; s… |
+| whole-no-home: a home that cannot be made does not matter | `src/main.zig` | whole | red | no home, no account; half a home, no account |
+| fd-empty: an empty descriptor is an empty password | `src/main.zig` | whole | red | no password in '' |
+| prepared-stay: prepared files stay after a crash | `src/store.zig` | whole | red | stopped after 3, then zusermod: nothing is left over; stopped after 4, then zusermod: nothing is left over; stopped after 3, then zuserdel: nothing is left over… |
