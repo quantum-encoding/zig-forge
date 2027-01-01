@@ -208,6 +208,30 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     if (ignored_dirs.items.len > 0) return error.PathsIgnored;
 }
 
+/// Stage every tracked file that is not as in the index, and every deletion of one.
+pub fn stageTracked(allocator: std.mem.Allocator, io: Io, repo: *zigit.Repository, store: *zigit.LooseStore, index: *zigit.Index) !void {
+    var work_root = try openWorkRoot(io, repo);
+    defer work_root.close(io);
+    const exec_bit = try zigit.checkout.execBit(allocator, io, repo.git_dir);
+    var names: std.heap.ArenaAllocator = .init(allocator);
+    defer names.deinit();
+    var changed: std.ArrayListUnmanaged([]const u8) = .empty;
+    var gone: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (index.entries.items) |e| {
+        if (e.mode == zigit.merge.trees.mode_module) continue;
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        const list = switch (try zigit.checkout.look(arena.allocator(), io, work_root, e.path)) {
+            .file => |f| if (zigit.checkout.modeOnDisk(f.slot.mode, e.mode, exec_bit) == e.mode and f.slot.oid.eql(e.oid)) continue else &changed,
+            .nothing, .directory => &gone,
+            .other => continue,
+        };
+        try list.append(names.allocator(), try names.allocator().dupe(u8, e.path));
+    }
+    for (gone.items) |p| _ = index.remove(p);
+    for (changed.items) |p| try addOne(allocator, io, work_root, store, index, p);
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────
 
 /// Strip a single trailing '/' (so "src/" and "src" hit the same

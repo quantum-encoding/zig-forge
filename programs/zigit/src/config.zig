@@ -42,6 +42,8 @@ pub const Entry = struct {
     key: []const u8,
     /// Value, owned by arena.
     value: []const u8,
+    /// Written without an equals sign, which means true.
+    bare: bool = false,
 };
 
 pub const Config = struct {
@@ -65,6 +67,16 @@ pub const Config = struct {
         return null;
     }
 
+    /// The setting that counts for `key`: the last one.
+    pub fn find(self: *const Config, key: Key) ?Entry {
+        var i: usize = self.entries.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (entryMatches(self.entries.items[i], key.section, key.subsection, key.name)) return self.entries.items[i];
+        }
+        return null;
+    }
+
     /// Set or replace a value. Walks from the end and replaces the
     /// last matching entry; if none exists, appends.
     pub fn set(
@@ -81,6 +93,7 @@ pub const Config = struct {
             const e = self.entries.items[i];
             if (entryMatches(e, section, subsection, key)) {
                 self.entries.items[i].value = try allocator.dupe(u8, value);
+                self.entries.items[i].bare = false;
                 return;
             }
         }
@@ -186,14 +199,10 @@ pub const Config = struct {
         const w = &allocating.writer;
 
         for (groups.items) |g| {
-            if (g.subsection) |sub| {
-                try w.print("[{s} \"{s}\"]\n", .{ g.section, sub });
-            } else {
-                try w.print("[{s}]\n", .{g.section});
-            }
+            try writeHeader(w, g.section, g.subsection);
             for (g.indices.items) |idx| {
                 const e = self.entries.items[idx];
-                try w.print("\t{s} = {s}\n", .{ e.key, e.value });
+                if (e.bare) try w.print("\t{s}\n", .{e.key}) else try writeSetting(w, e.key, e.value);
             }
         }
 
@@ -300,51 +309,319 @@ pub fn loadWithGlobal(
     return cfg;
 }
 
+/// Add the settings of one file to `cfg`. No file, no settings.
+pub fn readFile(cfg: *Config, io: Io, dir: Dir, path: []const u8) !void {
+    const bytes = dir.readFileAlloc(io, path, cfg.arena.allocator(), .unlimited) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => return err,
+    };
+    try parseInto(cfg, bytes);
+}
+
 /// Parse a config payload into `cfg.entries`. Strings are dup'd into
 /// the config's arena.
 pub fn parseInto(cfg: *Config, bytes: []const u8) !void {
-    const allocator = cfg.arena.allocator();
+    const arena = cfg.arena.allocator();
+    var it: Scanner = .{ .arena = arena, .text = bytes };
+    while (try it.next()) |piece| switch (piece.is) {
+        .setting => |s| try cfg.entries.append(arena, .{
+            .section = it.section,
+            .subsection = it.subsection,
+            .key = s.key,
+            .value = s.value orelse "true",
+            .bare = s.value == null,
+        }),
+        .header, .comment => {},
+    };
+}
 
-    var current_section: []const u8 = "";
-    var current_subsection: ?[]const u8 = null;
-    var line_iter = std.mem.splitScalar(u8, bytes, '\n');
+/// A key as the user writes it: `section.name`, or `section.subsection.name`, where the
+/// subsection may have dots and its case counts.
+pub const Key = struct {
+    section: []const u8,
+    subsection: ?[]const u8,
+    /// Lowercase, as it is compared.
+    name: []const u8,
+    /// As it was written, and is written to the file.
+    written: []const u8,
 
-    while (line_iter.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, " \t\r");
-        if (line.len == 0) continue;
-        if (line[0] == '#' or line[0] == ';') continue;
-
-        if (line[0] == '[') {
-            const close = std.mem.indexOfScalar(u8, line, ']') orelse return error.MalformedSection;
-            const inside = std.mem.trim(u8, line[1..close], " \t");
-            const space = std.mem.indexOfScalar(u8, inside, ' ');
-            if (space) |sp| {
-                const section_raw = std.mem.trim(u8, inside[0..sp], " \t");
-                const sub_raw = std.mem.trim(u8, inside[sp + 1 ..], " \t");
-                const sub_unquoted = std.mem.trim(u8, sub_raw, "\"");
-                current_section = try lowerDup(allocator, section_raw);
-                current_subsection = try allocator.dupe(u8, sub_unquoted);
-            } else {
-                current_section = try lowerDup(allocator, inside);
-                current_subsection = null;
-            }
-            continue;
-        }
-
-        const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
-        const key_raw = std.mem.trim(u8, line[0..eq], " \t");
-        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        if (key_raw.len == 0 or current_section.len == 0) continue;
-
-        const key = try lowerDup(allocator, key_raw);
-        const sub_copy = if (current_subsection) |s| try allocator.dupe(u8, s) else null;
-        try cfg.entries.append(allocator, .{
-            .section = try allocator.dupe(u8, current_section),
-            .subsection = sub_copy,
-            .key = key,
-            .value = try allocator.dupe(u8, value),
-        });
+    pub fn parse(arena: std.mem.Allocator, dotted: []const u8) error{ NoSection, NoName, InvalidConfigKey, OutOfMemory }!Key {
+        const first = std.mem.indexOfScalar(u8, dotted, '.') orelse return error.NoSection;
+        if (first == 0) return error.NoSection;
+        const last = std.mem.lastIndexOfScalar(u8, dotted, '.').?;
+        const name = dotted[last + 1 ..];
+        if (name.len == 0) return error.NoName;
+        if (!std.ascii.isAlphabetic(name[0])) return error.InvalidConfigKey;
+        for (name) |ch| if (!isNameChar(ch)) return error.InvalidConfigKey;
+        for (dotted[0..first]) |ch| if (!isNameChar(ch)) return error.InvalidConfigKey;
+        const sub: ?[]const u8 = if (first == last) null else dotted[first + 1 .. last];
+        if (sub) |s| if (std.mem.indexOfAny(u8, s, "\n\x00") != null) return error.InvalidConfigKey;
+        return .{ .section = try lowerDup(arena, dotted[0..first]), .subsection = sub, .name = try lowerDup(arena, name), .written = name };
     }
+};
+
+fn isNameChar(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch == '-';
+}
+
+/// Reads a config file piece by piece, by git's rules for quotes, escapes, comments and
+/// values that go on in the next line.
+const Scanner = struct {
+    arena: std.mem.Allocator,
+    text: []const u8,
+    at: usize = 0,
+    section: []const u8 = "",
+    subsection: ?[]const u8 = null,
+
+    const Piece = struct {
+        /// Where it is in the text, with the white space before it and the end of its line.
+        start: usize,
+        end: usize,
+        is: union(enum) {
+            header,
+            comment,
+            /// No value at all, not even an equals sign, means true.
+            setting: struct { key: []const u8, value: ?[]const u8 },
+        },
+    };
+
+    fn peek(s: *const Scanner) ?u8 {
+        if (s.at >= s.text.len) return null;
+        // The end of a line can have a carriage return, which is no part of it.
+        if (s.text[s.at] == '\r' and s.at + 1 < s.text.len and s.text[s.at + 1] == '\n') return '\n';
+        return s.text[s.at];
+    }
+
+    fn take(s: *Scanner) ?u8 {
+        const ch = s.peek() orelse return null;
+        s.at += if (s.text[s.at] == '\r' and ch == '\n') 2 else 1;
+        return ch;
+    }
+
+    fn skipBlanks(s: *Scanner) void {
+        while (s.peek()) |ch| if (ch == ' ' or ch == '\t') {
+            s.at += 1;
+        } else break;
+    }
+
+    fn next(s: *Scanner) !?Piece {
+        if (s.at == 0 and std.mem.startsWith(u8, s.text, "\xef\xbb\xbf")) s.at = 3;
+        // Empty lines belong to nothing.
+        var start = s.at;
+        while (s.peek()) |ch| {
+            if (!std.ascii.isWhitespace(ch)) break;
+            _ = s.take();
+            if (ch == '\n') start = s.at;
+        }
+        const ch = s.take() orelse return null;
+        if (ch == '#' or ch == ';') {
+            while (s.take()) |x| if (x == '\n') break;
+            return .{ .start = start, .end = s.at, .is = .comment };
+        }
+        if (ch == '[') {
+            try s.header();
+            // The rest of the line, unless a setting is on it.
+            const after = s.at;
+            s.skipBlanks();
+            if (s.peek() == '\n') _ = s.take() else if (s.peek() != null) s.at = after;
+            return .{ .start = start, .end = s.at, .is = .header };
+        }
+        if (!std.ascii.isAlphabetic(ch) or s.section.len == 0) return error.BadConfigLine;
+        const from = s.at - 1;
+        while (s.peek()) |x| if (isNameChar(x)) {
+            s.at += 1;
+        } else break;
+        const key = try lowerDup(s.arena, s.text[from..s.at]);
+        s.skipBlanks();
+        const given: ?[]const u8 = switch (s.take() orelse '\n') {
+            '\n' => null,
+            '=' => try s.readValue(),
+            else => return error.BadConfigLine,
+        };
+        return .{ .start = start, .end = s.at, .is = .{ .setting = .{ .key = key, .value = given } } };
+    }
+
+    fn header(s: *Scanner) !void {
+        const from = s.at;
+        while (s.peek()) |x| if (isNameChar(x) or x == '.') {
+            s.at += 1;
+        } else break;
+        const name = try lowerDup(s.arena, s.text[from..s.at]);
+        if (name.len == 0) return error.BadConfigLine;
+        s.section = name;
+        s.subsection = null;
+        // The old way to write a subsection, which has no case.
+        if (std.mem.indexOfScalar(u8, name, '.')) |dot| {
+            s.section = name[0..dot];
+            s.subsection = name[dot + 1 ..];
+        }
+        if (s.peek() == ']') {
+            s.at += 1;
+            return;
+        }
+        s.skipBlanks();
+        if (s.take() != '"') return error.BadConfigLine;
+        var sub: std.ArrayListUnmanaged(u8) = .empty;
+        while (true) {
+            var ch = s.take() orelse return error.BadConfigLine;
+            if (ch == '\n') return error.BadConfigLine;
+            if (ch == '"') break;
+            if (ch == '\\') {
+                ch = s.take() orelse return error.BadConfigLine;
+                if (ch == '\n') return error.BadConfigLine;
+            }
+            try sub.append(s.arena, ch);
+        }
+        if (s.take() != ']') return error.BadConfigLine;
+        s.subsection = sub.items;
+    }
+
+    fn readValue(s: *Scanner) ![]const u8 {
+        var out: std.ArrayListUnmanaged(u8) = .empty;
+        var quoted = false;
+        // How much of it stays when white space at the end goes.
+        var solid: usize = 0;
+        s.skipBlanks();
+        while (true) {
+            const ch = s.take() orelse '\n';
+            if (ch == '\n') {
+                if (quoted) return error.BadConfigLine;
+                return out.items[0..solid];
+            }
+            if (!quoted and (ch == '#' or ch == ';')) {
+                while (s.take()) |x| if (x == '\n') break;
+                return out.items[0..solid];
+            }
+            if (ch == '"') {
+                quoted = !quoted;
+                solid = out.items.len;
+                continue;
+            }
+            if (ch == '\\') {
+                try out.append(s.arena, switch (s.take() orelse return error.BadConfigLine) {
+                    '\n' => continue,
+                    't' => '\t',
+                    'b' => 8,
+                    'n' => '\n',
+                    '\\' => '\\',
+                    '"' => '"',
+                    else => return error.BadConfigLine,
+                });
+                solid = out.items.len;
+                continue;
+            }
+            try out.append(s.arena, ch);
+            if (quoted or !std.ascii.isWhitespace(ch)) solid = out.items.len;
+        }
+    }
+};
+
+fn writeHeader(w: *Io.Writer, section: []const u8, subsection: ?[]const u8) !void {
+    const sub = subsection orelse return w.print("[{s}]\n", .{section});
+    try w.print("[{s} \"", .{section});
+    for (sub) |ch| {
+        if (ch == '"' or ch == '\\') try w.writeByte('\\');
+        try w.writeByte(ch);
+    }
+    try w.writeAll("\"]\n");
+}
+
+fn writeSetting(w: *Io.Writer, key: []const u8, value: []const u8) !void {
+    const quote = value.len > 0 and (value[0] == ' ' or value[value.len - 1] == ' ' or std.mem.indexOfAny(u8, value, ";#\r") != null);
+    try w.print("\t{s} = ", .{key});
+    if (quote) try w.writeByte('"');
+    for (value) |ch| switch (ch) {
+        '\n' => try w.writeAll("\\n"),
+        '\t' => try w.writeAll("\\t"),
+        '"', '\\' => try w.writeAll(&.{ '\\', ch }),
+        else => try w.writeByte(ch),
+    };
+    if (quote) try w.writeByte('"');
+    try w.writeByte('\n');
+}
+
+/// `text` with `key` set to `value`, or without it for null. All the rest stays as it is,
+/// comments included.
+pub fn edited(arena: std.mem.Allocator, text: []const u8, key: Key, value: ?[]const u8) ![]const u8 {
+    var it: Scanner = .{ .arena = arena, .text = text };
+    var found: ?Scanner.Piece = null;
+    // Where a new setting goes: after the last one of the section.
+    var place: ?usize = null;
+    // The header over the setting, and what is under it.
+    var header: Scanner.Piece = undefined;
+    var found_header: Scanner.Piece = undefined;
+    var found_end: usize = text.len;
+    var alone = true;
+    while (try it.next()) |piece| {
+        const here = std.mem.eql(u8, it.section, key.section) and sameSub(it.subsection, key.subsection);
+        switch (piece.is) {
+            .header => {
+                if (found != null and found_end == text.len) found_end = piece.start;
+                if (here) place = piece.end;
+                header = piece;
+            },
+            .comment => if (found != null and found_end == text.len) {
+                alone = false;
+            },
+            .setting => |s| {
+                if (found != null and found_end == text.len) alone = false;
+                if (!here) continue;
+                place = piece.end;
+                if (!std.mem.eql(u8, s.key, key.name)) continue;
+                if (found != null) return error.SeveralValues;
+                found = piece;
+                found_header = header;
+            },
+        }
+    }
+
+    var out: Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    if (value) |v| {
+        const from = if (found) |f| f.start else place orelse text.len;
+        const to = if (found) |f| f.end else from;
+        try w.writeAll(text[0..from]);
+        if (from > 0 and text[from - 1] != '\n') try w.writeByte('\n');
+        if (place == null) try writeHeader(w, key.section, key.subsection);
+        try writeSetting(w, key.written, v);
+        try w.writeAll(text[to..]);
+        return out.written();
+    }
+    const f = found orelse return error.NotSet;
+    // A section that is left with nothing in it goes too.
+    const empty = alone and f.start == found_header.end;
+    var keep = if (empty) found_header.start else f.start;
+    // The empty lines over it too.
+    while (empty and keep > 1 and text[keep - 1] == '\n' and text[keep - 2] == '\n') keep -= 1;
+    try w.writeAll(text[0..keep]);
+    try w.writeAll(text[if (empty) found_end else f.end..]);
+    return out.written();
+}
+
+fn sameSub(a: ?[]const u8, b: ?[]const u8) bool {
+    const x = a orelse return b == null;
+    return std.mem.eql(u8, x, b orelse return false);
+}
+
+/// Set `key` in the file at `path`, or remove it for null. The file is replaced in one step,
+/// keeps its permissions, and is not touched while another process has its lock.
+pub fn change(arena: std.mem.Allocator, io: Io, dir: Dir, path: []const u8, key: Key, value: ?[]const u8) !void {
+    const lock = try std.fmt.allocPrint(arena, "{s}.lock", .{path});
+    const permissions: Io.File.Permissions = if (dir.statFile(io, path, .{})) |st| st.permissions else |e| switch (e) {
+        error.FileNotFound => .default_file,
+        else => return e,
+    };
+    var f = try dir.createFile(io, lock, .{ .exclusive = true, .permissions = permissions });
+    errdefer dir.deleteFile(io, lock) catch {};
+    {
+        defer f.close(io);
+        const text = dir.readFileAlloc(io, path, arena, .unlimited) catch |e| switch (e) {
+            error.FileNotFound => "",
+            else => return e,
+        };
+        try f.writeStreamingAll(io, try edited(arena, text, key, value));
+    }
+    try dir.rename(lock, dir, path, io);
 }
 
 fn lowerDup(allocator: std.mem.Allocator, s: []const u8) ![]const u8 {
@@ -488,4 +765,45 @@ test "setDotted handles two-part and three-part keys" {
     try cfg.setDotted("remote.origin.url", "https://z");
     try testing.expectEqualStrings("x@y", cfg.get("user.email").?);
     try testing.expectEqualStrings("https://z", cfg.get("remote.origin.url").?);
+}
+
+fn expectValue(text: []const u8, want: []const u8) !void {
+    var cfg: Config = .{ .arena = .init(testing.allocator) };
+    defer cfg.deinit();
+    try parseInto(&cfg, text);
+    try testing.expectEqualStrings(want, cfg.get("a.b").?);
+}
+
+// The rules are in git-config(1) under "Syntax".
+test "values by git's syntax" {
+    try expectValue("[a]\n\tb = one two  # not this\n", "one two");
+    try expectValue("[a]\n\tb = \" # this \" ; not this\n", " # this ");
+    try expectValue("[a]\n\tb = x\\ty\\\\z\\\"\n", "x\ty\\z\"");
+    try expectValue("[a]\n\tb = one \\\n  two\n", "one   two");
+    try expectValue("[a] b = same line", "same line");
+    try expectValue("[A]\r\n\tB = windows\r\n", "windows");
+    try expectValue("[a]\n\tb\n", "true");
+    try expectValue("[a]\n\tb =\n", "");
+    for ([_][]const u8{ "[a\n", "[a]\nb = \"x\n", "[a]\nb = \\q\n", "b = no section\n", "[a]\n1b = x\n" }) |bad| {
+        var cfg: Config = .{ .arena = .init(testing.allocator) };
+        defer cfg.deinit();
+        try testing.expectError(error.BadConfigLine, parseInto(&cfg, bad));
+    }
+}
+
+test "a change leaves the rest of the file alone" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const text = "# mine\n[user]\n\tname = A ; old\n\n[x \"Y.z\"]\n\tk = 1\n# end\n";
+    const Case = struct { []const u8, ?[]const u8, []const u8 };
+    for ([_]Case{
+        .{ "user.name", "B # C", "# mine\n[user]\n\tname = \"B # C\"\n\n[x \"Y.z\"]\n\tk = 1\n# end\n" },
+        .{ "user.Email", "e@x", "# mine\n[user]\n\tname = A ; old\n\tEmail = e@x\n\n[x \"Y.z\"]\n\tk = 1\n# end\n" },
+        .{ "x.Y.z.k", null, "# mine\n[user]\n\tname = A ; old\n\n[x \"Y.z\"]\n# end\n" },
+        .{ "x.y.z.k", "2", text ++ "[x \"y.z\"]\n\tk = 2\n" },
+    }) |c| try testing.expectEqualStrings(c[2], try edited(a, text, try .parse(a, c[0]), c[1]));
+    try testing.expectError(error.NotSet, edited(a, text, try .parse(a, "x.y.z.k"), null));
+    try testing.expectError(error.SeveralValues, edited(a, "[a]\nb=1\nb=2\n", try .parse(a, "a.b"), "3"));
+    for ([_][]const u8{ "a.b_c", "a.1b", "a b.c" }) |bad| try testing.expectError(error.InvalidConfigKey, Key.parse(a, bad));
 }

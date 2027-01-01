@@ -14,13 +14,13 @@ const builtins = @import("builtins.zig");
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 
-pub const allowlist = [_][]const u8{ "ls", "cat", "head", "tail", "wc", "file", "stat", "du", "df", "echo", "pwd", "uname", "grep", "rg", "find", "fd", "mkdir", "cp", "mv", "trash", "touch", "chmod", "sed", "awk", "diff", "patch", "sort", "uniq", "tr", "cut", "paste", "tee", "curl", "jq", "git", "make", "cmake", "cargo", "rustc", "go", "swift", "xcodebuild", "xcrun", "npm", "npx", "yarn", "pnpm", "python3", "python", "node", "brew" };
+pub const allowlist = [_][]const u8{ "ls", "cat", "head", "tail", "wc", "file", "stat", "du", "df", "echo", "pwd", "uname", "grep", "rg", "find", "fd", "mkdir", "cp", "mv", "trash", "touch", "chmod", "sed", "awk", "diff", "patch", "sort", "uniq", "tr", "cut", "paste", "tee", "curl", "jq", "git", "zigit", "make", "zmake", "zig", "cmake", "cargo", "rustc", "go", "swift", "xcodebuild", "xcrun", "npm", "npx", "yarn", "pnpm", "python3", "python", "node", "brew" };
 
 const schema_text =
     \\{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1,"description":"the program and each argument as separate items, e.g. [\"git\", \"log\", \"--oneline\", \"-5\"]"},"pipeline":{"type":"array","items":{"type":"array","items":{"type":"string"},"minItems":1},"minItems":2,"description":"two or more argv arrays joined by pipes: [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]"},"stderr":{"type":"string","enum":["merge","discard"],"description":"What to do with stderr: merge it into the output (default) or discard it"},"max_output_chars":{"type":"integer","minimum":0,"description":"Cap on the characters returned to you (default 30000); longer output keeps its start and its end. 0 removes the cap — pair it with output_file for very long output."},"output_file":{"type":"string","description":"Also write the FULL, uncapped output to this file (a path under the working directory), so a capped reply can be followed by read_file"},"timeout":{"type":"integer","minimum":1,"maximum":600,"description":"Seconds to wait before the command is stopped (default 60, at most 600)"}},"additionalProperties":false}
 ;
 
-const description = "Run one program, or a pipeline of programs, in the working directory and return its exit status and output. Give the program and each argument as separate items: {\"argv\": [\"git\", \"log\", \"--oneline\", \"-5\"]}. For a pipe: {\"pipeline\": [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]}. No shell runs: globs, $VAR, ~, redirection, && and ; are not available, so make one call per step. Every program must be on the allowlist (ls, cat, grep, rg, find, git, sed, awk, diff, curl, jq, make, cargo, npm, python3, node, …).";
+const description = "Run one program, or a pipeline of programs, in the working directory and return its exit status and output. Give the program and each argument as separate items: {\"argv\": [\"git\", \"log\", \"--oneline\", \"-5\"]}. For a pipe: {\"pipeline\": [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]}. No shell runs: globs, $VAR, ~, redirection, && and ; are not available, so make one call per step. Every program must be on the allowlist (ls, cat, grep, rg, find, git, sed, awk, diff, curl, jq, make, zig, cargo, npm, python3, node, …).";
 
 const vt: tools.VTable = .{ .vet = vet, .describe = describe, .execute = execute };
 
@@ -72,7 +72,14 @@ fn allowed(c: *builtins.Context, name: []const u8) bool {
 
 /// Find `name` on PATH (absolute entries only): the first regular file with
 /// an x bit.
+/// git and make are found under Zigix's names for them where they have no other.
 fn findOnPath(ar: Allocator, c: *builtins.Context, name: []const u8) !?[]const u8 {
+    if (try findFile(ar, c, name)) |p| return p;
+    for (guard.zigix_names) |n| if (std.mem.eql(u8, name, n[0])) return findFile(ar, c, n[1]);
+    return null;
+}
+
+fn findFile(ar: Allocator, c: *builtins.Context, name: []const u8) !?[]const u8 {
     const path = c.w.envGet("PATH") orelse return null;
     var it = std.mem.splitScalar(u8, path, ':');
     while (it.next()) |dir| {

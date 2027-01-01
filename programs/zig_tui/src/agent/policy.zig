@@ -27,6 +27,7 @@ pub const Guard = struct {
 
 const deny_label = "\u{26D4} BLOCKED \u{2014} ";
 const destructive_label = "\u{26A0}\u{FE0F} DESTRUCTIVE \u{2014} ";
+const asks_first_label = "\u{270B} ASKS FIRST \u{2014} ";
 const network_prefix = "\u{1F310} NETWORK ACCESS \u{2014} ";
 const keeps_running_prefix = "\u{23F3} KEEPS RUNNING AFTER THIS RUN \u{2014} ";
 
@@ -39,14 +40,14 @@ pub fn guardOf(description: []const u8, consent: ?[]const u8) Guard {
     if (std.mem.indexOf(u8, d, "\n\u{2192} writes its output")) |i| d = d[0..i];
     const tier: GuardTier = if (std.mem.startsWith(u8, d, deny_label))
         .deny
-    else if (std.mem.startsWith(u8, d, destructive_label))
+    else if (std.mem.startsWith(u8, d, destructive_label) or std.mem.startsWith(u8, d, asks_first_label))
         .needs_approval
     else if (std.mem.startsWith(u8, d, "Run:") or std.mem.startsWith(u8, d, "Run (") or std.mem.startsWith(u8, d, "background:"))
         .allow
     else
         .unknown;
     if (tier != .deny and tier != .needs_approval) return .{ .tier = tier, .why = "" };
-    const label_len = if (tier == .deny) deny_label.len else destructive_label.len;
+    const label_len = if (tier == .deny) deny_label.len else if (std.mem.startsWith(u8, d, asks_first_label)) asks_first_label.len else destructive_label.len;
     var rest = d[label_len..];
     if (consent) |c| {
         if (rest.len >= c.len + 2 and std.mem.endsWith(u8, rest, c) and std.mem.eql(u8, rest[rest.len - c.len - 2 .. rest.len - c.len], ": ")) {
@@ -220,6 +221,9 @@ test "matrix rows (07 §1.8, park on)" {
     try std.testing.expectEqualStrings("'write_file' is write-class \u{2014} approve or deny it", matrix(a, write, .ro).ask);
     const blocked = Staged{ .id = "b", .tool = "run_command", .input_json = "{\"argv\":[\"x\"]}", .description = "\u{26D4} BLOCKED \u{2014} wipes the disk: x" };
     try std.testing.expectEqualStrings("auto-rejected: catastrophic tier (wipes the disk)", matrix(a, blocked, .rw).reject);
+    const commit = Staged{ .id = "c", .tool = "run_command", .input_json = "{\"argv\":[\"git\",\"commit\",\"-m\",\"a: b\"]}", .description = "\u{270B} ASKS FIRST \u{2014} git commit records changes in the history: git commit -m 'a: b'" };
+    try std.testing.expectEqualStrings("git commit records changes in the history", matrix(a, commit, .rw).ask);
+    try std.testing.expect(matrix(a, commit, .auto) == .confirm);
     const ok = Staged{ .id = "o", .tool = "run_command", .input_json = "{\"argv\":[\"ls\"]}", .description = "Run: ls" };
     try std.testing.expect(matrix(a, ok, .rw) == .confirm);
 }

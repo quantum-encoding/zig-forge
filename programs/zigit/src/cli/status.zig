@@ -1,4 +1,4 @@
-// `zigit status [-s|--porcelain]`
+// `zigit status [-s|--short|--porcelain] [-b|--branch] [-uno|-unormal|-uall]`
 //
 // Three-way comparison between three flat path → (mode, oid) sets:
 //
@@ -35,7 +35,6 @@
 //                 ?? = untracked.
 //
 // Remaining v1.1 work:
-//   * Symlink-target hashing for is_dir/symlink-mode in the index.
 //   * Stat-cache fast path; we re-hash every tracked file on every
 //     `status` invocation. Correct, slow on big trees.
 
@@ -44,6 +43,7 @@ const Io = std.Io;
 const File = Io.File;
 const Dir = Io.Dir;
 const zigit = @import("zigit");
+const args_mod = @import("args.zig");
 
 const Status = enum { unmodified, modified, added, deleted };
 
@@ -74,11 +74,25 @@ const Tracking = struct {
 
 pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void {
     var porcelain = false;
+    var with_branch = false;
+    var list_untracked: enum { no, normal, all } = .normal;
     for (args) |a| {
-        if (std.mem.eql(u8, a, "-s") or std.mem.eql(u8, a, "--porcelain")) {
+        const eql = std.mem.eql;
+        if (eql(u8, a, "-s") or eql(u8, a, "--short") or eql(u8, a, "--porcelain") or eql(u8, a, "--porcelain=v1")) {
             porcelain = true;
+        } else if (eql(u8, a, "-b") or eql(u8, a, "--branch")) {
+            with_branch = true;
+        } else if (eql(u8, a, "-sb") or eql(u8, a, "-bs")) {
+            porcelain = true;
+            with_branch = true;
+        } else if (eql(u8, a, "-u") or eql(u8, a, "-uall") or eql(u8, a, "--untracked-files") or eql(u8, a, "--untracked-files=all")) {
+            list_untracked = .all;
+        } else if (eql(u8, a, "-uno") or eql(u8, a, "--untracked-files=no")) {
+            list_untracked = .no;
+        } else if (eql(u8, a, "-unormal") or eql(u8, a, "--untracked-files=normal")) {
+            list_untracked = .normal;
         } else {
-            return error.UnknownArgument;
+            args_mod.refuse(io, "zigit status: '{s}' is not supported", .{a});
         }
     }
 
@@ -181,53 +195,25 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     // Driving from the index means tracked-file state is independent
     // of any ignore filter, which is what git does.
     //
-    // Symlink branch (mode 120000): the entry's blob payload IS the
-    // link target string. We use `readLink` (lstat semantics) and
-    // compare the returned target bytes against the index oid. DO
-    // NOT fall through to readFileAlloc — that would follow the
-    // link and hash the TARGET's contents, not the link's target,
-    // and would crash on dangling links (legal git state).
-    const symlink_mode: u32 = @intFromEnum(zigit.index.Mode.symlink);
+    // Links are not followed: what counts of one is where it points.
+    const exec_bit = try zigit.checkout.execBit(allocator, io, repo.git_dir);
     var idx_iter_workdir = index_map.iterator();
     while (idx_iter_workdir.next()) |kv| {
         const path = kv.key_ptr.*;
         const idx_entry = kv.value_ptr.*;
-
-        if (idx_entry.mode == symlink_mode) {
-            var link_buf: [Dir.max_path_bytes]u8 = undefined;
-            const n = work_root.readLink(io, path, &link_buf) catch |err| switch (err) {
-                error.FileNotFound => {
-                    try setUnstaged(allocator, &state_by_path, a, path, .deleted);
-                    continue;
-                },
-                // Entry exists but isn't a symlink anymore (replaced
-                // by a regular file or directory). That's modified.
-                error.NotLink, error.UnsupportedReparsePointType => {
-                    try setUnstaged(allocator, &state_by_path, a, path, .modified);
-                    continue;
-                },
-                else => return err,
-            };
-            const target = link_buf[0..n];
-            const wd_oid = zigit.object.computeOid(.blob, target);
-            if (!wd_oid.eql(idx_entry.oid)) {
-                try setUnstaged(allocator, &state_by_path, a, path, .modified);
-            }
-            continue;
-        }
-
-        const content = work_root.readFileAlloc(io, path, allocator, .unlimited) catch |err| switch (err) {
-            error.FileNotFound => {
-                try setUnstaged(allocator, &state_by_path, a, path, .deleted);
-                continue;
-            },
-            error.AccessDenied, error.IsDir => continue,
+        if (idx_entry.mode == zigit.merge.trees.mode_module) continue;
+        var file_arena: std.heap.ArenaAllocator = .init(allocator);
+        defer file_arena.deinit();
+        const on_disk = zigit.checkout.look(file_arena.allocator(), io, work_root, path) catch |err| switch (err) {
+            error.AccessDenied => continue,
             else => return err,
         };
-        defer allocator.free(content);
-        const wd_oid = zigit.object.computeOid(.blob, content);
-        if (!wd_oid.eql(idx_entry.oid)) {
-            try setUnstaged(allocator, &state_by_path, a, path, .modified);
+        switch (on_disk) {
+            .nothing, .directory => try setUnstaged(allocator, &state_by_path, a, path, .deleted),
+            .other => try setUnstaged(allocator, &state_by_path, a, path, .modified),
+            .file => |f| if (!f.slot.oid.eql(idx_entry.oid) or zigit.checkout.modeOnDisk(f.slot.mode, idx_entry.mode, exec_bit) != idx_entry.mode) {
+                try setUnstaged(allocator, &state_by_path, a, path, .modified);
+            },
         }
     }
 
@@ -237,14 +223,32 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     // the leaf. Only paths NOT already in the index become untracked.
     const listing = try zigit.workdir.walk(allocator, io, work_root, &rs);
     defer zigit.workdir.freeEntries(allocator, listing);
-    for (listing) |w_entry| {
-        if (!index_map.contains(w_entry.path) and !isUnmerged(&state_by_path, w_entry.path)) {
-            try untracked.append(allocator, try a.dupe(u8, w_entry.path));
-        }
+    // A folder with nothing tracked in it is one line, unless all files are asked for.
+    var tracked_dirs: std.StringHashMapUnmanaged(void) = .empty;
+    for (index.entries.items) |e| {
+        var at = e.path.len;
+        while (std.mem.lastIndexOfScalar(u8, e.path[0..at], '/')) |slash| : (at = slash) try tracked_dirs.put(a, e.path[0..slash], {});
     }
+    var shown: std.StringHashMapUnmanaged(void) = .empty;
+    if (list_untracked != .no) for (listing) |w_entry| {
+        if (index_map.contains(w_entry.path) or isUnmerged(&state_by_path, w_entry.path)) continue;
+        var name = w_entry.path;
+        if (list_untracked == .normal) {
+            var from: usize = 0;
+            while (std.mem.indexOfScalarPos(u8, w_entry.path, from, '/')) |slash| : (from = slash + 1) {
+                if (tracked_dirs.contains(w_entry.path[0..slash])) continue;
+                name = w_entry.path[0 .. slash + 1];
+                break;
+            }
+        }
+        if (shown.contains(name)) continue;
+        const kept = try a.dupe(u8, name);
+        try shown.put(a, kept, {});
+        try untracked.append(allocator, kept);
+    };
 
     // ── Render ────────────────────────────────────────────────────────
-    if (porcelain) {
+    if (porcelain and !with_branch) {
         try renderPorcelain(allocator, io, &state_by_path, untracked.items);
     } else {
         const head_oid = try zigit.refs.tryResolve(allocator, io, repo.git_dir, branch_ref);
@@ -260,6 +264,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         }
         defer if (tracking_opt) |t| allocator.free(@constCast(t.upstream_label));
 
+        if (porcelain) {
+            try renderBranch(a, io, branch_short, head_oid != null, tracking_opt);
+            return renderPorcelain(allocator, io, &state_by_path, untracked.items);
+        }
         try renderLong(allocator, io, branch_short, head_oid != null, tracking_opt, &state_by_path, untracked.items, zigit.merge.state.under(io, repo.git_dir));
     }
 }
@@ -449,6 +457,28 @@ fn renderPorcelain(
         const line = try std.fmt.bufPrint(&line_buf, "?? {s}\n", .{p});
         try out.writeStreamingAll(io, line);
     }
+}
+
+/// The line that --branch puts over the short form.
+fn renderBranch(arena: std.mem.Allocator, io: Io, branch: []const u8, has_commits: bool, tracking: ?Tracking) !void {
+    var line: std.Io.Writer.Allocating = .init(arena);
+    const w = &line.writer;
+    if (std.mem.eql(u8, branch, "HEAD")) {
+        try w.writeAll("## HEAD (no branch)");
+    } else {
+        try w.print("## {s}{s}", .{ if (has_commits) "" else "No commits yet on ", branch });
+        if (tracking) |t| {
+            try w.print("...{s}", .{t.upstream_label});
+            switch (t.state) {
+                .up_to_date, .unresolvable => {},
+                .ahead => |n| try w.print(" [ahead {d}]", .{n}),
+                .behind => |n| try w.print(" [behind {d}]", .{n}),
+                .diverged => |d| try w.print(" [ahead {d}, behind {d}]", .{ d.ahead, d.behind }),
+            }
+        }
+    }
+    try w.writeByte('\n');
+    try File.stdout().writeStreamingAll(io, line.written());
 }
 
 fn renderLong(

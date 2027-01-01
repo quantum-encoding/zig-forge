@@ -400,5 +400,131 @@
   "guards": [
    "unit"
   ]
+ },
+ {
+  "id": "guard-zigix-names",
+  "file": "src/guard.zig",
+  "old": "if (std.mem.eql(u8, name[1..], n)) return n;",
+  "new": "if (std.mem.eql(u8, name, n)) return n;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "guard-zigit",
+  "file": "src/guard.zig",
+  "old": "if (std.mem.eql(u8, name, n[1])) return n[0];",
+  "new": "if (std.mem.eql(u8, name, n[0])) return n[0];",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "guard-operator-list-names",
+  "file": "src/guard.zig",
+  "old": "std.mem.eql(u8, plainName(x), plainName(name))",
+  "new": "std.mem.eql(u8, x, name)",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "deny-rule-usual-name",
+  "file": "src/permissions.zig",
+  "old": "        bs.items[0] = plain;\n",
+  "new": "        bs.items[0] = b;\n",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "deny-rule-zigix-name",
+  "file": "src/permissions.zig",
+  "old": "if (std.mem.eql(u8, n[0], plain)) break n[1];",
+  "new": "if (std.mem.eql(u8, n[0], plain)) break n[0];",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-by-zigix-name",
+  "file": "src/exec.zig",
+  "old": "return findFile(ar, c, n[1]);",
+  "new": "return findFile(ar, c, n[0]);",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "grep-regex-case",
+  "file": "src/builtins.zig",
+  "old": ".{ .case_insensitive = icase }",
+  "new": ".{}",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "grep-regex-flag",
+  "file": "src/builtins.zig",
+  "old": "const by_regex = json.getBool(input, \"regex\") orelse false;",
+  "new": "const by_regex = json.getBool(input, \"regex\") orelse true;",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-history-off",
+  "file": "src/guard.zig",
+  "old": "if (c.rules.builtin(\"git-history\")) for",
+  "new": "if (false) for",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-history-push",
+  "file": "src/guard.zig",
+  "old": "    .{ \"push\", \"git push publishes commits\" },\n",
+  "new": "",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-history-label",
+  "file": "src/permissions.zig",
+  "old": "if (guard.isHistory(w)) \"✋ ASKS FIRST\" else",
+  "new": "if (false) \"\" else",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-config-write",
+  "file": "src/guard.zig",
+  "old": "if (configWritten(rest)) |key| if (!inertSetting(c, key))",
+  "new": "if (configWritten(rest)) |key| if (inertSetting(c, key))",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-config-file",
+  "file": "src/guard.zig",
+  "old": "\"-f\", \"--file\", \"--blob\", \"--type\", \"--default\", \"--comment\"",
+  "new": "\"--file\", \"--blob\", \"--type\", \"--default\", \"--comment\"",
+  "guards": [
+   "unit"
+  ]
+ },
+ {
+  "id": "git-config-read",
+  "file": "src/guard.zig",
+  "old": "        if (n == 2) return words[0];\n    }\n    return null;",
+  "new": "        if (n == 2) return words[0];\n    }\n    return if (n > 0) words[0] else null;",
+  "guards": [
+   "unit"
+  ]
  }
 ]

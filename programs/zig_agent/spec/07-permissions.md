@@ -123,6 +123,7 @@ Shell label, from the guard verdict of the command (1.12):
 
 - Deny: `⛔ BLOCKED — <why>: <consent>`
 - NeedsApproval: `⚠️ DESTRUCTIVE — <why>: <consent>` (the emoji is U+26A0 U+FE0F)
+- NeedsApproval by `git-history` (1.12.5, this runtime's own): `✋ ASKS FIRST — <why>: <consent>`
 - Allow, a named script on the line (an interpreter with a script path, 1.12.7):
   `Run (executes the code in `<s1>`, `<s2>` — not shown on this line): <consent>`
 - Allow otherwise: `Run: <consent>` (`background: <consent>` for `run_in_background`)
@@ -593,7 +594,7 @@ these forms.
 - **Defaults** — binaries: `rm rmdir shred srm unlink dd mkfs newfs hdiutil diskutil fdisk gpt
   parted wipefs mkswap gparted format` (17); builtins: `format-families raw-disk-write
   find-destructive recursive-perm-structural system-power fork-bomb download-to-shell
-  inline-destructive` (all 8); prefixes: none.
+  inline-destructive` (all 8), and this runtime's own `git-history`; prefixes: none.
 - **Floor** (no host list can remove it) — binaries `rm rmdir shred srm dd mkfs newfs fdisk gpt
   parted wipefs mkswap` (12); builtins `format-families raw-disk-write fork-bomb find-destructive
   download-to-shell`.

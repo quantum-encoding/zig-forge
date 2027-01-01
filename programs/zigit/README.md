@@ -6,14 +6,15 @@ wire protocol. Single static binary, no libc, no libgit2 dependency.
 
 ## Status — v1.0
 
-**27 commands shipped, 184 parity checks against real `git`, 132 unit
+**28 commands shipped, 184 parity checks against real `git`, 132 unit
 tests, single ~7.9 MB static binary.** Daily-driver ready against any
 HTTPS-accessible git server (GitHub, GitLab, Forgejo, jesternet, …).
 
 zigit can do everything a typical developer workflow needs:
 
 ```
-init      add       commit       log [--oneline]     status [-s] (ahead/behind aware)
+init      add       commit [-a]  log [--oneline]     status [-s] [-b] (ahead/behind aware)
+config
 diff      branch    switch       checkout            tag        stash
 merge     rebase    restore      reset               remote -v
 gc        prune     reflog       blame [--porcelain]
@@ -45,7 +46,8 @@ zig build parity        # byte-for-byte checks vs real `git` (needs system git)
 ./tests/redirect_login.py zig-out/bin/zigit   # clone, fetch and push through redirects
 ```
 
-`tests/merge_compare.py zig-out/bin/zigit` lets git and zigit merge the same
+`tests/daily_compare.py zig-out/bin/zigit` does everyday work with git and with
+zigit and compares every step. `tests/merge_compare.py zig-out/bin/zigit` lets git and zigit merge the same
 random repositories, and `tests/replay_merges.py zig-out/bin/zigit REPOSITORY`
 does the merges of a real one again. The tests work in folders of their own,
 which go to the trash at the end.
@@ -105,7 +107,7 @@ flag each gap; if any blocks your workflow, it's a v1.1 candidate.
 
 ## v1.0 highlights
 
-- **27 commands** across plumbing + porcelain.
+- **28 commands** across plumbing + porcelain.
 - **OS keychain integration** via the standard credential-helper
   protocol — your existing `git config credential.helper osxkeychain`
   Just Works.
