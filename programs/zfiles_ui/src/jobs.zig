@@ -26,8 +26,9 @@ pub const Sys = struct {
     pub const VTable = struct {
         /// Never replaces: `Exists`. On another file system: `OtherDisk`.
         rename: *const fn (*anyopaque, from: []const u8, to: []const u8) Fault!void,
-        /// A new file with these bytes, on the disk when it returns. `Exists` if the name is taken.
-        create: *const fn (*anyopaque, path: []const u8, bytes: []const u8) Fault!void,
+        /// A new file with these bytes, on the disk when it returns. `Exists` if the name is taken. Nobody else
+        /// can read a `private` one; the others are as the user's umask has it.
+        create: *const fn (*anyopaque, path: []const u8, bytes: []const u8, private: bool) Fault!void,
         /// A new folder. `Exists` if the name is taken.
         makeDir: *const fn (*anyopaque, path: []const u8, private: bool) Fault!void,
         /// The first bytes of a file.
@@ -64,7 +65,7 @@ pub const Text = struct {
 pub const Tools = struct { cp: []const u8, mv: []const u8, rm: []const u8 };
 
 pub const Item = struct {
-    /// Absolute, but for `make_dir`, where there is none.
+    /// Absolute, but for `make_dir` and `make_file`, where there is none.
     from: []const u8 = "",
     /// Absolute; none for `trash`, `restore` and `erase`.
     to: []const u8 = "",
@@ -72,7 +73,7 @@ pub const Item = struct {
     replace: bool = false,
 };
 
-pub const Kind = enum(u8) { copy, move, rename, make_dir, trash, restore, erase };
+pub const Kind = enum(u8) { copy, move, rename, make_dir, trash, restore, erase, make_file };
 
 pub const Job = struct { kind: Kind, items: []const Item };
 
@@ -126,6 +127,7 @@ pub const Runner = struct {
         const s = r.sys;
         switch (kind) {
             .make_dir => try s.vt.makeDir(s.ctx, item.to, false),
+            .make_file => try s.vt.create(s.ctx, item.to, "", false),
             .rename => try s.vt.rename(s.ctx, item.from, item.to),
             .trash => _ = try r.discard(item.from),
             .copy, .move => {
@@ -228,7 +230,7 @@ pub const Runner = struct {
             if (name.len + trash.suffix.len > names.max) name = try short(a, name, n) else name = try a.dupe(u8, name);
             const rec = try r.join(info, try std.fmt.allocPrint(a, "{s}" ++ trash.suffix, .{name}));
             // The record first: who has made it has the name.
-            s.vt.create(s.ctx, rec, record) catch |e| if (e == error.Exists) continue else return e;
+            s.vt.create(s.ctx, rec, record, true) catch |e| if (e == error.Exists) continue else return e;
             const place = try r.join(files, name);
             r.arrive(path, place) catch |e| {
                 // A file without a record has the name.

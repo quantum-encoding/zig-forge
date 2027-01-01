@@ -733,6 +733,39 @@ test "an address: what is typed means, and what is too long" {
     try expect(f.address.resolve(&b, full[1 .. f.address.max - 1], "/here", "/") == null);
 }
 
+test "a new file: typed before the ending, another ending, and none at all" {
+    for ([_]struct { []const u8, bool, []const u8 }{
+        .{ "shopping", false, "make_file >/home/u/shopping.txt" },
+        .{ "", false, "make_file >/home/u/New file.txt" },
+        // The ending goes as the rest does.
+        .{ "run.sh", true, "make_file >/home/u/run.sh" },
+    }) |c| {
+        var d: Disk = undefined;
+        try d.init(&home);
+        defer d.deinit();
+        d.key('N', .{ .ctrl = true, .shift = true }, "");
+        try eq(".txt", d.win.field.text());
+        try testing.expectEqual(0, d.win.field.edit.cursorChars());
+        if (c[1]) d.ctrl('u');
+        d.typed(c[0]);
+        d.press(sym.@"return");
+        try eq(c[2], d.job.items);
+        try testing.expectEqual(f.jobs.Kind.make_file, d.win.kind);
+    }
+    // The name given to one without is the next that is free; one that was typed is not changed.
+    var d: Disk = undefined;
+    try d.init(&(home ++ .{"/home/u/New file.txt|f|0"}));
+    defer d.deinit();
+    d.key('N', .{ .ctrl = true, .shift = true }, "");
+    d.press(sym.@"return");
+    try eq("make_file >/home/u/New file (2).txt", d.job.items);
+    d.win.finished(false);
+    d.key('N', .{ .ctrl = true, .shift = true }, "");
+    d.typed("b");
+    d.press(sym.@"return");
+    try eq("make_file >/home/u/b.txt", d.job.items);
+}
+
 test "names: a new folder, another name, and names that will not do" {
     var d: Disk = undefined;
     try d.init(&home);
