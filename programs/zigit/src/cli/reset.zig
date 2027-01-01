@@ -60,7 +60,7 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
 
     // Resolve target.
     const target_oid: zigit.Oid = if (target_arg) |t|
-        try resolveCommitish(allocator, io, &repo, &store, t)
+        try zigit.revision.resolve(allocator, io, repo.git_dir, &store, t)
     else
         (try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path)) orelse return error.UnbornHead;
 
@@ -135,25 +135,6 @@ fn removeUntracked(allocator: std.mem.Allocator, io: Io, repo: *zigit.Repository
         if (try zigit.checkout.look(arena.allocator(), io, work_root, e.path) == .file) try gone.append(allocator, e.path);
     }
     try zigit.worktree.removePaths(io, work_root, gone.items);
-}
-
-fn resolveCommitish(
-    allocator: std.mem.Allocator,
-    io: Io,
-    repo: *zigit.Repository,
-    store: *zigit.LooseStore,
-    target: []const u8,
-) !zigit.Oid {
-    // Try as a branch ref.
-    var ref_buf: [Dir.max_path_bytes]u8 = undefined;
-    const branch_ref = try std.fmt.bufPrint(&ref_buf, "refs/heads/{s}", .{target});
-    if (try zigit.refs.tryResolve(allocator, io, repo.git_dir, branch_ref)) |oid| return oid;
-
-    // Try as HEAD or any plain ref.
-    if (try zigit.refs.tryResolve(allocator, io, repo.git_dir, target)) |oid| return oid;
-
-    // Try as oid prefix (must be ≥ 4 chars; resolvePrefix enforces it).
-    return store.resolvePrefix(target);
 }
 
 fn printSummary(io: Io, target: zigit.Oid, mode_name: []const u8) !void {

@@ -82,15 +82,15 @@ the same in `src/cli/add.zig`.
 would overwrite a file I don't care about because it's in
 `.gitignore`."
 
-**Mechanism.** `cli/switch.zig` passes `null` to `workdir.walk`, so
-ignored files appear in the would-clobber check. git's switch makes
-ignored files invisible to that check entirely.
+**Mechanism.** `plan` in `checkout.zig` takes any file that is not
+tracked and has other content for one that somebody may want. git
+overwrites it if it is ignored.
 
-**Fix scope.** One-line change: load a `Ruleset` and pass `&rs` to
-`workdir.walk`. Matches what `status` does now.
+**Fix scope.** Give `checkout.Context` the `Ruleset` that `status`
+loads, and let `plan` pass over what it ignores. Until then the
+refusal loses nothing.
 
-**Source pointer.** `src/cli/switch.zig` — search for `null` in the
-`workdir.walk` call; there's a TODO comment.
+**Source pointer.** `plan` in `src/checkout.zig`.
 
 ---
 

@@ -695,6 +695,22 @@ check "detached HEAD writes raw oid" "$feature_oid" "$head_text"
 git_status=$(cd "$BR" && git status --porcelain=v2 --branch | grep -E '^# branch.head')
 check "git sees the same detached HEAD" "# branch.head (detached)" "$git_status"
 
+# What is not committed goes along: in the work tree, and in the index.
+( cd "$BR" && "$ZIGIT_BIN" checkout main >/dev/null && echo kept > stays.txt && echo one > other.txt && git add . && git commit -qm "two files more" && git branch task/deep )
+( cd "$BR" && echo second > file.txt && git commit -qam "second" && echo changed > stays.txt && echo staged > other.txt && git add other.txt )
+( cd "$BR" && "$ZIGIT_BIN" switch task/deep >/dev/null )
+check "switch keeps an uncommitted change" "changed" "$(cat "$BR/stays.txt")"
+check "switch keeps a staged change" "$(printf ' M stays.txt\nM  other.txt' | sort)" "$(cd "$BR" && git status --porcelain | sort)"
+check "branch lists names with slashes" "$(cd "$BR" && git branch)" "$(cd "$BR" && "$ZIGIT_BIN" branch)"
+( cd "$BR" && "$ZIGIT_BIN" checkout main >/dev/null )
+check "checkout keeps them too" "changed staged" "$(cat "$BR/stays.txt" "$BR/other.txt" | tr '\n' ' ' | sed 's/ $//')"
+for a in "HEAD~1" "HEAD~1 HEAD" "task/deep..main" "--cached HEAD~1" "stays.txt" "HEAD~1 -- file.txt"; do
+    check "diff $a" "$(cd "$BR" && git diff $a)" "$(cd "$BR" && "$ZIGIT_BIN" diff $a)"
+done
+( cd "$BR" && "$ZIGIT_BIN" diff nosuch 2>/dev/null ) && rc=0 || rc=$?
+check "diff of what is not there fails" "1" "$rc"
+( cd "$BR" && git reset -q --hard && git branch -qD task/deep )
+
 # Branch -d removes a non-current branch.
 ( cd "$BR" && "$ZIGIT_BIN" checkout main >/dev/null )
 ( cd "$BR" && "$ZIGIT_BIN" branch -d feature >/dev/null )

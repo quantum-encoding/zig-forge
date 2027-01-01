@@ -15,6 +15,7 @@ pub const pack = @import("pack/mod.zig");
 pub const net = @import("net/mod.zig");
 pub const merge = @import("merge/mod.zig");
 pub const reflog = @import("reflog.zig");
+pub const revision = @import("revision.zig");
 pub const blame = @import("blame/mod.zig");
 pub const ignore = @import("ignore/mod.zig");
 
@@ -38,6 +39,7 @@ test {
     _ = net;
     _ = merge;
     _ = reflog;
+    _ = revision;
     _ = blame;
     _ = ignore;
 }

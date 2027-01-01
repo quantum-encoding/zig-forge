@@ -1,15 +1,18 @@
-// `zigit diff [--cached|--staged] [pathspec...]`
+// `zigit diff [--cached|--staged] [COMMIT [COMMIT]] [--] [PATH...]`
 //
 // Default mode:           workdir vs index   (what `add` would stage)
-// --cached / --staged:    index vs HEAD tree (what `commit` would record)
+// --cached / --staged:    index vs HEAD tree (what `commit` would record), or vs COMMIT
+// COMMIT:                 workdir vs that commit
+// COMMIT COMMIT, or COMMIT..COMMIT: the second vs the first
+//
+// An argument before `--` that is neither a commit nor a path of either side is an error:
+// an empty answer would mean that nothing has changed.
 //
 // We iterate every path that appears on at least one side, run Myers
 // over the line slices, and emit a unified diff per file using the
 // renderer in `diff/unified.zig`.
 //
-// Pathspec filtering is exact-match only for now — a path argument
-// must equal an entry's path in the index/tree. Globs and prefix
-// match are deferred.
+// A PATH is that of a file or of a directory, from the top of the work tree. No globs.
 
 const std = @import("std");
 const Io = std.Io;
@@ -21,18 +24,31 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     var cached = false;
     var pathspecs: std.ArrayListUnmanaged([]const u8) = .empty;
     defer pathspecs.deinit(allocator);
-
-    for (args) |a| {
-        if (std.mem.eql(u8, a, "--cached") or std.mem.eql(u8, a, "--staged")) {
-            cached = true;
-        } else {
-            try pathspecs.append(allocator, a);
-        }
-    }
+    var commits: [2]zigit.Oid = undefined;
+    var named: usize = 0;
+    // How many of the paths stand before `--`, and have to be there.
+    var unsure: ?usize = null;
 
     var repo = try zigit.Repository.discover(allocator, io);
     defer repo.deinit();
     var store = repo.looseStore();
+
+    for (args) |a| {
+        if (unsure != null) {
+            try pathspecs.append(allocator, a);
+        } else if (std.mem.eql(u8, a, "--")) {
+            unsure = pathspecs.items.len;
+        } else if (std.mem.eql(u8, a, "--cached") or std.mem.eql(u8, a, "--staged")) {
+            cached = true;
+        } else if (std.mem.startsWith(u8, a, "-")) {
+            return error.UnknownFlag;
+        } else if (pathspecs.items.len == 0 and try commitsOf(allocator, io, &repo, &store, a, &commits, &named)) {
+            continue;
+        } else {
+            try pathspecs.append(allocator, a);
+        }
+    }
+    if (cached and named > 1) return error.TooManyArguments;
 
     // Subtle .gitmodules notice — submodules aren't supported in v1.
     // Same warning is emitted by `zigit status`.
@@ -52,8 +68,16 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
         }
     }
 
-    var head_map = try buildHeadMap(allocator, io, repo.git_dir, &store);
+    var head_map: std.StringHashMapUnmanaged(PathOid) = .empty;
     defer freePathOidMap(allocator, &head_map);
+    if (named > 0) {
+        head_map = try buildCommitMap(allocator, &store, commits[0]);
+    } else if (cached) {
+        if (try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path)) |h| head_map = try buildCommitMap(allocator, &store, h);
+    }
+    var second_map: std.StringHashMapUnmanaged(PathOid) = .empty;
+    defer freePathOidMap(allocator, &second_map);
+    if (named > 1) second_map = try buildCommitMap(allocator, &store, commits[1]);
 
     var index = try zigit.Index.load(allocator, io, repo.git_dir);
     defer index.deinit();
@@ -62,35 +86,77 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     // Of an unmerged file our side is shown, against which the user is resolving it.
     for (index.entries.items) |e| if (e.stage() == 0 or e.stage() == 2) try index_map.put(allocator, e.path, .{ .mode = e.mode, .oid = e.oid });
 
+    for (pathspecs.items[0 .. unsure orelse pathspecs.items.len]) |p| {
+        if (isIn(head_map, p) or isIn(second_map, p) or isIn(index_map, p)) continue;
+        var buf: [1024]u8 = undefined;
+        const text = std.fmt.bufPrint(&buf, "error: '{s}' is neither a commit nor a tracked path\n", .{p}) catch "error: an argument is neither a commit nor a tracked path\n";
+        try File.stderr().writeStreamingAll(io, text);
+        return error.PathspecNotFound;
+    }
+
     if (cached) {
         // before = HEAD tree, after = index
         try renderDiffs(allocator, io, &store, head_map, index_map, null, pathspecs.items);
+    } else if (named > 1) {
+        try renderDiffs(allocator, io, &store, head_map, second_map, null, pathspecs.items);
     } else {
-        // before = index, after = workdir (read from disk)
+        // after = workdir (read from disk): what is tracked, in the commit or the index.
         var work_root = try openWorkRoot(io, &repo);
         defer work_root.close(io);
         var empty_after: std.StringHashMapUnmanaged(PathOid) = .empty;
         defer empty_after.deinit(allocator);
-        try renderDiffs(allocator, io, &store, index_map, empty_after, work_root, pathspecs.items);
+        if (named == 1) {
+            // A file that the commit does not have is shown as new.
+            var added: std.StringHashMapUnmanaged(void) = .empty;
+            defer added.deinit(allocator);
+            var it = index_map.keyIterator();
+            while (it.next()) |k| if (!head_map.contains(k.*)) try added.put(allocator, k.*, {});
+            try renderDiffsWith(allocator, io, &store, head_map, empty_after, added, work_root, pathspecs.items);
+        } else try renderDiffs(allocator, io, &store, index_map, empty_after, work_root, pathspecs.items);
     }
+}
+
+/// Takes `a` for one commit, or two as A..B. False if it is none.
+fn commitsOf(allocator: std.mem.Allocator, io: Io, repo: *zigit.Repository, store: *zigit.LooseStore, a: []const u8, commits: *[2]zigit.Oid, named: *usize) !bool {
+    if (std.mem.indexOf(u8, a, "..")) |dots| if (named.* == 0 and a.len > 2) {
+        const sides = [2][]const u8{ a[0..dots], a[dots + 2 ..] };
+        for (sides, commits) |side, *c| c.* = zigit.revision.resolve(allocator, io, repo.git_dir, store, if (side.len == 0) "HEAD" else side) catch |e| switch (e) {
+            error.ObjectNotFound => return false,
+            else => return e,
+        };
+        named.* = 2;
+        return true;
+    };
+    if (named.* == 2) return false;
+    commits[named.*] = zigit.revision.resolve(allocator, io, repo.git_dir, store, a) catch |e| switch (e) {
+        error.ObjectNotFound => return false,
+        else => return e,
+    };
+    named.* += 1;
+    return true;
+}
+
+/// Whether `spec` is the path, or a directory above it.
+fn covers(spec: []const u8, path: []const u8) bool {
+    const s = std.mem.trimEnd(u8, spec, "/");
+    if (std.mem.eql(u8, s, ".")) return true;
+    return std.mem.startsWith(u8, path, s) and (path.len == s.len or path[s.len] == '/');
+}
+fn isIn(map: std.StringHashMapUnmanaged(PathOid), spec: []const u8) bool {
+    var it = map.keyIterator();
+    while (it.next()) |k| if (covers(spec, k.*)) return true;
+    return false;
 }
 
 const PathOid = struct { mode: u32, oid: zigit.Oid };
 
-fn buildHeadMap(
-    allocator: std.mem.Allocator,
-    io: Io,
-    git_dir: Dir,
-    store: *zigit.LooseStore,
-) !std.StringHashMapUnmanaged(PathOid) {
+fn buildCommitMap(allocator: std.mem.Allocator, store: *zigit.LooseStore, commit_oid: zigit.Oid) !std.StringHashMapUnmanaged(PathOid) {
     var map: std.StringHashMapUnmanaged(PathOid) = .empty;
     errdefer freePathOidMap(allocator, &map);
 
-    const head_oid = (try zigit.refs.tryResolve(allocator, io, git_dir, zigit.refs.head_path)) orelse return map;
-
-    var commit_obj = try store.read(allocator, head_oid);
+    var commit_obj = try store.read(allocator, commit_oid);
     defer commit_obj.deinit(allocator);
-    if (commit_obj.kind != .commit) return error.HeadNotACommit;
+    if (commit_obj.kind != .commit) return error.NotACommit;
 
     var parsed = try zigit.object.commit.parse(allocator, commit_obj.payload);
     defer parsed.deinit(allocator);
@@ -142,6 +208,20 @@ fn renderDiffs(
     workdir_opt: ?Dir,
     pathspecs: []const []const u8,
 ) !void {
+    return renderDiffsWith(allocator, io, store, before, after_map, .empty, workdir_opt, pathspecs);
+}
+
+/// `more`: paths that neither map has, and the work tree may.
+fn renderDiffsWith(
+    allocator: std.mem.Allocator,
+    io: Io,
+    store: *zigit.LooseStore,
+    before: std.StringHashMapUnmanaged(PathOid),
+    after_map: std.StringHashMapUnmanaged(PathOid),
+    more: std.StringHashMapUnmanaged(void),
+    workdir_opt: ?Dir,
+    pathspecs: []const []const u8,
+) !void {
     // Build the union of paths to consider.
     var paths_set: std.StringHashMapUnmanaged(void) = .empty;
     defer paths_set.deinit(allocator);
@@ -151,6 +231,9 @@ fn renderDiffs(
     var a_iter = after_map.iterator();
     while (a_iter.next()) |kv| try paths_set.put(allocator, kv.key_ptr.*, {});
 
+    var m_iter = more.keyIterator();
+    while (m_iter.next()) |k| try paths_set.put(allocator, k.*, {});
+
     var paths: std.ArrayListUnmanaged([]const u8) = .empty;
     defer paths.deinit(allocator);
     var ps_iter = paths_set.iterator();
@@ -158,9 +241,9 @@ fn renderDiffs(
 
     if (pathspecs.len > 0) {
         var filtered: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer filtered.deinit(allocator);
+        errdefer filtered.deinit(allocator);
         for (paths.items) |p| {
-            for (pathspecs) |ps| if (std.mem.eql(u8, p, ps)) {
+            for (pathspecs) |ps| if (covers(ps, p)) {
                 try filtered.append(allocator, p);
                 break;
             };
