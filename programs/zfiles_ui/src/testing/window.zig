@@ -28,6 +28,9 @@ pub const Disk = struct {
     stopped: usize = 0,
     /// Where terminals were opened, each in its brackets.
     terminals: std.ArrayList(u8) = .empty,
+    /// What the editor opened, each in its brackets, and what it answers.
+    edited: std.ArrayList(u8) = .empty,
+    editing: f.window.Editing = .read_only,
     refuses: ?jobs.Fault = null,
     text: []const u8 = "hello\n",
 
@@ -37,7 +40,7 @@ pub const Disk = struct {
     pub fn initIn(d: *Disk, gpa: std.mem.Allocator, home_dir: []const u8, trash: []const u8, entries: []const []const u8) !void {
         d.* = .{ .arena = std.heap.ArenaAllocator.init(gpa) };
         for (entries) |e| try d.files.append(d.arena.allocator(), e);
-        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .terminal = terminal, .now = now } }, home_dir, trash);
+        try d.win.init(gpa, .{ .ctx = d, .vt = &.{ .list = list, .read = read, .start = start, .stop = stop, .terminal = terminal, .edit = edit, .now = now } }, home_dir, trash);
         d.win.ui.resize(720, 480);
     }
     pub fn deinit(d: *Disk) void {
@@ -91,6 +94,11 @@ pub const Disk = struct {
         const d = of(ctx);
         if (d.refuses) |r| return r;
         try d.terminals.print(d.arena.allocator(), "[{s}]", .{path});
+    }
+    fn edit(ctx: *anyopaque, path: []const u8) f.window.Editing {
+        const d = of(ctx);
+        if (d.editing == .opened) d.edited.print(d.arena.allocator(), "[{s}]", .{path}) catch @panic("OOM");
+        return d.editing;
     }
     fn now(ctx: *anyopaque) u64 {
         return of(ctx).ms;
@@ -226,6 +234,36 @@ test "a file is looked at if it is text, and what is in it does nothing" {
     d.press(sym.end);
     d.press(sym.@"return");
     try expect(d.asks());
+}
+
+test "a text file goes to the editor, and is read here if it cannot be edited, with the reason" {
+    var d: Disk = undefined;
+    try d.init(&home);
+    defer d.deinit();
+    d.editing = .opened;
+    d.typed("b");
+    d.press(sym.@"return");
+    // A double click.
+    d.click(2, .{}, zui.event.button_left);
+    d.ms -= 1000;
+    d.click(2, .{}, zui.event.button_left);
+    try d.choose("Open");
+    try eq("[/home/u/b.txt][/home/u/A.txt]", d.edited.items);
+    try expect(!d.win.reading and !d.asks());
+    try d.at("/home/u/pics");
+    d.press(sym.backspace);
+    d.text = "a\x00b";
+    d.typed("b");
+    d.press(sym.@"return");
+    try expect(d.asks() and d.edited.items.len == "[/home/u/b.txt][/home/u/A.txt]".len);
+    d.press(sym.escape);
+    d.text = "one\n";
+    for ([_]f.window.Editing{ .read_only, .too_large, .no_editor }, [_][]const u8{ "may not write", "too large", "did not open" }) |how, words| {
+        d.editing = how;
+        d.press(sym.@"return");
+        try expect(d.win.reading and std.mem.indexOf(u8, d.win.status.text, words) != null);
+        d.press(sym.escape);
+    }
 }
 
 test "selecting: with Shift, with Control, all, and the other button" {

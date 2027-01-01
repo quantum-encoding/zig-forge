@@ -472,8 +472,8 @@ fn menuMemory(style: *const bar.Style) !void {
         try t.w.expectWhole();
         // A question has the whole output, and leaves none of it behind.
         if (round == 1) {
-            const row = @divTrunc(menu.h - 8, 9);
-            try t.w.click(menu.x + 20, 1080 - from_foot - 6 - menu.h + 4 + 7 * row + 10);
+            const row = @divTrunc(menu.h - 8, 10);
+            try t.w.click(menu.x + 20, 1080 - from_foot - 6 - menu.h + 4 + 8 * row + 10);
             try t.w.run();
             try expect(t.panel.ui.isOpen(t.panel.ask.widget()) and window.h == 1080);
             try t.w.tap(1); // Escape

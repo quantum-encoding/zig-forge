@@ -86,6 +86,8 @@ MUTATIONS = [
     m("text-told-raw", "a text is told with what is in it", "src/reader.zig", "shown(&out, self.text[at..@min(end, at + widest)]), @floatFromInt(r.x));", "std.fmt.bufPrint(&out, \"{s}\", .{self.text[at..@min(end, at + widest)]}) catch \"\", @floatFromInt(r.x));"),
     m("text-raw", "a text is drawn with what is in it", V, "const got = names.safe(out[n..], part);", "const got = out[n..][0..part.len];\n        @memcpy(got, part);"),
     m("binary-shown", "a file with NULs is shown as text", V, "    if (std.mem.indexOfScalar(u8, b, 0) != null) return false;\n"),
+    m("edits-anything", "what is no text goes to the editor", W, "        if (!isText(got)) return self.tell(\"This cannot be shown\", e.name, \"It is not text.\");\n        const editing = self.host.vt.edit(self.host.ctx, path);\n", "        const editing = self.host.vt.edit(self.host.ctx, path);\n        if (editing != .opened and !isText(got)) return self.tell(\"This cannot be shown\", e.name, \"It is not text.\");\n"),
+    m("reads-and-edits", "a text that is edited is shown here too", W, "        if (editing == .opened) return;\n"),
     m("device-read", "a device is read", W, "        if (e.kind == .other) return self.tell(\"This cannot be shown\", e.name, \"It is a device or a pipe, not a file.\");\n"),
     m("erase-unasked", "what is in the trash goes for good without a question", W, "                if (self.inTrash()) return self.askErase(false);\n", "                if (self.inTrash()) return self.selectedJob(.erase);\n"),
     m("erase-default", "Enter is yes to deleting for good", W, "&.{ \"Delete for good\", \"Cancel\" }, 1)", "&.{ \"Delete for good\", \"Cancel\" }, 0)"),

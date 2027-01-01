@@ -16,6 +16,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // The same for a program with files of its own to keep: also the system's, and pretend ones.
+    _ = b.addModule("zedit", .{ .root_source_file = b.path("src/lib.zig"), .target = target, .optimize = optimize });
+
     // The terminal framework, compiled for the same target. Linux needs no libc.
     const libc: ?bool = if (target.result.os.tag == .linux) null else true;
     const tui = tuiModule(b, target, optimize, libc);
