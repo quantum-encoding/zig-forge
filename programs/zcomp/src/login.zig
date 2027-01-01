@@ -21,8 +21,10 @@ pub const Greeter = struct {
     password: w.TextField = .{ .placeholder = "Password", .password = true },
     sign_in: w.Button = .{ .label = "Sign in", .primary = true },
     message: w.Label = .{ .text = "" },
+    /// Below all, if there is a text console to go to (`offerText`). It says the keys, too, which a program cannot press.
+    to_text: w.Button = .{ .label = "Command line (Ctrl+Alt+F2)" },
     root: w.Box = .{ .padding = 24, .spacing = 12 },
-    kids: [5]Widget = undefined,
+    kids: [6]Widget = undefined,
     text: [80]u8 = undefined,
     /// The title, if it says the keyboard's layout.
     heading: [48]u8 = undefined,
@@ -37,6 +39,9 @@ pub const Greeter = struct {
     /// Of that form: the user went back.
     on_cancel: ?*const fn (*anyopaque) void = null,
     rescuing: bool = false,
+    /// Somebody wants the text console. Whether they get it is the service's to say: this screen is ended then, or
+    /// stays as it is.
+    on_text: ?*const fn (*anyopaque) void = null,
     explain: w.Label = .{ .text = "Root's password opens a shell as root." },
     ctx: *anyopaque = undefined,
 
@@ -45,14 +50,22 @@ pub const Greeter = struct {
         self.* = .{ .ctx = ctx, .on_submit = on_submit };
         self.message.ink = .ink2;
         self.root.background = .card;
-        self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.message.widget() };
-        self.root.kids = &self.kids;
-        self.root.constraints = &.{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 } };
+        self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.message.widget(), self.to_text.widget() };
+        self.root.kids = self.kids[0..5];
+        self.root.constraints = &.{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 }, .{ .fixed = 34 } };
         self.name.on_submit = .{ .ctx = self, .f = nameEntered };
         self.password.on_submit = .{ .ctx = self, .f = submit };
         self.sign_in.on_click = .{ .ctx = self, .f = submit };
+        self.to_text.on_click = .{ .ctx = self, .f = wantText };
         try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         self.ui.setFocus(self.name.widget());
+    }
+
+    /// The button for the text console. Before `options`, which then has room for it; not with `forRescue`.
+    pub fn offerText(self: *Greeter, on_text: *const fn (*anyopaque) void) void {
+        self.on_text = on_text;
+        self.root.kids = &self.kids;
+        self.ui.relayout();
     }
 
     /// Ask for root's password alone. What is submitted has `rescue_name` for the name.
@@ -83,7 +96,7 @@ pub const Greeter = struct {
     }
 
     pub fn options(self: *Greeter) client.Options {
-        return .{ .title = "Sign in", .name = "zgreeter", .width = 360, .height = 270, .on_key = key, .on_close = ignoreClose, .ctx = self };
+        return .{ .title = "Sign in", .name = "zgreeter", .width = 360, .height = if (self.on_text == null) 270 else 320, .on_key = key, .on_close = ignoreClose, .ctx = self };
     }
 
     fn nameEntered(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
@@ -111,6 +124,12 @@ pub const Greeter = struct {
         self.on_submit(self.ctx, self.name.text(), self.password.text());
         self.password.setText("");
         self.say("Checking", .ink2);
+    }
+
+    /// At any time, a password being checked or none being taken.
+    fn wantText(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        const self: *Greeter = @ptrCast(@alignCast(ctx.?));
+        if (self.on_text) |f| f(self.ctx);
     }
 
     fn say(self: *Greeter, words: []const u8, ink: zui.theme.Tone) void {
@@ -153,7 +172,8 @@ pub const Greeter = struct {
 
     fn key(ctx: *anyopaque, k: zui.event.Key) bool {
         const self: *Greeter = @ptrCast(@alignCast(ctx));
-        if (self.busy) return true;
+        // Tab still leads to the button for the text console, and that takes its keys.
+        if (self.busy) return self.on_text == null or !(k.sym == sym.tab or self.to_text.node.focused);
         if (self.rescuing) {
             if (k.sym != sym.escape) return false;
             self.busy = true;

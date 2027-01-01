@@ -101,3 +101,10 @@ one follows the other. The seat's questions have it, too. The desktop's own ligh
 
 **With a menu open no click is a window's.** `panelTakes` says where a click is the panel's: the bar, and all of the screen
 while a menu or a question is open, though the windows can be seen beside it. Who offers places for a click goes by that.
+
+**The login screen's first frame has its window.** With only the background to show, what was on the display before is better:
+the picture of the system's start, or the login screen that this one follows. So a kiosk presents nothing until its window is
+there, and after 20 seconds without one the background. Whoever starts it can tell by the first frame that it works.
+
+**The way to the command line is a button and a key.** The button only asks the service, which may refuse: a program that drives
+the pointer could press it. Its label names the key, which the system sees before any program does.

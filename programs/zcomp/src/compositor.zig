@@ -68,6 +68,9 @@ pub const Options = struct {
     /// For the login screen: one client with one window, centred, with no title bar, so there
     /// is nothing to move, resize or close, and nothing can be put over it.
     kiosk: bool = false,
+    /// And its first frame waits for that window, for this long at the most: before it there would only be the
+    /// background, and what is on the display until then is better to look at.
+    first_window_ns: u64 = 20 * std.time.ns_per_s,
     /// Null: "us".
     layout: ?*const keymap.Layout = null,
 };
@@ -346,6 +349,9 @@ pub const Compositor = struct {
     damage: Region = .{},
     history: zr.damage.History = .{},
     flip_at: ?u64 = null,
+    /// Of a kiosk: nothing was presented yet, and since when that is so.
+    unseen: bool = false,
+    unseen_since: ?u64 = null,
     next_frame_at: u64 = 0,
     frames: u64 = 0,
     /// The backend is gone; the process should exit.
@@ -366,6 +372,7 @@ pub const Compositor = struct {
             .keys = .{ .altgr = if (opts.layout) |l| l.altgr else false },
         };
         if (opts.kiosk) {
+            c.unseen = true;
             c.opts.limits.max_clients = 1;
             c.opts.limits.objects.max_windows = 1;
         }
@@ -2070,6 +2077,12 @@ pub const Compositor = struct {
         c.pointer_stale = true;
     }
 
+    fn waitsForWindow(c: *const Compositor) bool {
+        if (!c.unseen) return false;
+        for (c.stack.items) |w| if (w.shown()) return false;
+        return true;
+    }
+
     fn anyDue(c: *const Compositor) bool {
         for (c.stack.items) |w| if (w.frame_due) return true;
         return false;
@@ -2079,7 +2092,7 @@ pub const Compositor = struct {
     pub fn deadline(c: *const Compositor) ?u64 {
         var at: ?u64 = null;
         const work = !c.paused and (!c.damage.isEmpty() or c.anyDue());
-        if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else c.next_frame_at;
+        if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else if (c.waitsForWindow()) @max(c.next_frame_at, if (c.unseen_since) |t| t + c.opts.first_window_ns else 0) else c.next_frame_at;
         if (!c.paused and (c.cursor_set_due or c.cursor_move_due)) at = @min(at orelse c.next_frame_at, c.next_frame_at);
         if (c.repeat) |r| at = @min(at orelse r.at, r.at);
         if (c.panelReady() != null and c.anyListDue()) at = @min(at orelse c.next_list_at, c.next_list_at);
@@ -2113,6 +2126,11 @@ pub const Compositor = struct {
             c.flipDone(now);
         }
         if (now < c.next_frame_at) return;
+        if (c.waitsForWindow()) {
+            if (c.unseen_since == null) c.unseen_since = now;
+            if (now -| c.unseen_since.? < c.opts.first_window_ns) return;
+        }
+        c.unseen = false;
         if (c.damage.isEmpty()) {
             if (!c.anyDue()) return;
             // Commits that changed nothing visible are still paced like frames.

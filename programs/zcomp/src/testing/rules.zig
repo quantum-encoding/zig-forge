@@ -2379,6 +2379,41 @@ test "panel: a bar that needs more room moves what is maximised, and one that ne
 
 // ---- the login screen's mode ---------------------------------------------------------------
 
+test "kiosk: the first frame has the window, or comes after its time without one" {
+    var w: World = undefined;
+    try w.init(.{ .kiosk = true });
+    defer w.deinit();
+    // Nothing is presented before it, and nobody is woken for nothing.
+    for (0..50) |_| {
+        w.now += 100 * std.time.ns_per_ms;
+        w.comp.tick(w.now);
+        try expect(w.comp.frames == 0);
+        try expect(w.comp.deadline().? > w.now + 10 * std.time.ns_per_s);
+    }
+    const c = try w.peer();
+    _ = try c.window(1, 200, 100, red);
+    w.now += std.time.ns_per_s;
+    w.comp.tick(w.now);
+    try expectEqual(1, w.comp.frames);
+    try expectEqual(red, w.mem.scanout.front().get(320, 240));
+    // None that is there in time.
+    var x: World = undefined;
+    try x.init(.{ .kiosk = true });
+    defer x.deinit();
+    x.comp.tick(x.now);
+    try expectEqual(x.now + x.comp.opts.first_window_ns, x.comp.deadline().?);
+    x.now = x.comp.deadline().?;
+    x.comp.tick(x.now);
+    try expectEqual(1, x.comp.frames);
+    // A desktop waits for nobody.
+    var d: World = undefined;
+    try d.init(.{});
+    defer d.deinit();
+    d.now += std.time.ns_per_s;
+    d.comp.tick(d.now);
+    try expect(d.comp.frames >= 1);
+}
+
 test "kiosk: one client, one window, in the middle, with nothing to move, resize or close" {
     var w: World = undefined;
     try w.init(.{ .kiosk = true });

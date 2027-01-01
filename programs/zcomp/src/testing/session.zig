@@ -182,6 +182,7 @@ const Login = struct {
     fn toGreeter(l: *Login) !void {
         try l.p.init(l.scale, true, l.plain);
         try l.greeter.init(testing.allocator, l, submitted);
+        l.greeter.offerText(wantsText);
         _ = try l.p.w.launch(&l.greeter.ui, l.greeter.options(), &l.never);
         l.in_session = false;
     }
@@ -208,6 +209,8 @@ const Login = struct {
         l.has_notes = false;
         l.has_counter = false;
     }
+
+    fn wantsText(_: *anyopaque) void {}
 
     fn submitted(ctx: *anyopaque, name: []const u8, password: []const u8) void {
         const l: *Login = @ptrCast(@alignCast(ctx));
@@ -265,7 +268,7 @@ const Login = struct {
         l.greeter.noRandom();
         try l.p.typeText("tester");
         try l.p.tap(28);
-        for ([_][]const u8{ "to 640 436", "down", "up" }) |text| try l.p.line(text, ctx, onShot);
+        for ([_][]const u8{ "to 640 411", "down", "up" }) |text| try l.p.line(text, ctx, onShot);
         try testing.expect(l.asked == asked and l.greeter.name.text().len == 0);
         try l.p.line("shot waiting", ctx, onShot);
         l.greeter.ready();
@@ -493,6 +496,7 @@ fn rescueScene(comptime scale: u16, comptime wrong: bool) *const fn (std.mem.All
 const Asked = struct {
     rescues: usize = 0,
     backs: usize = 0,
+    texts: usize = 0,
     submits: usize = 0,
     right: bool = false,
 
@@ -508,6 +512,9 @@ const Asked = struct {
     }
     fn back(ctx: *anyopaque) void {
         of(ctx).backs += 1;
+    }
+    fn toText(ctx: *anyopaque) void {
+        of(ctx).texts += 1;
     }
     fn type_(g: *login.Greeter, text: []const u8) void {
         for (text) |ch| press(g, if (ch == '\r') zui.event.sym.@"return" else if (ch == '\t') zui.event.sym.tab else ch, &.{ch});
@@ -547,6 +554,43 @@ test "the name for repairing: another login screen, before the password takes a 
     defer plain.deinit();
     Asked.type_(&plain, ":rescue\rpw\r");
     try testing.expect(other.rescues == 0 and other.submits == 1);
+}
+
+test "the button for the command line: by the pointer and the keyboard, also while nothing else is taken" {
+    var asked: Asked = .{};
+    var g: login.Greeter = undefined;
+    try g.init(testing.allocator, &asked, Asked.submit);
+    defer g.deinit();
+    try testing.expectEqual(270, g.options().height);
+    g.offerText(Asked.toText);
+    g.ui.resize(360, g.options().height);
+    const click = struct {
+        fn f(x: *login.Greeter) void {
+            const b = x.to_text.node.bounds;
+            for ([_]bool{ true, false }) |down| x.ui.dispatch(.{ .button = .{ .x = @floatFromInt(b.x + 5), .y = @floatFromInt(b.y + 5), .pressed = down } });
+        }
+    }.f;
+    const b = g.to_text.node.bounds;
+    try testing.expect(b.y > g.sign_in.node.bounds.y + g.sign_in.node.bounds.h and b.y + b.h <= 320 - 20 and b.h == 34);
+    click(&g);
+    try testing.expectEqual(1, asked.texts);
+    // Name, password, Sign in, and then this one. It signs nobody in.
+    g.ui.setFocus(g.name.widget());
+    Asked.type_(&g, "user\thalf\t\t\r");
+    try testing.expect(asked.texts == 2 and asked.submits == 0);
+    // While a password is checked, and where none is taken.
+    g.ui.setFocus(g.password.widget());
+    Asked.type_(&g, "\r");
+    try testing.expect(asked.submits == 1 and g.busy);
+    click(&g);
+    try testing.expectEqual(3, asked.texts);
+    g.noRandom();
+    g.ui.setFocus(g.name.widget());
+    // Enter in a field or on the other button does nothing.
+    Asked.type_(&g, "x\r\tx\r\t\r");
+    try testing.expect(asked.texts == 3 and asked.submits == 1 and g.name.text().len == 4 and g.password.text().len == 0);
+    Asked.type_(&g, "\t\r");
+    try testing.expectEqual(4, asked.texts);
 }
 
 test "the form for repairing asks for one password, says one thing of a wrong one, and lets one go back" {
