@@ -1,5 +1,5 @@
 //! Making an account at the login screen: the administrator's password (`Permission`), and then who the account is for
-//! (`NewAccount`). Like the login screen they only show and ask. What a name may be is asked of the code that writes the
+//! (`NewAccount`). The same page takes a new password for an account that there is. Like the login screen they only show and ask. What a name may be is asked of the code that writes the
 //! account files, so that a mistake is said beside its field; the service in zigix-os, which makes the
 //! account, asks it again.
 
@@ -190,6 +190,15 @@ pub const Problem = enum {
     }
 };
 
+/// What the page is for.
+pub const Purpose = enum {
+    /// The first account of the computer: there is no login screen to go back to.
+    first,
+    another,
+    /// A new password for who is signed in.
+    password,
+};
+
 pub const NewAccount = struct {
     ui: zui.Ui = undefined,
     title: w.Label = .{ .text = "Create account", .size = 24 },
@@ -197,6 +206,7 @@ pub const NewAccount = struct {
     fields: [rows]w.TextField = undefined,
     problems: [rows]w.Label = undefined,
     gaps: [rows + 1]w.Label = undefined,
+    sizes: [2 * rows + 6]Constraint = undefined,
     pairs: [2 * rows + 1][2]Widget = undefined,
     lines: [2 * rows + 1]w.Box = undefined,
     show: w.Button = .{ .label = "Show password" },
@@ -209,7 +219,7 @@ pub const NewAccount = struct {
     buttons: w.Box = .{ .dir = .horizontal, .constraints = &two_buttons },
     root: w.Box = .{ .padding = padding, .spacing = 0, .background = .card },
     kids: [2 * rows + 6]Widget = undefined,
-    first: bool = false,
+    purpose: Purpose = .first,
     /// Nothing is taken: while the account is being made, and after the end.
     busy: bool = false,
     presses: u32 = 0,
@@ -233,13 +243,25 @@ pub const NewAccount = struct {
     pub const width = 480;
 
     pub fn height(self: *const NewAccount) u32 {
-        return 2 * padding + 44 + rows * (line + below) + line + 30 + line + if (self.calls.text == null) @as(u32, 0) else 10 + line;
+        return 2 * padding + 44 + self.shown() * (line + below) + line + 30 + line + if (self.calls.text == null) @as(u32, 0) else 10 + line;
     }
 
-    /// `self` stays where it is afterwards. `first`: the computer has no account yet.
-    pub fn init(self: *NewAccount, allocator: std.mem.Allocator, first: bool, ctx: *anyopaque, calls: Calls) !void {
-        self.* = .{ .ctx = ctx, .calls = calls, .first = first };
-        if (first) self.title.text = "Create your account";
+    /// How many fields there are: a new password has no names.
+    fn shown(self: *const NewAccount) u32 {
+        return if (self.purpose == .password) 2 else rows;
+    }
+
+    /// `self` stays where it is afterwards.
+    pub fn init(self: *NewAccount, allocator: std.mem.Allocator, purpose: Purpose, ctx: *anyopaque, calls: Calls) !void {
+        self.* = .{ .ctx = ctx, .calls = calls, .purpose = purpose };
+        switch (purpose) {
+            .first => self.title.text = "Create your account",
+            .another => {},
+            .password => {
+                self.title.text = "New password";
+                self.create.label = "Change password";
+            },
+        }
         const pair = [_]Constraint{ .{ .fixed = name_width }, .{ .flex = 1 } };
         for (0..rows) |i| {
             self.names[i] = .{ .text = labels[i], .ink = .ink2 };
@@ -253,27 +275,33 @@ pub const NewAccount = struct {
         self.pairs[2 * rows] = .{ self.gaps[rows].widget(), self.show.widget() };
         for (&self.lines, 0..) |*l, i| {
             l.* = .{ .dir = .horizontal, .spacing = 0, .constraints = &pair, .kids = &self.pairs[i] };
-            self.kids[1 + i] = l.widget();
         }
         self.show.on_click = .{ .ctx = self, .f = toggle };
         self.create.on_click = .{ .ctx = self, .f = submit };
         self.cancel.on_click = .{ .ctx = self, .f = refuse };
         self.to_text.on_click = .{ .ctx = self, .f = wantText };
         self.choice = .{ self.cancel.widget(), self.create.widget() };
-        self.buttons.kids = if (first) self.choice[1..] else &self.choice;
+        self.buttons.kids = if (purpose == .first) self.choice[1..] else &self.choice;
         self.kids[0] = self.title.widget();
-        self.kids[2 * rows + 2 ..][0..4].* = .{ self.message.widget(), self.buttons.widget(), self.space.widget(), self.to_text.widget() };
-        self.root.kids = self.kids[0 .. self.kids.len - @as(usize, if (calls.text == null) 2 else 0)];
-        self.root.constraints = comptime blk: {
-            var c: [2 * rows + 6]Constraint = undefined;
-            c[0] = .{ .fixed = 44 };
-            for (0..rows) |i| c[1 + 2 * i ..][0..2].* = .{ .{ .fixed = line }, .{ .fixed = below } };
-            c[2 * rows + 1 ..][0..5].* = .{ .{ .fixed = line }, .{ .fixed = 30 }, .{ .fixed = line }, .{ .fixed = 10 }, .{ .fixed = line } };
-            const all = c;
-            break :blk &all;
-        };
+        self.sizes[0] = .{ .fixed = 44 };
+        var n: usize = 1;
+        for (2 * (rows - self.shown())..2 * rows) |i| {
+            self.kids[n] = self.lines[i].widget();
+            self.sizes[n] = .{ .fixed = if (i % 2 == 0) line else below };
+            n += 1;
+        }
+        const last = [_]Widget{ self.lines[2 * rows].widget(), self.message.widget(), self.buttons.widget(), self.space.widget(), self.to_text.widget() };
+        const tall = [_]u32{ line, 30, line, 10, line };
+        const many: usize = if (calls.text == null) 3 else 5;
+        for (last[0..many], tall[0..many]) |k, h| {
+            self.kids[n] = k;
+            self.sizes[n] = .{ .fixed = h };
+            n += 1;
+        }
+        self.root.kids = self.kids[0..n];
+        self.root.constraints = self.sizes[0..n];
         try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
-        self.ui.setFocus(self.field(.full_name).widget());
+        self.ui.setFocus(self.top().widget());
     }
 
     pub fn deinit(self: *NewAccount) void {
@@ -283,6 +311,11 @@ pub const NewAccount = struct {
 
     pub fn options(self: *NewAccount) client.Options {
         return .{ .title = self.title.text, .name = "zgreeter", .width = width, .height = self.height(), .on_key = key, .on_close = ignoreClose, .ctx = self };
+    }
+
+    /// The first of them.
+    fn top(self: *NewAccount) *w.TextField {
+        return &self.fields[rows - self.shown()];
     }
 
     pub fn field(self: *NewAccount, r: Row) *w.TextField {
@@ -327,7 +360,7 @@ pub const NewAccount = struct {
         const password = self.field(.password).text();
         const found = [rows]?[]const u8{
             fullNameProblem(self.field(.full_name).text()),
-            nameProblem(self.field(.name).text()),
+            if (self.purpose == .password) null else nameProblem(self.field(.name).text()),
             passwordProblem(password),
             // Both are in this process, and typed by who sits here.
             if (password.len > 0 and !std.mem.eql(u8, password, self.field(.again).text())) "The passwords are not the same." else null, // zig-lens-ignore: EQL-FOR-SECRETS both are the user's own
@@ -342,7 +375,7 @@ pub const NewAccount = struct {
         self.busy = true;
         self.calls.create(self.ctx, self.field(.full_name).text(), self.field(.name).text(), password);
         self.forget();
-        self.say("Creating the account", .ink2);
+        self.say(if (self.purpose == .password) "Changing the password" else "Creating the account", .ink2);
     }
 
     /// Nothing was made.
@@ -354,7 +387,7 @@ pub const NewAccount = struct {
             .bad_password => .password,
             else => null,
         };
-        self.say(if (at == null) p.words() else "", .danger);
+        self.say(if (at != null) "" else if (p == .failed and self.purpose == .password) "The password could not be changed." else p.words(), .danger);
         if (at) |r| self.problems[@intFromEnum(r)].setText(p.words());
         // The passwords are gone: they are asked for again, after what was wrong.
         self.ui.setFocus(self.field(at orelse .password).widget());
@@ -370,7 +403,7 @@ pub const NewAccount = struct {
     pub fn ready(self: *NewAccount) void {
         self.busy = false;
         self.say("", .ink2);
-        self.ui.setFocus(self.field(.full_name).widget());
+        self.ui.setFocus(self.top().widget());
     }
 
     fn refuse(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
@@ -381,7 +414,7 @@ pub const NewAccount = struct {
     /// Nobody goes on here. In a first start the page stays, without the passwords.
     pub fn leave(self: *NewAccount) void {
         self.forget();
-        if (self.first) return;
+        if (self.purpose == .first) return;
         self.busy = true;
         self.calls.cancel(self.ctx);
     }

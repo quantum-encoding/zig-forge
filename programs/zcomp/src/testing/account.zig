@@ -12,7 +12,7 @@ const testing = std.testing;
 const expect = testing.expect;
 const sym = zui.event.sym;
 
-pub const What = enum { permission, refused, first, filled, problems, again };
+pub const What = enum { permission, refused, first, filled, problems, again, password };
 
 /// Each at the size that its window has.
 pub fn size(comptime what: What) [2]u32 {
@@ -20,6 +20,7 @@ pub fn size(comptime what: What) [2]u32 {
         .permission, .refused => .{ Permission.width, Permission.height },
         .first, .filled => .{ NewAccount.width, 458 },
         .problems, .again => .{ NewAccount.width, 414 },
+        .password => .{ NewAccount.width, 302 },
     };
 }
 
@@ -37,7 +38,7 @@ pub fn scene(comptime what: What, comptime scale: u16) *const fn (std.mem.Alloca
             }
             const first = what == .first or what == .filled;
             var n: NewAccount = undefined;
-            try n.init(a, first, &asked, if (first) Asked.withText else Asked.without);
+            try n.init(a, if (first) .first else if (what == .password) .password else .another, &asked, if (first) Asked.withText else Asked.without);
             defer n.deinit();
             open(&n, scale);
             try testing.expectEqual(size(what), [2]u32{ NewAccount.width, n.height() });
@@ -48,6 +49,9 @@ pub fn scene(comptime what: What, comptime scale: u16) *const fn (std.mem.Alloca
                 },
                 .problems => {
                     type_(&n, "a:b\r9 lives\rone\rtwo\r");
+                },
+                .password => {
+                    type_(&n, "one\rtwo\r");
                 },
                 .again => {
                     type_(&n, "\ranna\rpw\rpw\r");
@@ -160,7 +164,7 @@ test "an account by the keyboard alone, and nothing of the passwords stays" {
     for ([_]bool{ true, false }) |first| {
         var asked: Asked = .{};
         var n: NewAccount = undefined;
-        try n.init(testing.allocator, first, &asked, if (first) Asked.withText else Asked.without);
+        try n.init(testing.allocator, if (first) .first else .another, &asked, if (first) Asked.withText else Asked.without);
         defer n.deinit();
         open(&n, 1);
         type_(&n, "Anna Mu\u{f1}oz\ranna\rpass word\rpass word\r");
@@ -191,7 +195,7 @@ test "an account by the keyboard alone, and nothing of the passwords stays" {
 test "the password can be seen, by who asks for it, and a program is never told it" {
     var asked: Asked = .{};
     var n: NewAccount = undefined;
-    try n.init(testing.allocator, false, &asked, Asked.without);
+    try n.init(testing.allocator, .another, &asked, Asked.without);
     defer n.deinit();
     open(&n, 1);
     type_(&n, "\ranna\rsecret1\rsecret1");
@@ -210,7 +214,7 @@ test "Escape: back to the login screen, or in a first start to a page without pa
     for ([_]bool{ true, false }) |first| {
         var asked: Asked = .{};
         var n: NewAccount = undefined;
-        try n.init(testing.allocator, first, &asked, if (first) Asked.withText else Asked.without);
+        try n.init(testing.allocator, if (first) .first else .another, &asked, if (first) Asked.withText else Asked.without);
         defer n.deinit();
         open(&n, 1);
         type_(&n, "\ranna\rone\rone");
@@ -240,7 +244,7 @@ test "Escape: back to the login screen, or in a first start to a page without pa
 test "what is wrong is said beside its field, and the first of it has the keyboard" {
     var asked: Asked = .{};
     var n: NewAccount = undefined;
-    try n.init(testing.allocator, false, &asked, Asked.without);
+    try n.init(testing.allocator, .another, &asked, Asked.without);
     defer n.deinit();
     open(&n, 1);
     const all = [_]struct { [4][]const u8, [4][]const u8 }{
@@ -339,7 +343,7 @@ test "Caps Lock is said at each password" {
     defer p.deinit();
     open(&p, 1);
     var n: NewAccount = undefined;
-    try n.init(testing.allocator, true, &asked, Asked.withText);
+    try n.init(testing.allocator, .first, &asked, Asked.withText);
     defer n.deinit();
     open(&n, 1);
     p.setCaps(true);
@@ -351,4 +355,28 @@ test "Caps Lock is said at each password" {
         for ([_]*zui.widgets.TextField{ &p.password, n.field(.password), n.field(.again) }) |f| try testing.expectEqualStrings(if (on) "Caps Lock is on" else "", f.note);
         try testing.expectEqualStrings("", n.field(.name).note);
     }
+}
+
+test "a new password: the same page without names" {
+    var asked: Asked = .{};
+    var n: NewAccount = undefined;
+    try n.init(testing.allocator, .password, &asked, Asked.without);
+    defer n.deinit();
+    open(&n, 1);
+    type_(&n, "\r\r");
+    try testing.expectEqualStrings("Choose a password.", n.problems[2].text);
+    type_(&n, "new\rnew\r");
+    try testing.expectEqual(1, asked.creates);
+    try testing.expectEqualStrings("||new", asked.got);
+    try nothingLeft(&n);
+    n.failed(.failed);
+    try testing.expectEqualStrings("The password could not be changed.", n.message.text);
+    try expect(n.field(.password).node.focused);
+    // All of it is in the window, and Tab goes round what there is.
+    const last = n.buttons.node.bounds;
+    try expect(last.h == 34 and last.y + last.h <= n.height() - 24);
+    type_(&n, "x\t\t\t\t\t");
+    try expect(n.field(.password).node.focused);
+    press(&n, sym.escape, "");
+    try testing.expectEqual(1, asked.cancels);
 }
