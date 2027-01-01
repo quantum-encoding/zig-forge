@@ -172,6 +172,33 @@ test "versions: describe is version 6's, and to a window" {
     try testing.expectError(error.WrongObjectKind, new.get(0, .describe));
 }
 
+test "versions: the theme, and the panel's shape and programs, are version 7's" {
+    for ([_]u32{ 6, 7 }) |version| {
+        var t = try Server.init(.{});
+        defer t.deinit();
+        _ = try t.send(0, .{ .hello = .{ .protocol_version = version, .client_name = "x" } });
+        _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+        const shape: p.Request = .{ .panel_shape = .{ .x = 10, .y = 6, .width = 300, .height = 68 } };
+        var c = try Client.init();
+        defer c.deinit();
+        _ = try c.get(0, .{ .welcome = .{ .version = version, .scale = 1, .keymap_name = "us" } });
+        const theme: p.Event = .{ .theme = .{ .name = "dark" } };
+        const program: p.Event = .{ .panel_program = .{ .window = 3, .name = "files" } };
+        if (version < 7) {
+            try testing.expectError(error.UnknownOpcode, t.send(1, shape));
+            try testing.expectError(error.UnknownOpcode, c.get(0, theme));
+            try testing.expectError(error.UnknownOpcode, c.get(0, program));
+            continue;
+        }
+        _ = try t.send(1, shape);
+        try testing.expectError(error.WrongObjectKind, t.send(0, shape));
+        try testing.expectError(error.SizeTooLarge, t.send(1, .{ .panel_shape = .{ .x = 0, .y = 0, .width = p.max_dimension + 1, .height = 1 } }));
+        try testing.expectEqualStrings("dark", (try c.get(0, theme)).body.theme.name);
+        try testing.expectError(error.BadString, c.get(0, .{ .theme = .{ .name = "" } }));
+        try testing.expectEqualStrings("files", (try c.get(0, program)).body.panel_program.name);
+    }
+}
+
 test "panel: a dock names a window, the rest the connection, and the sizes are checked" {
     var t = try Server.init(.{});
     defer t.deinit();

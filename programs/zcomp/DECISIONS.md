@@ -67,3 +67,12 @@ it. So the protocol needs no "make me the panel", and there is nothing to race f
 **A menu is the panel's own window, grown.** It covers the output while a menu or a question is
 open, see-through where nothing is drawn. So a click anywhere else closes the menu and reaches no
 window, a question can dim the screen, and the protocol needs no popups.
+
+**What is in the bar and how it looks are apart.** `bar/model.zig` has the programs, windows, clock and
+ways out, and what a click on each does; it knows no places and no colours. A style puts them in places and
+draws them, and nothing else: the menu, the questions, the keys and what a screen reader is told are
+`panel.zig`'s and the same for every style. So a style cannot behave otherwise than another, and a new one is
+one file and a line in the list in `bar/style.zig`.
+
+**A program's name is its own word.** The panel groups windows by what each client called itself. A program can
+say it is another and get that one's icon, as it can take its title; nothing but the icon follows from it.

@@ -54,6 +54,8 @@ pub const Options = struct {
     /// A window of another program is new or changed, or (null) is gone. The title is the
     /// callee's to copy.
     on_window: ?*const fn (*anyopaque, window: u32, p.PanelFlags, title: ?[]const u8) void = null,
+    /// What the program of a window calls itself; before `on_window` first tells of that window.
+    on_program: ?*const fn (*anyopaque, window: u32, name: []const u8) void = null,
     /// The key for the panel's menu.
     on_menu: ?*const fn (*anyopaque) void = null,
     /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
@@ -302,6 +304,7 @@ pub const App = struct {
                 ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed, .mods = a.mods } });
             },
             .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
+            .panel_program => |m| if (a.opts.on_program) |f| f(a.opts.ctx, m.window, m.name),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
             .panel_menu => |m| {
                 a.input_serial = m.serial;
@@ -322,7 +325,7 @@ pub const App = struct {
                 try a.request(window_id, .{ .ack_close = .{ .serial = m.serial } }, &.{});
                 if (a.opts.on_close) |f| f(a.opts.ctx) else a.closing = true;
             },
-            .clipboard_send, .selection, .describe => {},
+            .clipboard_send, .selection, .describe, .theme => {},
         }
     }
 

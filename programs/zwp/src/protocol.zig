@@ -9,8 +9,9 @@ const std = @import("std");
 /// lower of the two in `welcome`, and refuses a client below `version_min`.
 pub const version_min: u32 = 1;
 /// 2 adds `close` and `ack_close`; 3 the panel's messages; 4 the panel's
-/// `panel_launch` and `panel_menu`; 5 `launch`; 6 `describe`.
-pub const version_max: u32 = 6;
+/// `panel_launch` and `panel_menu`; 5 `launch`; 6 `describe`; 7 `theme`, `panel_shape`,
+/// `panel_program` and the flag `minimised`.
+pub const version_max: u32 = 7;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -57,6 +58,7 @@ pub const RequestOp = enum(u16) {
     panel_activate = 0x0013,
     panel_launch = 0x0014,
     launch = 0x0015,
+    panel_shape = 0x0016,
 };
 
 pub const EventOp = enum(u16) {
@@ -80,18 +82,20 @@ pub const EventOp = enum(u16) {
     panel_window_gone = 0x8012,
     panel_menu = 0x8013,
     describe = 0x8014,
+    theme = 0x8015,
+    panel_program = 0x8016,
 };
 
 pub fn requestOp(v: u16) ?RequestOp {
     return switch (v) {
-        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.launch) => @enumFromInt(v),
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.panel_shape) => @enumFromInt(v),
         else => null,
     };
 }
 
 pub fn eventOp(v: u16) ?EventOp {
     return switch (v) {
-        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.describe) => @enumFromInt(v),
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.panel_program) => @enumFromInt(v),
         else => null,
     };
 }
@@ -103,6 +107,7 @@ pub fn requestSince(op: RequestOp) u32 {
         .panel_dock, .panel_activate => 3,
         .panel_launch => 4,
         .launch => 5,
+        .panel_shape => 7,
         else => 1,
     };
 }
@@ -113,6 +118,7 @@ pub fn eventSince(op: EventOp) u32 {
         .panel_window, .panel_window_gone => 3,
         .panel_menu => 4,
         .describe => 6,
+        .theme, .panel_program => 7,
         else => 1,
     };
 }
@@ -137,13 +143,13 @@ pub fn requestTarget(op: RequestOp) ObjectKind {
     return switch (op) {
         .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate, .panel_launch, .launch => .connection,
         .buffer_destroy => .buffer,
-        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock => .window,
+        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock, .panel_shape => .window,
     };
 }
 
 pub fn eventTarget(op: EventOp) ObjectKind {
     return switch (op) {
-        .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone, .panel_menu => .connection,
+        .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone, .panel_menu, .theme, .panel_program => .connection,
         .buffer_release => .buffer,
         .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close, .describe => .window,
     };
@@ -179,6 +185,10 @@ pub const ClipboardRequest = struct { serial: u32, mime: []const u8 };
 /// other windows are kept off, and `height` in all, 0 for the whole output. While it is higher
 /// than its reserve (a menu is open) it has the keyboard and every click. Answered with a `configure`.
 pub const PanelDock = struct { reserve: u32, height: u32 };
+/// Where in the panel's window the bar is, in its pixels: what lies beside it is see-through, and a
+/// click there is for the windows below. All of it if `width` or `height` is 0. It holds from the next
+/// commit on, and not while the window is higher than its reserve.
+pub const PanelShape = struct { x: u32, y: u32, width: u32, height: u32 };
 /// Bring forward the window `panel_window` called `window`. `serial` is that of a recent input
 /// event the panel received.
 pub const PanelActivate = struct { window: u32, serial: u32 };
@@ -216,6 +226,7 @@ pub const Request = union(RequestOp) {
     panel_activate: PanelActivate,
     panel_launch: PanelLaunch,
     launch: Launch,
+    panel_shape: PanelShape,
 };
 
 // ---- event payloads ----
@@ -274,12 +285,19 @@ pub const ProtocolErrorEvent = struct { code: u32, object_id: u32, message_seria
 pub const PanelFlags = packed struct(u32) {
     /// It has the keyboard, or will again when the panel gives it back.
     focused: bool = false,
-    _reserved: u31 = 0,
+    /// It is off the screen until it is brought forward. Only a client of version 7 is told.
+    minimised: bool = false,
+    _reserved: u30 = 0,
 };
 /// A window of another client that is on the output: new, or its title or flags changed.
 /// `window` is a number the server gives it, no object id. Titles are as `set_title`'s.
 pub const PanelWindow = struct { window: u32, flags: PanelFlags, title: []const u8 };
 pub const PanelWindowGone = struct { window: u32 };
+/// What the client of `window` called itself in its `hello`: its word, so good for an icon and
+/// for nothing that needs to be true. Comes before the first `panel_window` of that window.
+pub const PanelProgram = struct { window: u32, name: []const u8 };
+/// How the desktop looks, by name; the colours are the toolkit's. A name that is not known changes nothing.
+pub const Theme = struct { name: []const u8 };
 
 pub const Event = union(EventOp) {
     welcome: Welcome,
@@ -307,6 +325,10 @@ pub const Event = union(EventOp) {
     /// The process that runs the server asks what this window shows: the client writes it into the
     /// memory whose descriptor comes with this, as `zui.describe` has it. No client can ask for it.
     describe: void,
+    /// After `welcome`, and again when the user chooses another.
+    theme: Theme,
+    /// To the panel alone.
+    panel_program: PanelProgram,
 };
 
 test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
@@ -320,6 +342,6 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     }
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
-    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0016));
-    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8015));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0017));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8017));
 }

@@ -64,6 +64,7 @@ Requests (client → zcomp), opcodes from `0x0001`:
 | `0x0013` | `panel_activate` | connection | 0 | `window u32`, `serial u32` (version 3, the panel) |
 | `0x0014` | `panel_launch` | connection | 0 | `pid u32`, `serial u32` (version 4, the panel) |
 | `0x0015` | `launch` | connection | 0 | `pid u32`, `serial u32` (version 5) |
+| `0x0016` | `panel_shape` | window | 0 | `x u32`, `y u32`, `width u32`, `height u32`, each at most 16384 (version 7, the panel) |
 
 Events (zcomp → client), opcodes from `0x8001`:
 
@@ -85,10 +86,12 @@ Events (zcomp → client), opcodes from `0x8001`:
 | `0x800E` | `selection` | connection | 0 | up to 16 MIME types on offer |
 | `0x800F` | `protocol_error` | connection | 0 | `code`, `object_id`, `message_serial` |
 | `0x8010` | `close` | window | 0 | `serial` (version 2) |
-| `0x8011` | `panel_window` | connection | 0 | `window`, `flags` (focused), `title` (version 3, the panel) |
+| `0x8011` | `panel_window` | connection | 0 | `window`, `flags` (focused; minimised from version 7 on), `title` (version 3, the panel) |
 | `0x8012` | `panel_window_gone` | connection | 0 | `window` (version 3, the panel) |
 | `0x8013` | `panel_menu` | connection | 0 | `serial` (version 4, the panel) |
 | `0x8014` | `describe` | window | 1 (memory) | (version 6) |
+| `0x8015` | `theme` | connection | 0 | `name` (1..64 printable ASCII) (version 7) |
+| `0x8016` | `panel_program` | connection | 0 | `window`, `name` (as `client_name`) (version 7, the panel) |
 
 A MIME type is 1..127 bytes of printable ASCII without spaces, quotes or backslashes, with a
 `/`. Reserved flag bits and out-of-range enumerations are refused.
@@ -171,6 +174,12 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
   client writes roles, names and places into the memory that comes with it (`programs/zui`,
   `describe.zig`), and answers with nothing on the wire. Only the process that runs the server
   can start it; there is no request for it.
+- Version 7: `theme {name}` (event) says how the desktop looks, after `welcome` and whenever the user
+  chooses another, so that one process reads the setting and every program follows. It is a name and
+  no list of colours: the toolkit has those, and a program that draws by itself may read it its own way.
+  `panel_program {window, name}` says what the client of a window calls itself, for an icon.
+  `panel_shape {x, y, width, height}` says where the bar is in the panel's window, for one that does not
+  reach from edge to edge: beside it clicks go to the windows below.
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

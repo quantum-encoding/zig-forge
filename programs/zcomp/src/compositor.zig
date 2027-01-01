@@ -151,11 +151,15 @@ pub const Window = struct {
     /// The panel's own window: along the bottom edge, over all others, with nothing drawn
     /// around it.
     dock: ?p.PanelDock = null,
+    /// Where in it the bar is, in its own pixels; null: all of it. `next_shape` until the commit.
+    shape: ?Rect = null,
+    next_shape: ?p.PanelShape = null,
     /// What the panel calls it.
     number: u32 = 0,
     /// The panel knows of it, and has been told this of the focus; its title changed since.
     listed: bool = false,
     told_focused: bool = false,
+    told_hidden: bool = false,
     title_due: bool = false,
 
     /// Committed since the last frame; owed a `frame_done`.
@@ -177,6 +181,12 @@ pub const Window = struct {
     fn risen(w: *const Window) bool {
         const d = w.dock orelse return false;
         return w.shown() and w.h > d.reserve;
+    }
+    /// What of its content there is to see and to click: all, but for a bar that says it is smaller.
+    fn seen(w: *const Window) Rect {
+        const all = w.content();
+        const s = w.shape orelse return all;
+        return if (w.risen()) all else s.translate(w.x, w.y).intersect(all);
     }
     /// Its program is of a version that can say what it shows (`Compositor.describe`).
     pub fn tells(w: *const Window) bool {
@@ -210,6 +220,9 @@ const recent_serials = 32;
 pub const Client = struct {
     /// The process's name for the connection, given back by `popClosed`.
     cookie: usize,
+    /// What it calls itself: its own word.
+    name_buf: [p.max_name_bytes]u8 = undefined,
+    name_len: usize = 0,
     /// SO_PEERCRED's process, for the caller to set; 0: not known, and nobody's.
     pid: u32 = 0,
     /// The parent of `pid` as the connection was made, for the caller to set; 0: not known.
@@ -272,6 +285,8 @@ pub const Compositor = struct {
     stack: std.ArrayList(*Window) = .empty,
     panel: ?*Client = null,
     dock: ?*Window = null,
+    /// What the panel kept the others off when they were last arranged.
+    reserved: u32 = 0,
     numbers: u32 = 0,
     /// Numbers of windows that are gone and that the panel still has to hear about: only of
     /// those it was told of, so no faster than those.
@@ -488,7 +503,7 @@ pub const Compositor = struct {
 
     /// Everything drawn for a window.
     fn outer(c: *const Compositor, w: *const Window) Rect {
-        return if (w.dock != null) w.content() else c.chrome.outer(w.content());
+        return if (w.dock != null) w.seen() else c.chrome.outer(w.content());
     }
 
     // ---- connections ------------------------------------------------------------------
@@ -749,7 +764,11 @@ pub const Compositor = struct {
 
     fn request(c: *Compositor, cl: *Client, object: u32, req: p.Request, fds: []const zwp.Fd, taken: *bool, now: u64) error{OutOfMemory}!void {
         switch (req) {
-            .hello => c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, if (c.opts.layout) |l| l.name else keymap.name)),
+            .hello => |m| {
+                cl.name_len = m.client_name.len;
+                @memcpy(cl.name_buf[0..m.client_name.len], m.client_name);
+                c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, if (c.opts.layout) |l| l.name else keymap.name));
+            },
             .window_create => |m| {
                 try cl.windows.ensureUnusedCapacity(c.allocator, 1);
                 const w = try c.allocator.create(Window);
@@ -823,6 +842,11 @@ pub const Compositor = struct {
                     if (w.want) |*want| want.answer = true;
                     c.pushWant(w);
                 }
+            },
+            .panel_shape => |m| {
+                const w = cl.windows.get(object).?;
+                if (!cl.panel or w.dock == null) return fail(cl, .not_panel);
+                w.next_shape = m;
             },
             .panel_activate => |m| {
                 if (!cl.panel) return fail(cl, .not_panel);
@@ -983,7 +1007,9 @@ pub const Compositor = struct {
     fn commitDock(c: *Compositor, w: *Window, was_mapped: bool) void {
         const open = w.risen();
         if (open) c.setFocus(w) else if (c.focused == w) c.setFocus(c.topmost(w));
-        if (w.mapped() == was_mapped) return;
+        const reserve = if (w.mapped()) w.dock.?.reserve else 0;
+        if (w.mapped() == was_mapped and reserve == c.reserved) return;
+        c.reserved = reserve;
         c.areaChanged();
         for (c.stack.items) |o| if (o.placed and o != w) {
             if (o.tile != .none) {
@@ -1050,6 +1076,14 @@ pub const Compositor = struct {
                     w.placed = true;
                 }
                 w.acked = null;
+            }
+        }
+        if (w.next_shape) |s| {
+            w.next_shape = null;
+            const shape: ?Rect = if (s.width == 0 or s.height == 0) null else Rect.init(@intCast(s.x), @intCast(s.y), @intCast(s.width), @intCast(s.height));
+            if (!std.meta.eql(shape, w.shape)) {
+                w.shape = shape;
+                whole = true;
             }
         }
         if (w.attached) {
@@ -1484,7 +1518,7 @@ pub const Compositor = struct {
 
     fn listDue(w: *const Window, f: ?*const Window) bool {
         if (!w.mapped() or w.dock != null) return false;
-        return !w.listed or w.title_due or w.told_focused != (w == f);
+        return !w.listed or w.title_due or w.told_focused != (w == f) or w.told_hidden != w.hidden;
     }
 
     fn unlist(c: *Compositor, w: *Window) void {
@@ -1522,13 +1556,19 @@ pub const Compositor = struct {
         for (c.stack.items) |w| {
             if (n >= list_batch) return;
             if (!listDue(w, f)) continue;
+            const whole = cl.session.version >= p.eventSince(.panel_program);
             if (!w.listed) {
                 w.listed = true;
                 c.listed += 1;
+                if (whole) {
+                    c.send(cl, 0, .{ .panel_program = .{ .window = w.number, .name = w.client.name_buf[0..w.client.name_len] } });
+                    n += 1;
+                }
             }
             w.title_due = false;
             w.told_focused = w == f;
-            c.send(cl, 0, .{ .panel_window = .{ .window = w.number, .flags = .{ .focused = w.told_focused }, .title = w.title() } });
+            w.told_hidden = w.hidden;
+            c.send(cl, 0, .{ .panel_window = .{ .window = w.number, .flags = .{ .focused = w.told_focused, .minimised = w.hidden and whole }, .title = w.title() } });
             n += 1;
         }
     }
@@ -1795,7 +1835,7 @@ pub const Compositor = struct {
             const w = c.stack.items[i];
             if (!w.shown()) continue;
             const r = w.content();
-            if (r.contains(x, y) or w.risen()) return .{ .win = w, .part = .content };
+            if (w.seen().contains(x, y) or w.risen()) return .{ .win = w, .part = .content };
             if (w.dock != null) continue;
             const m = c.chrome.metrics;
             const o = c.chrome.outer(r);
@@ -2075,7 +2115,7 @@ pub const Compositor = struct {
             while (i > 0) {
                 i -= 1;
                 const w = c.stack.items[i];
-                if (w.current) |b| if (!w.hidden and b.is_opaque and w.content().containsRect(r)) {
+                if (w.current) |b| if (!w.hidden and b.is_opaque and w.seen().containsRect(r)) {
                     from = i;
                     break;
                 };
@@ -2114,7 +2154,7 @@ pub const Compositor = struct {
         if (w.hidden) return;
         const r = w.content();
         if (c.outer(w).intersect(clip).isEmpty()) return;
-        if (w.dock != null) return blitContent(s, w.x, w.y, b, clip, .over);
+        if (w.dock != null) return blitContent(s, w.x, w.y, b, clip.intersect(w.seen()), .over);
         const held = c.grab == .close and c.grab.close.win == w and c.grab.close.since != null;
         const warned = held and c.grab.close.warned;
         c.chrome.frame(s, clip, r, w.title(), .{

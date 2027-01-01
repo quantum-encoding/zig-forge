@@ -45,6 +45,11 @@ pub fn checkPanelDock(d: p.PanelDock) ProtocolError!void {
     if (d.height != 0 and d.height < d.reserve) return error.RectOverflow;
 }
 
+/// Each number at most `max_dimension`: the sums cannot wrap.
+pub fn checkPanelShape(s: p.PanelShape) ProtocolError!void {
+    for ([_]u32{ s.x, s.y, s.width, s.height }) |n| if (n > p.max_dimension) return error.SizeTooLarge;
+}
+
 pub fn checkUtf8(s: []const u8) ProtocolError!void {
     if (!std.unicode.utf8ValidateSlice(s)) return error.BadUtf8;
 }
@@ -62,7 +67,7 @@ pub fn checkClientName(s: []const u8) ProtocolError!void {
     while (it.nextCodepoint()) |cp| if (isControl(cp)) return error.BadString;
 }
 
-/// `keymap_name`: 1..64 bytes of printable ASCII.
+/// `keymap_name`, and a theme's name: 1..64 bytes of printable ASCII.
 pub fn checkKeymapName(s: []const u8) ProtocolError!void {
     if (s.len > p.max_name_bytes) return error.StringTooLong;
     if (s.len == 0) return error.BadString;

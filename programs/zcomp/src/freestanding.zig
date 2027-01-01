@@ -8,7 +8,8 @@ const zwp = @import("zwp");
 const client = @import("zcomp_client");
 const demo = @import("zcomp_demo");
 const login = @import("zcomp_login");
-const Panel = @import("zcomp_panel").Panel;
+const bar = @import("zcomp_panel");
+const Panel = bar.Panel;
 
 fn submitted(_: *anyopaque, _: []const u8, _: []const u8) void {}
 
@@ -58,13 +59,13 @@ export fn zcomp_freestanding_check(ptr: *anyopaque) void {
     defer greeter.deinit();
     greeter.wait(a.uid);
     var panel: Panel = undefined;
-    panel.init(a.alloc, &.{"one"}) catch return;
+    panel.init(a.alloc, &.{.{ .name = "one" }}, bar.styles.default) catch return;
     defer panel.deinit();
     panel.setClock("00:00");
-    var bar = client.App.init(a.alloc, a.conn, a.shm, &panel.ui, panel.options()) catch return;
-    defer bar.deinit();
-    bar.turn() catch return;
-    _ = panel.step(&bar) catch return;
+    var strip = client.App.init(a.alloc, a.conn, a.shm, &panel.ui, panel.options()) catch return;
+    defer strip.deinit();
+    strip.turn() catch return;
+    _ = panel.step(&strip) catch return;
     var app = client.App.init(a.alloc, a.conn, a.shm, &notes.ui, notes.options()) catch return;
     defer app.deinit();
     app.turn() catch return;

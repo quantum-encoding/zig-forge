@@ -84,6 +84,13 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
             try w.int(u32, m.pid);
             try w.int(u32, m.serial);
         },
+        .panel_shape => |m| {
+            try v.checkPanelShape(m);
+            try w.int(u32, m.x);
+            try w.int(u32, m.y);
+            try w.int(u32, m.width);
+            try w.int(u32, m.height);
+        },
     }
     return finish(&w, @intFromEnum(req), p.requestFds(req), object_id, serial);
 }
@@ -157,6 +164,15 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
         .panel_window_gone => |m| try w.int(u32, m.window),
         .panel_menu => |m| try w.int(u32, m.serial),
         .describe => {},
+        .theme => |m| {
+            try v.checkKeymapName(m.name);
+            try w.string(m.name);
+        },
+        .panel_program => |m| {
+            try v.checkClientName(m.name);
+            try w.int(u32, m.window);
+            try w.string(m.name);
+        },
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
 }
@@ -259,6 +275,11 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
         .panel_activate => .{ .panel_activate = .{ .window = try r.int(u32), .serial = try r.int(u32) } },
         .panel_launch => .{ .panel_launch = .{ .pid = try r.int(u32), .serial = try r.int(u32) } },
         .launch => .{ .launch = .{ .pid = try r.int(u32), .serial = try r.int(u32) } },
+        .panel_shape => blk: {
+            const s: p.PanelShape = .{ .x = try r.int(u32), .y = try r.int(u32), .width = try r.int(u32), .height = try r.int(u32) };
+            try v.checkPanelShape(s);
+            break :blk .{ .panel_shape = s };
+        },
     };
     try r.end();
     return .{ .header = h, .body = body };
@@ -328,6 +349,17 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
         .panel_window_gone => .{ .panel_window_gone = .{ .window = try r.int(u32) } },
         .panel_menu => .{ .panel_menu = .{ .serial = try r.int(u32) } },
         .describe => .describe,
+        .theme => blk: {
+            const name = try r.string(p.max_name_bytes);
+            try v.checkKeymapName(name);
+            break :blk .{ .theme = .{ .name = name } };
+        },
+        .panel_program => blk: {
+            const window = try r.int(u32);
+            const name = try r.string(p.max_name_bytes);
+            try v.checkClientName(name);
+            break :blk .{ .panel_program = .{ .window = window, .name = name } };
+        },
     };
     try r.end();
     return .{ .header = h, .body = body };

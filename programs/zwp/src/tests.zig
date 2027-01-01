@@ -122,6 +122,7 @@ fn randomRequest(rng: std.Random, st: *Store, op: p.RequestOp) p.Request {
         .panel_activate => .{ .panel_activate = .{ .window = rng.int(u32), .serial = rng.int(u32) } },
         .panel_launch => .{ .panel_launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
         .launch => .{ .launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
+        .panel_shape => .{ .panel_shape = .{ .x = rng.uintAtMost(u32, p.max_dimension), .y = rng.uintAtMost(u32, p.max_dimension), .width = rng.uintAtMost(u32, p.max_dimension), .height = rng.uintAtMost(u32, p.max_dimension) } },
     };
 }
 
@@ -157,21 +158,23 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
         .close => .{ .close = .{ .serial = rng.int(u32) } },
         .panel_window => .{ .panel_window = .{
             .window = rng.int(u32),
-            .flags = .{ .focused = rng.boolean() },
+            .flags = .{ .focused = rng.boolean(), .minimised = rng.boolean() },
             .title = randomUtf8(rng, &st.strings[0], p.max_title_bytes, false),
         } },
         .panel_window_gone => .{ .panel_window_gone = .{ .window = rng.int(u32) } },
         .panel_menu => .{ .panel_menu = .{ .serial = rng.int(u32) } },
         .describe => .describe,
+        .theme => .{ .theme = .{ .name = randomAscii(rng, &st.strings[0], 1, p.max_name_bytes, name_chars) } },
+        .panel_program => .{ .panel_program = .{ .window = rng.int(u32), .name = randomName(rng, &st.strings[0]) } },
     };
 }
 
 fn anyRequestOp(rng: std.Random) p.RequestOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.launch)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_shape)));
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.describe)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_program)));
 }
 
 // ---- property: round trip ----

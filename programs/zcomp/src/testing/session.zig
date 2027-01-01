@@ -10,7 +10,8 @@ const harness = @import("zraster_testing");
 const demo = @import("zcomp_demo");
 const zui = @import("zui");
 const login = @import("zcomp_login");
-const Panel = @import("zcomp_panel").Panel;
+const bar = @import("zcomp_panel");
+const Panel = bar.Panel;
 const client = @import("zcomp_client");
 const goldens = @import("goldens");
 const build_options = @import("build_options");
@@ -23,6 +24,16 @@ const testing = std.testing;
 /// At scale 1. Everything, the script's positions included, doubles at scale 2.
 const out_w = 1280;
 const out_h = 800;
+
+/// As the session's own, in zigix-os.
+pub const launchers = [_]bar.Launcher{
+    .{ .name = "Terminal", .icon = .terminal, .program = "terminal" },
+    .{ .name = "Files", .icon = .files, .program = "files" },
+    .{ .name = "Monitor", .icon = .monitor, .program = "monitor" },
+    .{ .name = "Settings", .icon = .settings, .program = "settings" },
+    .{ .name = "Notes", .icon = .notes, .program = "zdemo-notes", .pinned = false },
+    .{ .name = "Counter", .program = "zdemo-counter", .pinned = false },
+};
 
 /// The user's hands: a script's lines as evdev records from a tablet and a keyboard.
 const Player = struct {
@@ -176,7 +187,7 @@ const Login = struct {
 
     fn toSession(l: *Login) !void {
         try l.p.init(l.scale, false);
-        try l.panel.init(testing.allocator, &.{ "Terminal", "Files", "Monitor", "Settings", "Notes", "Counter" });
+        try l.panel.init(testing.allocator, &launchers, bar.styles.default);
         l.panel.setClock("09:41");
         l.done = false;
         l.bar = try l.p.w.launchWith(&l.panel.ui, l.panel.options(), &l.done, .{ .ctx = &l.panel, .f = panelStep });

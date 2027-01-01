@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x16, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x17, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1382,6 +1382,7 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
         "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
         "panel_dock",    "panel_activate", "panel_launch",  "launch",
+        "panel_shape",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -2258,6 +2259,120 @@ test "panel: one that speaks an older version is told nothing" {
     for (0..8) |_| try w.step();
     try expectEqual(@as(usize, 0), old.count(.panel_window));
     try expectEqual(@as(?u64, null), w.comp.deadline());
+}
+
+test "panel: it hears once whose a window is, and each time one is minimised or comes back" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try expectEqual(@as(usize, 2), t.panel.count(.panel_program));
+    const said = try t.panel.last(.panel_program);
+    try testing.expectEqualStrings("peer", said.name);
+    try expectEqual(t.b.win(1).number, said.window);
+    try expectEqual(@as(usize, 0), t.a.count(.panel_program) + t.b.count(.panel_program));
+    t.w.clearLogs();
+    try t.w.key(key.left_meta, true);
+    try t.w.tap(key.down);
+    try t.w.key(key.left_meta, false);
+    for (0..8) |_| try t.w.step();
+    var told = [2]bool{ false, false };
+    for (t.panel.log.items) |e| if (e.op == .panel_window) {
+        const m = (try zwp.decodeEvent(e.bytes, 0, &t.panel.scratch)).body.panel_window;
+        told[@intFromBool(m.window == t.b.win(1).number)] = m.flags.minimised;
+    };
+    try expect(!told[0] and told[1]);
+    try expect(t.w.comp.activate(t.b.win(1).number));
+    for (0..8) |_| try t.w.step();
+    for (t.panel.log.items) |e| if (e.op == .panel_window) {
+        const m = (try zwp.decodeEvent(e.bytes, 0, &t.panel.scratch)).body.panel_window;
+        if (m.window == t.b.win(1).number) told[1] = m.flags.minimised;
+    };
+    try expect(!told[1]);
+    try expectEqual(@as(usize, 0), t.panel.count(.panel_program));
+}
+
+test "panel: one of version 6 hears neither of programs nor of minimising" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const old = try w.panelPeer();
+    try old.send(0, .{ .hello = .{ .protocol_version = 6, .client_name = "old" } });
+    try old.send(0, .{ .window_create = .{ .new_id = 1 } });
+    const a = try w.peer();
+    _ = try a.window(1, 50, 50, red);
+    try w.key(key.left_meta, true);
+    try w.tap(key.down);
+    try w.key(key.left_meta, false);
+    for (0..8) |_| try w.step();
+    try expect(!a.win(1).shown() and !old.closed);
+    try expect(old.count(.panel_window) > 0 and old.count(.panel_program) == 0);
+    try expect(!(try old.last(.panel_window)).flags.minimised);
+    try expectEqual(@as(?u64, null), w.comp.deadline());
+}
+
+test "panel: beside a bar that is smaller than its window, clicks are for what is below, and that is seen" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    const below = t.a.win(1);
+    below.x = 0;
+    below.y = 480 - 60;
+    try t.click(t.b);
+    // Blue all over, so that what is drawn beside the bar would show.
+    const f = try t.panel.createBuffer(900, 640, bar, .argb8888);
+    @memset(f.pixels(), zr.color.rgb(0x0000ff));
+    try t.panel.send(1, .{ .panel_shape = .{ .x = 100, .y = 5, .width = 300, .height = 20 } });
+    // Not before the picture that goes with it.
+    try expect(t.panel.win(1).shape == null);
+    try t.panel.show(1, 900, .{ .x = 0, .y = 0, .width = 1, .height = 1 });
+    for (0..3) |_| try t.w.step();
+    try t.w.expectWhole();
+    const front = t.w.mem.scanout.front();
+    try expectEqual(zr.color.rgb(0x0000ff), front.get(100, 480 - bar + 5));
+    try expectEqual(red, front.get(99, 480 - bar + 5));
+    try expectEqual(red, front.get(100, 480 - bar + 4));
+    t.w.clearLogs();
+    try t.w.click(150, 480 - 15);
+    try expectEqual(@as(usize, 0), t.a.count(.pointer_button));
+    try t.w.click(50, 480 - 15);
+    try expectEqual(@as(usize, 2), t.panel.count(.pointer_button));
+    try expectEqual(@as(usize, 2), t.a.count(.pointer_button));
+    try expectEqual(below, t.w.comp.focused.?);
+    // With a menu open it is all the panel's again.
+    try t.dock(0);
+    try t.panel.ackCommit(1, 640, 480);
+    try t.w.click(50, 480 - 15);
+    try expectEqual(@as(usize, 2), t.a.count(.pointer_button));
+    try t.dock(bar);
+    try t.panel.ackCommit(1, 640, bar);
+    try t.panel.send(1, .{ .panel_shape = .{ .x = 0, .y = 0, .width = 0, .height = 0 } });
+    try t.panel.show(1, 900, .{ .x = 0, .y = 0, .width = 1, .height = 1 });
+    for (0..3) |_| try t.w.step();
+    try t.w.expectWhole();
+    try t.w.click(50, 480 - 15);
+    try expectEqual(@as(usize, 2), t.a.count(.pointer_button));
+    // Nobody else has one.
+    try t.b.send(1, .{ .panel_shape = .{ .x = 0, .y = 0, .width = 1, .height = 1 } });
+    try expectEqual(.not_panel, try t.b.refusal());
+}
+
+test "panel: a bar that needs more room moves what is maximised, and one that needs less gives it back" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    try t.w.key(key.left_meta, true);
+    try t.w.tap(key.up);
+    try t.w.key(key.left_meta, false);
+    const win = t.b.win(1);
+    try t.b.ackCommit(1, win.sent.?.w, win.sent.?.h);
+    for ([_]u32{ 92, bar }) |high| {
+        try t.panel.send(1, .{ .panel_dock = .{ .reserve = high, .height = high } });
+        try t.panel.ackCommit(1, 640, high);
+        try t.b.ackCommit(1, win.sent.?.w, win.sent.?.h);
+        try expectEqual(@as(i64, 480 - high), t.w.comp.chrome.outer(win.content()).bottom());
+        for (0..3) |_| try t.w.step();
+        try t.w.expectWhole();
+    }
 }
 
 // ---- the login screen's mode ---------------------------------------------------------------

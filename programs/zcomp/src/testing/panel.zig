@@ -10,12 +10,13 @@ const client = @import("zcomp_client");
 const testing = std.testing;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
+const taskbar = bar.styles.named("taskbar");
 
 const Alone = struct {
     panel: Panel,
 
     fn init(t: *Alone, wide: u32) !void {
-        try t.panel.init(testing.allocator, &.{ "One", "Two" });
+        try t.panel.init(testing.allocator, &.{ .{ .name = "One" }, .{ .name = "Two" } }, taskbar);
         t.panel.setClock("09:41");
         t.panel.ui.resize(wide, 36);
     }
@@ -23,15 +24,21 @@ const Alone = struct {
         const o = t.panel.options();
         o.on_window.?(o.ctx, number, .{}, title);
     }
+    /// Where the windows' buttons are: from the menu to the clock.
+    fn windows(t: *Alone) zr.Rect {
+        const places = &t.panel.bar.places;
+        const from = places.of(.menu).?.at.right() + 8;
+        return zr.Rect.fromEdges(from, 0, places.clock.x - 12, 36);
+    }
     fn button(t: *Alone, x: i32, pressed: bool) void {
-        const at: f32 = @floatFromInt(t.panel.tasks.node.bounds.x + x);
+        const at: f32 = @floatFromInt(t.windows().x + x);
         t.panel.ui.dispatch(.{ .button = .{ .x = at, .y = 18, .pressed = pressed } });
     }
     fn click(t: *Alone, x: i32) ?u32 {
         t.button(x, true);
         t.button(x, false);
-        defer t.panel.tasks.clicked = null;
-        return t.panel.tasks.clicked;
+        defer t.panel.activate = null;
+        return t.panel.activate;
     }
 };
 
@@ -55,7 +62,7 @@ test "bar: a button for each window, in order, at most 180 wide, all of them whi
     t.tell(77, null); // never heard of
     // Twenty share the room; hundreds do not break it.
     for (100..118) |n| t.tell(@intCast(n), "x");
-    const room = t.panel.tasks.node.bounds.w;
+    const room = t.windows().w;
     try expectEqual(@as(?u32, 117), t.click(room - 20));
     for (200..600) |n| t.tell(@intCast(n), "\u{4e2d}\u{6587}, a title longer than any button is wide, by far");
     try expectEqual(@as(?u32, 20), t.click(5));
@@ -94,25 +101,25 @@ test "bar: a press on one window's button never becomes a click on another's" {
     t.button(5, true);
     t.tell(1, null);
     t.button(5, false);
-    try expectEqual(@as(?u32, null), t.panel.tasks.clicked);
+    try expectEqual(@as(?u32, null), t.panel.activate);
     // Pressed on one, let go on the other.
     t.tell(3, "third");
     t.button(5, true);
     t.button(185, false);
-    try expectEqual(@as(?u32, null), t.panel.tasks.clicked);
+    try expectEqual(@as(?u32, null), t.panel.activate);
 }
 
 test "bar: the clock has the room it needs, and takes it from the windows" {
     var t: Alone = undefined;
     try t.init(1280);
     defer t.panel.deinit();
-    const before = t.panel.tasks.node.bounds.right();
+    const before = t.windows().right();
     t.panel.setClock("09:41 (UTC)");
-    try expect(t.panel.tasks.node.bounds.right() < before);
-    try expect(t.panel.clock.node.bounds.right() <= 1280);
+    try expect(t.windows().right() < before);
+    try expect(t.panel.bar.places.clock.right() <= 1280);
     // Too narrow for anything: nothing breaks.
     t.panel.ui.resize(20, 36);
-    try expect(t.panel.tasks.node.bounds.w == 0);
+    try expect(t.windows().w == 0);
 }
 
 /// Choose a way out on a compositor, with a program or without; when it asks, first think better
@@ -122,7 +129,7 @@ fn leave(end: Panel.End, open: bool) !Panel.Choice {
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{"One"});
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
@@ -177,7 +184,7 @@ test "bar: a click beside the menu closes it, and reaches no window" {
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{"One"});
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
@@ -206,7 +213,7 @@ test "bar: the key opens the menu, closes it, and leaves a question alone" {
     try w.init(.{ .w = 1280, .h = 800 });
     defer w.deinit();
     var panel: Panel = undefined;
-    try panel.init(testing.allocator, &.{"One"});
+    try panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
@@ -248,7 +255,7 @@ const Slow = struct {
     fn init(t: *Slow) !void {
         t.done = false;
         try t.w.init(.{ .w = 1280, .h = 800 });
-        try t.panel.init(testing.allocator, &.{"One"});
+        try t.panel.init(testing.allocator, &.{.{ .name = "One" }}, taskbar);
         t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
         t.empty = t.at();
     }
@@ -312,7 +319,7 @@ test "bar: a press or a key from before the menu was on the display does not clo
             try t.w.point(40, 700);
             try t.w.run();
             try expectEqual(!seen, t.open());
-            try expect(again == .hold or !t.panel.menu_button.pressed);
+            try expect(again == .hold or t.panel.bar.hand.pressed == null);
         }
         // The display was late, and then it was not.
         try expect(late > 4 and late < 24);
@@ -398,7 +405,7 @@ test "bar: opening the menu takes memory for the menu, once, and shows it with t
     var t: Slow = undefined;
     t.done = false;
     try t.w.init(.{ .w = 1920, .h = 1080 });
-    try t.panel.init(testing.allocator, &.{ "Terminal", "Files", "Monitor", "Settings", "Notes", "Counter" });
+    try t.panel.init(testing.allocator, &@import("session.zig").launchers, taskbar);
     t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
     defer t.deinit();
     const window = t.g.client.windows.get(1).?;
@@ -460,7 +467,7 @@ test "bar: a menu that fills a small output, and a question after it" {
     var t: Slow = undefined;
     t.done = false;
     try t.w.init(.{ .w = 640, .h = 180 });
-    try t.panel.init(testing.allocator, &.{ "One", "Two", "Three" });
+    try t.panel.init(testing.allocator, &.{ .{ .name = "One" }, .{ .name = "Two" }, .{ .name = "Three" } }, taskbar);
     t.g = try t.w.launchWith(&t.panel.ui, t.panel.options(), &t.done, .{ .ctx = &t.panel, .f = step });
     defer t.deinit();
     try t.w.tap(Slow.menu_key);
