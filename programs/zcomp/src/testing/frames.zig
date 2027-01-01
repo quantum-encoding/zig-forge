@@ -42,7 +42,7 @@ test "property: damage-only frames on two buffers show every window composed fro
         const r = prng.random();
         const scale: u16 = if (seed % 4 == 0) 2 else 1;
         var w: World = undefined;
-        try w.init(.{ .w = 400, .h = 300, .scale = scale, .limits = .{ .mapped_bytes = 1 << 40, .objects = .{ .max_buffers = 4096 } } });
+        try w.init(.{ .w = 400, .h = 300, .scale = scale, .theme = ([_][]const u8{ "", "dark", "light" })[seed % 3], .limits = .{ .mapped_bytes = 1 << 40, .objects = .{ .max_buffers = 4096 } } });
         defer w.deinit();
         var peers: [3]*Peer = undefined;
         for (&peers, 0..) |*c, i| {

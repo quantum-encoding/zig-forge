@@ -118,7 +118,6 @@ pub const Window = struct {
     /// `self` stays where it is afterwards.
     pub fn init(self: *Window, allocator: std.mem.Allocator, host: Host) !void {
         self.* = .{ .allocator = allocator, .host = host, .seen = .init(allocator) };
-        const theme = try zui.Theme.zinc(allocator);
         self.clock.chosen = .{ .ctx = self, .f = clockChosen };
         self.scale.chosen = .{ .ctx = self, .f = scaleChosen };
         self.sounds.chosen = .{ .ctx = self, .f = soundsChosen };
@@ -131,7 +130,7 @@ pub const Window = struct {
         self.kids = .{ self.pages.widget(), self.body.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 160 }, .{ .flex = 1 } };
-        try self.ui.init(allocator, theme, self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         // Not in the tree yet, and still to be drawn again when it changes.
         self.sounds.node.ui = &self.ui;
         self.scale.node.ui = &self.ui;

@@ -245,8 +245,8 @@ pub const Rows = struct {
             if (i >= self.entries.len) break;
             const e = &self.entries[i];
             const r = Rect.init(b.x + 1, b.y + 1 + @as(i32, @intCast(k * row_h)), b.w - 2, row_h);
-            if (e.selected) q.fill(r, zr.color.rgba(0x93b4f5, if (self.node.focused) 70 else 40));
-            if (self.node.focused and i == self.cursor) q.border(r, 0, 1, zr.color.rgba(0x93b4f5, 140));
+            if (e.selected) q.fill(r, t.tint(if (self.node.focused) 70 else 40));
+            if (self.node.focused and i == self.cursor) q.border(r, 0, 1, t.tint(140));
             icon(q, r.x + 10, r.y + 5, e.kind, t);
             const line = p.ui.baseline(.ui, t.font_size, r);
             const ink = if (e.selected) t.ink else t.ink2;
@@ -265,7 +265,7 @@ pub const Rows = struct {
             q.text(@as(f32, @floatFromInt(right - 24 - when_w)) - p.ui.textWidth(.ui, t.font_size, s), line, s, .ui, t.font_size, t.ink2);
             q.text(@floatFromInt(right - 10 - when_w), line, &e.when, .ui, t.font_size, t.ink2);
         }
-        p.border(b, radius, 1, if (self.node.focused) t.accent else t.rule);
+        p.border(b, radius, 1, if (self.node.focused) t.accent else t.edge);
     }
 };
 

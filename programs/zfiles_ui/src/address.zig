@@ -196,12 +196,12 @@ pub const Address = struct {
         const b = self.node.bounds;
         const radius: f32 = @floatFromInt(t.radius);
         p.rounded(b, radius, t.card);
-        p.border(b, radius, 1, t.rule);
+        p.border(b, radius, 1, t.edge);
         const q = p.clipped(b.inset(1));
         var it = self.buttons(p.ui);
         while (it.next()) |x| {
             const held = std.meta.eql(self.pressed, x.hit);
-            q.rounded(x.r, radius - 2, if (held) zr.color.over(zr.color.rgba(0x000000, 60), t.card2) else t.card2);
+            q.rounded(x.r, radius - 2, if (held) zr.color.over(t.pressed, t.card2) else t.card2);
             var safe_buf: [names.max_shown]u8 = undefined;
             var cut: [names.max_shown + 3]u8 = undefined;
             const text = fit(p.ui, names.safe(&safe_buf, x.name), @floatFromInt(@max(0, x.r.w - 2 * pad)), &cut);

@@ -34,6 +34,11 @@ const real = [_][]const u8{
 const What = enum { real, folder, menu, menu_folder, conflict, reading, trash, erase, naming, working, deep, folded, typing };
 
 fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return sceneIn(null, scale, what);
+}
+
+/// `theme`: chosen when all of it is there already.
+fn sceneIn(comptime theme: ?[]const u8, comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
             var d: Disk = undefined;
@@ -83,6 +88,7 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
                     d.win.begun(1);
                 },
             }
+            if (theme) |t| d.win.ui.setTheme(try zui.Theme.of(a, zui.theme.named(t).?));
             d.win.ui.paintAll(s);
         }
     }.render;
@@ -105,6 +111,8 @@ test "goldens: a folder, its menu, the questions, a text and the trash" {
         .{ .name = "deep@1x", .width = w, .height = h, .render = scene(1, .deep) },
         .{ .name = "folded@1x", .width = w, .height = h, .render = scene(1, .folded) },
         .{ .name = "typing@1x", .width = w, .height = h, .render = scene(1, .typing) },
+        .{ .name = "menu-light@1x", .width = w, .height = h, .render = sceneIn("light", 1, .menu) },
+        .{ .name = "erase-light@1x", .width = w, .height = h, .render = sceneIn("light", 1, .erase) },
         .{ .name = "working@1x", .width = w, .height = h, .render = scene(1, .working) },
     };
     try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");

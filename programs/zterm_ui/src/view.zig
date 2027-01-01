@@ -489,8 +489,9 @@ pub const View = struct {
         return .{ .w = s.w, .h = s.h };
     }
 
-    pub fn layout(v: *View, _: *zui.Ui, r: Rect) void {
+    pub fn layout(v: *View, ui: *zui.Ui, r: Rect) void {
         v.node.bounds = r;
+        v.theme = themeOf(&ui.theme);
         const cols: u16 = @intCast(std.math.clamp(@divFloor(r.w - 2 * pad, cell_w), 2, 1000));
         const rows: u16 = @intCast(std.math.clamp(@divFloor(r.h - 2 * pad, cell_h), 1, 1000));
         if (cols == v.term.grid.cols and rows == v.term.grid.rows) return;
@@ -499,6 +500,25 @@ pub const View = struct {
         v.unselect();
         v.drawn = null;
         v.resized = true;
+    }
+
+    /// The window's theme for the emulator. What a program asks for beyond the first sixteen colours is its own.
+    fn themeOf(t: *const zui.Theme) engine.config.Theme {
+        const c = t.terminal;
+        var out: engine.config.Theme = .{
+            .bg = color(c.ground),
+            .fg = color(c.ink),
+            .cursor = color(c.cursor),
+            .cursor_text = color(c.cursor_ink),
+            .selection_bg = color(c.selection),
+            .selection_fg = color(c.selection_ink),
+        };
+        for (&out.palette, c.ansi) |*to, from| to.* = color(from);
+        return out;
+    }
+
+    fn color(p: zr.Pixel) Color {
+        return .{ .r = zr.color.red(p), .g = zr.color.green(p), .b = zr.color.blue(p) };
     }
 
     fn rgb(c: Color) zr.Pixel {

@@ -16,6 +16,11 @@ const height = 480;
 const What = enum { busy, uncounted, asks, force, others, overview };
 
 fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return sceneIn(null, scale, what);
+}
+
+/// `theme`: chosen when all of it is there already.
+fn sceneIn(comptime theme: ?[]const u8, comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
             var sys: System = undefined;
@@ -51,6 +56,7 @@ fn scene(comptime scale: u16, comptime what: What) *const fn (std.mem.Allocator,
                     if (p.pid == 40) sys.win.list.select(i);
                 },
             }
+            if (theme) |t| sys.win.ui.setTheme(try zui.Theme.of(a, zui.theme.named(t).?));
             sys.win.ui.paintAll(s);
         }
     }.render;
@@ -64,6 +70,8 @@ test "goldens: busy, not counted, and the questions" {
         .{ .name = "overview@1x", .width = width, .height = height, .render = scene(1, .overview) },
         .{ .name = "asks@1x", .width = width, .height = height, .render = scene(1, .asks) },
         .{ .name = "force@1x", .width = width, .height = height, .render = scene(1, .force) },
+        .{ .name = "overview-light@1x", .width = width, .height = height, .render = sceneIn("light", 1, .overview) },
+        .{ .name = "busy-light@1x", .width = width, .height = height, .render = sceneIn("light", 1, .busy) },
         .{ .name = "others@1x", .width = width, .height = height, .render = scene(1, .others) },
     };
     try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");

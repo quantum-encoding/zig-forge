@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const zr = @import("zraster");
+const zui = @import("zui");
 const tu = @import("zterm_ui");
 const harness = @import("zraster_testing");
 const goldens = @import("goldens");
@@ -23,7 +24,14 @@ fn drag(win: *tu.Window, c0: f32, r0: f32, c1: f32, r1: f32) void {
     win.ui.dispatch(.{ .button = .{ .x = 6 + c1 * 8 + 1, .y = 6 + r1 * 18 + 5, .pressed = false } });
 }
 
-fn scene(comptime scale: u16, comptime active: bool, comptime what: enum { shell, asks, selected, pastes }) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+const What = enum { shell, asks, selected, pastes };
+
+fn scene(comptime scale: u16, comptime active: bool, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
+    return sceneIn(null, scale, active, what);
+}
+
+/// `theme`: chosen when all of it is there already.
+fn sceneIn(comptime theme: ?[]const u8, comptime scale: u16, comptime active: bool, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
             var win: tu.Window = undefined;
@@ -46,6 +54,7 @@ fn scene(comptime scale: u16, comptime active: bool, comptime what: enum { shell
                 },
                 .pastes => win.pasted("one\ntwo\n"),
             }
+            if (theme) |t| win.ui.setTheme(try zui.Theme.of(a, zui.theme.named(t).?));
             win.ui.paintAll(s);
         }
     }.render;
@@ -59,6 +68,7 @@ test "goldens: a shell's screen, its colours and lines, with and without the key
         .{ .name = "terminal-behind@1x", .width = z.w, .height = z.h, .render = scene(1, false, .shell) },
         .{ .name = "terminal-asks@1x", .width = z.w, .height = z.h, .render = scene(1, true, .asks) },
         .{ .name = "terminal-selected@1x", .width = z.w, .height = z.h, .render = scene(1, true, .selected) },
+        .{ .name = "terminal-light@1x", .width = z.w, .height = z.h, .render = sceneIn("light", 1, true, .selected) },
         .{ .name = "terminal-pastes@1x", .width = z.w, .height = z.h, .render = scene(1, true, .pastes) },
     };
     try harness.check(std.testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");

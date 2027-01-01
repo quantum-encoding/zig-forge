@@ -15,6 +15,7 @@ const Widget = w_mod.Widget;
 const Node = w_mod.Node;
 const Size = w_mod.Size;
 const Callback = w_mod.Callback;
+const Tone = @import("theme.zig").Tone;
 const Ui = @import("ui.zig").Ui;
 const Painter = @import("painter.zig").Painter;
 const FontKind = @import("painter.zig").FontKind;
@@ -48,7 +49,7 @@ pub const Box = struct {
     constraints: []const layout_mod.Constraint = &.{},
     spacing: u32 = 8,
     padding: u32 = 0,
-    background: ?Pixel = null,
+    background: ?Tone = null,
 
     pub fn widget(self: *Box) Widget {
         return w_mod.make(Box, self);
@@ -104,7 +105,7 @@ pub const Box = struct {
 
     pub fn paint(self: *Box, p: *Painter) void {
         const bg = self.background orelse return;
-        p.rounded(self.node.bounds, @floatFromInt(p.ui.theme.radius), bg);
+        p.rounded(self.node.bounds, @floatFromInt(p.ui.theme.radius), p.ui.theme.tone(bg));
     }
 };
 
@@ -115,7 +116,7 @@ pub const Label = struct {
     text: []const u8,
     size: ?f32 = null,
     font: FontKind = .ui,
-    ink: ?Pixel = null,
+    ink: Tone = .ink,
 
     pub fn widget(self: *Label) Widget {
         return w_mod.make(Label, self);
@@ -133,7 +134,7 @@ pub const Label = struct {
     pub fn paint(self: *Label, p: *Painter) void {
         const s = self.fontSize(p.ui);
         const b = self.node.bounds;
-        p.text(@floatFromInt(b.x), p.ui.baseline(self.font, s, b), self.text, self.font, s, self.ink orelse p.ui.theme.ink);
+        p.text(@floatFromInt(b.x), p.ui.baseline(self.font, s, b), self.text, self.font, s, p.ui.theme.tone(self.ink));
     }
 
     pub fn describe(self: *Label, v: View) View {
@@ -233,10 +234,10 @@ pub const Button = struct {
         const b = self.node.bounds;
         const radius: f32 = @floatFromInt(t.radius);
         var bg = if (self.primary) t.accent else t.card2;
-        if (self.pressed) bg = color.over(color.rgba(0x000000, 60), bg) else if (self.node.hovered) bg = color.over(color.rgba(0xffffff, 18), bg);
+        if (self.pressed) bg = color.over(t.pressed, bg) else if (self.node.hovered) bg = color.over(t.hover, bg);
         p.rounded(b, radius, bg);
-        p.border(b, radius, 1, if (self.node.focused) t.accent else t.rule);
-        if (self.node.focused and self.primary) p.border(b.inset(-2), radius + 2, 1, color.rgba(0x93b4f5, 120));
+        p.border(b, radius, 1, if (self.node.focused) t.accent else t.edge);
+        if (self.node.focused and self.primary) p.border(b.inset(-2), radius + 2, 1, t.tint(120));
         const w = p.ui.textWidth(.ui, t.font_size, self.label);
         const x = @as(f32, @floatFromInt(b.x)) + @round((@as(f32, @floatFromInt(b.w)) - w) / 2);
         p.text(x, p.ui.baseline(.ui, t.font_size, b), self.label, .ui, t.font_size, if (self.primary) t.ground else t.ink);
@@ -410,7 +411,7 @@ pub const TextField = struct {
         const b = self.node.bounds;
         const radius: f32 = @floatFromInt(t.radius);
         p.rounded(b, radius, t.card);
-        p.border(b, radius, 1, if (self.node.focused) t.accent else t.rule);
+        p.border(b, radius, 1, if (self.node.focused) t.accent else t.edge);
         const inner = b.inset(@intCast(t.padding));
         var q = p.clipped(inner);
         var buf: [Edit.capacity * 3]u8 = undefined;
@@ -418,7 +419,7 @@ pub const TextField = struct {
         const base = p.ui.baseline(.ui, t.font_size, b);
         const x0 = @as(f32, @floatFromInt(inner.x)) - self.scroll;
         if (self.all and self.node.focused) {
-            q.fill(Rect.init(@intFromFloat(@floor(x0)), b.y + 5, @intFromFloat(@ceil(p.ui.textWidth(.ui, t.font_size, s))), b.h - 10), color.rgba(0x93b4f5, 90));
+            q.fill(Rect.init(@intFromFloat(@floor(x0)), b.y + 5, @intFromFloat(@ceil(p.ui.textWidth(.ui, t.font_size, s))), b.h - 10), t.tint(90));
         }
         if (s.len == 0 and !self.node.focused) {
             q.text(x0, base, self.placeholder, .ui, t.font_size, t.ink2);
@@ -572,11 +573,11 @@ pub const List = struct {
         var y = b.y + 1;
         while (i < self.items.len and y < b.bottom()) : (i += 1) {
             const row = Rect.init(b.x + 1, y, b.w - 2, rh);
-            if (self.selected == i) q.fill(row, color.rgba(0x93b4f5, if (self.node.focused) 70 else 40));
+            if (self.selected == i) q.fill(row, t.tint(if (self.node.focused) 70 else 40));
             q.text(@floatFromInt(row.x + @as(i32, t.padding)), p.ui.baseline(.ui, t.font_size, row), self.items[i], .ui, t.font_size, if (self.selected == i) t.ink else t.ink2);
             y += rh;
         }
-        p.border(b, radius, 1, if (self.node.focused) t.accent else t.rule);
+        p.border(b, radius, 1, if (self.node.focused) t.accent else t.edge);
     }
 };
 
@@ -634,7 +635,7 @@ pub const ScrollView = struct {
         const h: u64 = @intCast(b.h);
         const th: u64 = @max(16, h * h / self.content_h);
         const ty: u64 = (h -| th) * self.offset / max;
-        p.rounded(Rect.init(@as(i32, @intCast(b.right() - 6)), @intCast(b.y + @as(i64, @intCast(ty))), 4, @intCast(th)), 2, color.rgba(0xa1a1aa, 110));
+        p.rounded(Rect.init(@as(i32, @intCast(b.right() - 6)), @intCast(b.y + @as(i64, @intCast(ty))), 4, @intCast(th)), 2, color.scale(p.ui.theme.ink2, 110));
     }
 };
 
@@ -772,10 +773,10 @@ pub const Menu = struct {
         const rh: i32 = @intCast(rowHeight(p.ui));
         for (self.items, 0..) |it, i| {
             const row = Rect.init(b.x + 4, b.y + 4 + @as(i32, @intCast(i)) * rh, b.w - 8, rh);
-            if (self.highlight == i) p.rounded(row, radius - 2, color.rgba(0x93b4f5, 60));
-            p.text(@floatFromInt(row.x + @as(i32, t.padding)), p.ui.baseline(.ui, t.font_size, row), it.label, .ui, t.font_size, if (it.enabled) t.ink else color.rgba(0xa1a1aa, 140));
+            if (self.highlight == i) p.rounded(row, radius - 2, t.tint(60));
+            p.text(@floatFromInt(row.x + @as(i32, t.padding)), p.ui.baseline(.ui, t.font_size, row), it.label, .ui, t.font_size, if (it.enabled) t.ink else color.scale(t.ink2, 140));
         }
-        p.border(b, radius, 1, t.rule);
+        p.border(b, radius, 1, t.edge);
     }
 };
 
@@ -936,9 +937,9 @@ pub const Dialog = struct {
             // The filled button is the one Enter presses, wherever it stands.
             const primary = i == self.focused_button;
             var bg = if (primary) t.accent else t.card2;
-            if (self.pressed == i) bg = color.over(color.rgba(0x000000, 60), bg);
+            if (self.pressed == i) bg = color.over(t.pressed, bg);
             p.rounded(r, @floatFromInt(t.radius), bg);
-            p.border(r, @floatFromInt(t.radius), 1, if (self.focused_button == i) t.ink else t.rule);
+            p.border(r, @floatFromInt(t.radius), 1, if (self.focused_button == i) t.ink else t.edge);
             const w = p.ui.textWidth(.ui, t.font_size, label);
             const x = @as(f32, @floatFromInt(r.x)) + @round((@as(f32, @floatFromInt(r.w)) - w) / 2);
             p.text(x, p.ui.baseline(.ui, t.font_size, r), label, .ui, t.font_size, if (primary) t.ground else t.ink);

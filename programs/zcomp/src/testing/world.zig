@@ -7,6 +7,7 @@ const zcomp = @import("zcomp");
 const zwp = @import("zwp");
 const zr = @import("zraster");
 const zcomp_client = @import("zcomp_client");
+const zui = @import("zui");
 const p = zwp.protocol;
 const testing = std.testing;
 
@@ -250,6 +251,8 @@ pub const Setup = struct {
     /// In place of the memory backend, which then only gives `point` the output's size.
     backend: ?zcomp.Backend = null,
     kiosk: bool = false,
+    /// By its name. Without one the grey theme, whose sizes the rules' tests count with.
+    theme: []const u8 = "",
 };
 
 /// A program using the client library, over the same in-memory socket.
@@ -314,9 +317,9 @@ pub const World = struct {
     /// `w` stays where it is.
     pub fn init(w: *World, s: Setup) !void {
         w.* = .{ .mem = try zcomp.backend.Memory.init(alloc, s.w, s.h), .comp = undefined };
-        var theme = try zcomp.Theme.zinc(alloc);
+        var theme = if (zui.theme.named(s.theme)) |t| try zcomp.Theme.of(alloc, t) else try zcomp.Theme.zinc(alloc);
         theme.scale = s.scale;
-        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .limits = s.limits, .kiosk = s.kiosk });
+        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .theme_name = s.theme, .limits = s.limits, .kiosk = s.kiosk });
     }
 
     pub fn deinit(w: *World) void {

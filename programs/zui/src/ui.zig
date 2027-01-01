@@ -88,6 +88,14 @@ pub const Ui = struct {
         self.damage(self.bounds());
     }
 
+    /// Everything is drawn with `theme` from here on, at the scale there is.
+    pub fn setTheme(self: *Ui, theme: Theme) void {
+        self.theme = theme;
+        self.theme.scale = self.scale;
+        // Before the window has a size there is nothing to lay out, and some would take 0 for one.
+        if (self.width > 0) self.relayout();
+    }
+
     pub fn damage(self: *Ui, r: Rect) void {
         self.dirty.add(r.intersect(self.bounds()));
     }
@@ -563,6 +571,23 @@ test "a modal overlay takes all input and focus; closing it restores focus" {
     f.ui.dispatch(.{ .button = .{ .x = 5, .y = 5, .pressed = false } });
     f.ui.popOverlay(modal.widget());
     try testing.expect(f.a.node.focused and !modal.node.focused);
+}
+
+test "another theme: all of the window is drawn with it, at the same scale" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.ui.scale = 2;
+    f.ui.theme.scale = 2;
+    f.ui.resize(100, 100);
+    var s = try f.surface();
+    defer s.deinit(testing.allocator);
+    _ = f.ui.paint(s);
+    const light = try Theme.of(testing.allocator, @import("theme.zig").named("light").?);
+    f.ui.setTheme(light);
+    try testing.expect(f.ui.paint(s).bounds().eql(s.bounds()));
+    try testing.expectEqual(light.ground, s.get(0, 42));
+    try testing.expectEqual(@as(u16, 2), f.ui.theme.scale);
 }
 
 test "incremental repaint equals a full repaint" {

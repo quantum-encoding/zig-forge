@@ -43,7 +43,7 @@ pub const Notes = struct {
         self.field.on_submit = .{ .ctx = self, .f = submit };
         self.add.on_click = .{ .ctx = self, .f = submit };
         self.ask.on_result = .{ .ctx = self, .f = answered };
-        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         self.ui.setFocus(self.field.widget());
     }
 
@@ -121,7 +121,7 @@ pub const Counter = struct {
         self.root.constraints = &.{ .{ .flex = 1 }, .{ .fixed = 30 }, .{ .fixed = 16 } };
         self.less.on_click = .{ .ctx = self, .f = down };
         self.more.on_click = .{ .ctx = self, .f = up };
-        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         self.ui.setFocus(self.more.widget());
     }
 

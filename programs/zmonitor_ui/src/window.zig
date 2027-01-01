@@ -73,8 +73,7 @@ pub const Window = struct {
             .list = .{ .ctx = self, .changed = selectionChanged },
             .view = .{ .past = &self.past, .now = &self.now },
         };
-        const theme = try zui.Theme.zinc(allocator);
-        self.status.ink = theme.ink2;
+        self.status.ink = .ink2;
         self.end.on_click = .{ .ctx = self, .f = endClicked };
         self.dialog.on_result = .{ .ctx = self, .f = answered };
         self.tabs.changed = .{ .ctx = self, .f = turned };
@@ -84,7 +83,7 @@ pub const Window = struct {
         self.kids = .{ self.tabs.widget(), self.list.widget(), self.foot.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 32 } };
-        try self.ui.init(allocator, theme, self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         // The tree has one page at a time.
         self.view.node.ui = &self.ui;
         self.tick();

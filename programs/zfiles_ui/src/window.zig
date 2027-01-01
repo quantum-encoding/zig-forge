@@ -134,8 +134,7 @@ pub const Window = struct {
             .read_buf = try allocator.alloc(u8, read_limit),
         };
         errdefer allocator.free(self.read_buf);
-        const theme = try zui.Theme.zinc(allocator);
-        self.status.ink = theme.ink2;
+        self.status.ink = .ink2;
         self.up.on_click = .{ .ctx = self, .f = upClicked };
         self.actions.on_click = .{ .ctx = self, .f = actionsClicked };
         self.menu.on_activate = .{ .ctx = self, .f = menuChosen };
@@ -149,7 +148,7 @@ pub const Window = struct {
         self.kids = .{ self.bar.widget(), self.list.widget(), self.status.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 28 } };
-        try self.ui.init(allocator, theme, self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         // These take another's place later, and must know the window to be painted again.
         self.reader.node.ui = &self.ui;
         self.field.node.ui = &self.ui;

@@ -45,6 +45,8 @@ pub const Limits = struct {
 pub const Options = struct {
     session_uid: u32,
     theme: chrome_mod.Theme,
+    /// What the clients are told it is called; empty: nothing. It stays where it is.
+    theme_name: []const u8 = "",
     limits: Limits = .{},
     /// No more than one frame per this long.
     frame_interval_ns: u64 = std.time.ns_per_s / 60,
@@ -369,6 +371,7 @@ pub const Compositor = struct {
         c.px = @intCast(s.w / 2 * 256);
         c.py = @intCast(s.h / 2 * 256);
         c.damage.add(c.screen());
+        c.chrome.prepare(s.w, s.h);
         return c;
     }
 
@@ -465,6 +468,32 @@ pub const Compositor = struct {
         const f = c.focused orelse return;
         c.send(f.client, f.id, .focus_in);
         c.sendSelection(f.client);
+    }
+
+    /// Everything in another look, the clients' windows too: each is told its name.
+    pub fn setTheme(c: *Compositor, theme: chrome_mod.Theme, name: []const u8) void {
+        defer c.sweep();
+        const scale = c.opts.theme.scale;
+        c.opts.theme = theme;
+        // The sizes of everything there is are by it.
+        c.opts.theme.scale = scale;
+        c.opts.theme_name = name;
+        const before = c.chrome.metrics;
+        c.chrome.setTheme(c.opts.theme);
+        const s = c.backend.size();
+        c.chrome.prepare(s.w, s.h);
+        c.addDamage(c.screen());
+        for (c.clients.items) |cl| c.sendTheme(cl);
+        if (std.meta.eql(before, c.chrome.metrics)) return;
+        for (c.stack.items) |w| if (w.placed and w.dock == null) {
+            if (w.tile != .none) c.retile(w) else if (!c.opts.kiosk) c.keepReachable(w);
+        };
+        c.pointer_stale = true;
+    }
+
+    fn sendTheme(c: *Compositor, cl: *Client) void {
+        if (c.opts.theme_name.len == 0 or cl.session.version < p.eventSince(.theme)) return;
+        c.send(cl, 0, .{ .theme = .{ .name = c.opts.theme_name } });
     }
 
     /// Another keyboard layout from the next key on; null: "us".
@@ -768,6 +797,7 @@ pub const Compositor = struct {
                 cl.name_len = m.client_name.len;
                 @memcpy(cl.name_buf[0..m.client_name.len], m.client_name);
                 c.send(cl, 0, cl.session.welcome(c.opts.theme.scale, if (c.opts.layout) |l| l.name else keymap.name));
+                c.sendTheme(cl);
             },
             .window_create => |m| {
                 try cl.windows.ensureUnusedCapacity(c.allocator, 1);
@@ -2016,6 +2046,7 @@ pub const Compositor = struct {
         c.damage.clear();
         c.damage.add(c.screen());
         const s = c.screen();
+        c.chrome.prepare(@intCast(s.w), @intCast(s.h));
         c.px = @min(c.px, s.w * 256 - 1);
         c.py = @min(c.py, s.h * 256 - 1);
         c.cursor_move_due = true;
@@ -2106,23 +2137,54 @@ pub const Compositor = struct {
 
     // ---- painting ---------------------------------------------------------------------
 
-    /// Repaint `region` bottom to top, starting at the topmost window whose opaque content
-    /// hides everything below it.
+    /// Repaint `region`, each part of it from the topmost window on that hides all below it there.
     pub fn paint(c: *Compositor, s: zr.Surface, region: *const Region) void {
-        for (region.slice()) |r| {
-            var from: usize = 0;
-            var i = c.stack.items.len;
-            while (i > 0) {
-                i -= 1;
-                const w = c.stack.items[i];
-                if (w.current) |b| if (!w.hidden and b.is_opaque and w.seen().containsRect(r)) {
-                    from = i;
-                    break;
-                };
-            } else c.chrome.ground(s, r);
-            for (c.stack.items[from..]) |w| c.paintWindow(w, s, r);
-            c.paintOver(s, r);
+        for (region.slice()) |r| c.paintFrom(s, r, c.stack.items.len, 0);
+    }
+
+    /// A window hides what is under it only where its content is. So that a window on its way over the
+    /// screen has not all of that drawn for the sake of its frame, `r` is cut where a large part of it is
+    /// hidden, and what is left of it looked at by itself. None of the windows from `top` on hides any of `r`.
+    fn paintFrom(c: *Compositor, s: zr.Surface, r: Rect, top: usize, cuts: usize) void {
+        if (r.isEmpty()) return;
+        var i = top;
+        while (i > 0) {
+            i -= 1;
+            const hidden = c.solid(c.stack.items[i]).intersect(r);
+            if (hidden.isEmpty()) continue;
+            if (!hidden.eql(r)) {
+                // Small parts, and the many parts of many windows, are not worth the cutting.
+                if (cuts == max_cuts or hidden.area() < least_cut) continue;
+                const right = hidden.right();
+                const bottom = hidden.bottom();
+                c.paintFrom(s, Rect.fromEdges(r.x, r.y, r.right(), hidden.y), i, cuts + 1);
+                c.paintFrom(s, Rect.fromEdges(r.x, hidden.y, hidden.x, bottom), i, cuts + 1);
+                c.paintFrom(s, Rect.fromEdges(right, hidden.y, r.right(), bottom), i, cuts + 1);
+                c.paintFrom(s, Rect.fromEdges(r.x, bottom, r.right(), r.bottom()), i, cuts + 1);
+            }
+            return c.paintStack(s, hidden, i);
         }
+        c.chrome.ground(s, r);
+        c.paintStack(s, r, 0);
+    }
+
+    const max_cuts = 6;
+    /// Pixels.
+    const least_cut = 64 * 64;
+
+    fn paintStack(c: *Compositor, s: zr.Surface, r: Rect, from: usize) void {
+        for (c.stack.items[from..]) |w| c.paintWindow(w, s, r);
+        c.paintOver(s, r);
+    }
+
+    /// Where nothing under the window can be seen.
+    fn solid(c: *const Compositor, w: *const Window) Rect {
+        const b = w.current orelse return .empty;
+        if (w.hidden or !b.is_opaque) return .empty;
+        var r = w.seen();
+        // Without the rows of its round corners.
+        if (w.dock == null) r.h -= c.chrome.contentRadius(r, w.tile != .none);
+        return r;
     }
 
     /// Every pixel from scratch, with no shortcut: what `paint` must agree with.
@@ -2164,10 +2226,41 @@ pub const Compositor = struct {
             .minimise = c.toolLook(w, .minimise),
             .maximise = c.toolLook(w, .maximise),
             .full = w.tile == .full,
+            .square = w.tile != .none,
         });
-        blitContent(s, w.x, w.y, b, clip, .over);
+        const k = c.chrome.contentRadius(r, w.tile != .none);
+        const foot = Rect.fromEdges(r.x, r.bottom() - k, r.right(), r.bottom());
+        if (foot.intersect(clip).isEmpty()) return blitContent(s, w.x, w.y, b, clip, .over);
+        blitContent(s, w.x, w.y, b, clip.intersect(Rect.init(r.x, r.y, r.w, r.h - k)), .over);
+        blitContent(s, w.x, w.y, b, clip.intersect(foot.intersect(Rect.init(r.x + k, r.y, r.w - 2 * k, r.h))), .over);
+        for ([_]i32{ r.x, r.x + r.w - k }) |x| blitCorner(s, r, b, clip.intersect(Rect.init(x, foot.y, k, k)), k);
     }
 };
+
+/// As `blitContent`, in one of the lower corners: as much of each pixel as is inside of the round one.
+fn blitCorner(s: zr.Surface, r: Rect, b: *const Buffer, clip: Rect, radius: i32) void {
+    const part = clip.intersect(s.bounds());
+    const k: f32 = @floatFromInt(radius);
+    const left: f32 = @floatFromInt(r.x);
+    const right: f32 = @floatFromInt(r.right());
+    const low = @as(f32, @floatFromInt(r.bottom())) - k;
+    var y = part.y;
+    while (y < part.bottom()) : (y += 1) {
+        const to = s.row(@intCast(y));
+        const from = b.surface.row(@intCast(y - r.y));
+        const dy = @max(0, @as(f32, @floatFromInt(y)) + 0.5 - low);
+        var x = part.x;
+        while (x < part.right()) : (x += 1) {
+            const at = @as(f32, @floatFromInt(x)) + 0.5;
+            const dx = @max(0, left + k - at, at - (right - k));
+            const cov = std.math.clamp(k - @sqrt(dx * dx + dy * dy) + 0.5, 0, 1);
+            var px = from[@intCast(x - r.x)];
+            if (b.is_opaque) px |= 0xff00_0000;
+            const d = &to[@intCast(x)];
+            d.* = zr.color.over(zr.color.scale(px, @intFromFloat(@round(cov * 255))), d.*);
+        }
+    }
+}
 
 /// A client's pixels onto `s`. The buffer is shared memory the client can change at any time:
 /// every pixel is read once, and no value it can hold is unsafe.

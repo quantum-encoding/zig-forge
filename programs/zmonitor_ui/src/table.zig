@@ -243,7 +243,7 @@ pub const Table = struct {
             const x = self.rows[i];
             const r = Rect.init(b.x + 1, b.y + 1 + row_h * @as(i32, @intCast(k + 1)), b.w - 2, row_h);
             const chosen = if (self.selected) |s| s.pid == x.pid and s.started == x.started else false;
-            if (chosen) q.fill(r, zr.color.rgba(0x93b4f5, if (self.node.focused) 70 else 40));
+            if (chosen) q.fill(r, t.tint(if (self.node.focused) 70 else 40));
             const y = p.ui.baseline(.ui, px, r);
             var safe: [names.max_shown]u8 = undefined;
             var n: [32]u8 = undefined;
@@ -254,7 +254,7 @@ pub const Table = struct {
             self.word(q, r, .memory, bytes(&n, self.memory(x)), y, t.ink2);
             self.word(q, r, .state, stateWord(x), y, t.ink2);
         }
-        ground.border(p.*, b, if (self.node.focused) t.accent else t.rule);
+        ground.border(p.*, b, if (self.node.focused) t.accent else t.edge);
     }
 
     fn word(self: *Table, p: zui.Painter, r: Rect, column: Column, text: []const u8, y: i32, ink: zr.Pixel) void {

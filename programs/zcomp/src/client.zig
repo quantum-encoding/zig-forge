@@ -304,6 +304,10 @@ pub const App = struct {
                 ui.dispatch(.{ .button = .{ .x = a.px, .y = a.py, .button = @truncate(m.button), .pressed = m.state == .pressed, .mods = a.mods } });
             },
             .panel_window => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, m.flags, m.title),
+            // One that is not known here, or for which there is no memory, leaves things as they are.
+            .theme => |m| if (zui.theme.named(m.name)) |t| {
+                if (zui.Theme.of(a.allocator, t)) |theme| ui.setTheme(theme) else |_| {}
+            },
             .panel_program => |m| if (a.opts.on_program) |f| f(a.opts.ctx, m.window, m.name),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
             .panel_menu => |m| {
@@ -325,7 +329,7 @@ pub const App = struct {
                 try a.request(window_id, .{ .ack_close = .{ .serial = m.serial } }, &.{});
                 if (a.opts.on_close) |f| f(a.opts.ctx) else a.closing = true;
             },
-            .clipboard_send, .selection, .describe, .theme => {},
+            .clipboard_send, .selection, .describe => {},
         }
     }
 

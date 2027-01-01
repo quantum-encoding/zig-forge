@@ -95,7 +95,7 @@ pub const Reader = struct {
             q.text(@floatFromInt(r.x), p.ui.baseline(.mono, t.mono_size, r), shown(&out, self.text[at..@min(end, at + widest)]), .mono, t.mono_size, t.ink);
             at = end + 1;
         }
-        p.border(b, @floatFromInt(t.radius), 1, if (self.node.focused) t.accent else t.rule);
+        p.border(b, @floatFromInt(t.radius), 1, if (self.node.focused) t.accent else t.edge);
     }
 };
 

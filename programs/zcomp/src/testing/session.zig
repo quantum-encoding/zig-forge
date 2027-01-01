@@ -43,7 +43,7 @@ const Player = struct {
     scale: u32,
 
     fn init(s: *Player, scale: u16, kiosk: bool) !void {
-        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk });
+        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name });
         s.scale = scale;
         s.tablet = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } };
         s.keyboard = .{};

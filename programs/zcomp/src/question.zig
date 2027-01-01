@@ -71,8 +71,7 @@ pub const Question = struct {
     /// `self` stays where it is afterwards, and so do the texts of `f`. It takes nothing until `begin`.
     pub fn init(self: *Question, allocator: std.mem.Allocator, f: Facts, ctx: *anyopaque, on_submit: *const fn (*anyopaque, []const u8) void, on_cancel: *const fn (*anyopaque) void) !void {
         self.* = .{ .ctx = ctx, .on_submit = on_submit, .on_cancel = on_cancel };
-        const theme = try zui.Theme.zinc(allocator);
-        try self.ui.init(allocator, theme, self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         errdefer self.ui.deinit();
         for ([_][]const u8{ f.from, f.to, f.program, f.user, f.password_of }) |t| if (!isText(t)) return error.NotText;
 
@@ -96,7 +95,7 @@ pub const Question = struct {
         var n: usize = 1;
         for (shown, 0..) |x, i| {
             if (self.fits(x[1]) != x[1].len) return error.TooLong;
-            self.names[i] = .{ .text = x[0], .ink = theme.ink2 };
+            self.names[i] = .{ .text = x[0], .ink = .ink2 };
             self.values[i] = .{ .text = x[1] };
             self.pairs[i] = .{ self.names[i].widget(), self.values[i].widget() };
             self.lines[i] = .{ .dir = .horizontal, .spacing = 0, .kids = &self.pairs[i], .constraints = &.{ .{ .fixed = name_width }, .{ .flex = 1 } } };
@@ -107,12 +106,12 @@ pub const Question = struct {
         self.password.on_submit = .{ .ctx = self, .f = submit };
         self.allow.on_click = .{ .ctx = self, .f = submit };
         self.cancel.on_click = .{ .ctx = self, .f = refuse };
-        self.sign.ink = theme.ink2;
-        self.message.ink = theme.ink2;
+        self.sign.ink = .ink2;
+        self.message.ink = .ink2;
         self.choice = .{ self.cancel.widget(), self.allow.widget() };
         self.buttons.kids = &self.choice;
         self.kids[n..][0..4].* = .{ self.password.widget(), self.message.widget(), self.buttons.widget(), self.sign.widget() };
-        self.root.background = theme.card;
+        self.root.background = .card;
         self.root.kids = self.kids[0 .. n + 4];
         self.root.constraints = if (n == rows + 1) &comptime heights(rows) else &comptime heights(rows - 1);
         self.ui.relayout();
@@ -150,7 +149,7 @@ pub const Question = struct {
         self.busy = true;
         self.on_submit(self.ctx, self.password.text());
         self.password.setText("");
-        self.say("Checking", self.ui.theme.ink2);
+        self.say("Checking", .ink2);
     }
 
     fn refuse(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
@@ -161,14 +160,14 @@ pub const Question = struct {
         self.on_cancel(self.ctx);
     }
 
-    fn say(self: *Question, words: []const u8, ink: @TypeOf(self.ui.theme.ink)) void {
+    fn say(self: *Question, words: []const u8, ink: zui.theme.Tone) void {
         self.message.ink = ink;
         self.message.setText(words);
     }
 
     fn again(self: *Question, words: []const u8) void {
         self.begin();
-        self.say(words, self.ui.theme.danger);
+        self.say(words, .danger);
     }
 
     pub fn refused(self: *Question) void {

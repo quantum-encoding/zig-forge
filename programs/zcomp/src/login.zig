@@ -43,16 +43,15 @@ pub const Greeter = struct {
     /// `self` stays where it is afterwards.
     pub fn init(self: *Greeter, allocator: std.mem.Allocator, ctx: *anyopaque, on_submit: *const fn (*anyopaque, []const u8, []const u8) void) !void {
         self.* = .{ .ctx = ctx, .on_submit = on_submit };
-        const theme = try zui.Theme.zinc(allocator);
-        self.message.ink = theme.ink2;
-        self.root.background = theme.card;
+        self.message.ink = .ink2;
+        self.root.background = .card;
         self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.message.widget() };
         self.root.kids = &self.kids;
         self.root.constraints = &.{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 } };
         self.name.on_submit = .{ .ctx = self, .f = nameEntered };
         self.password.on_submit = .{ .ctx = self, .f = submit };
         self.sign_in.on_click = .{ .ctx = self, .f = submit };
-        try self.ui.init(allocator, theme, self.root.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         self.ui.setFocus(self.name.widget());
     }
 
@@ -61,7 +60,7 @@ pub const Greeter = struct {
         self.rescuing = true;
         self.on_cancel = on_cancel;
         self.title.text = "Repair";
-        self.explain.ink = self.ui.theme.ink2;
+        self.explain.ink = .ink2;
         self.explain.node.ui = &self.ui;
         self.password.placeholder = "Root's password";
         self.sign_in.label = "Open the shell";
@@ -99,7 +98,7 @@ pub const Greeter = struct {
         if (self.rescuing or self.busy or !std.mem.eql(u8, self.name.text(), rescue_name)) return false;
         self.busy = true;
         self.password.setText("");
-        self.say("One moment", self.ui.theme.ink2);
+        self.say("One moment", .ink2);
         f(self.ctx);
         return true;
     }
@@ -111,17 +110,17 @@ pub const Greeter = struct {
         self.busy = true;
         self.on_submit(self.ctx, self.name.text(), self.password.text());
         self.password.setText("");
-        self.say("Checking", self.ui.theme.ink2);
+        self.say("Checking", .ink2);
     }
 
-    fn say(self: *Greeter, words: []const u8, ink: @TypeOf(self.ui.theme.ink)) void {
+    fn say(self: *Greeter, words: []const u8, ink: zui.theme.Tone) void {
         self.message.ink = ink;
         self.message.setText(words);
     }
 
     fn again(self: *Greeter, words: []const u8) void {
         self.busy = false;
-        self.say(words, self.ui.theme.danger);
+        self.say(words, .danger);
         self.ui.setFocus(self.password.widget());
     }
 
@@ -143,12 +142,12 @@ pub const Greeter = struct {
     pub fn noRandom(self: *Greeter) void {
         self.busy = true;
         self.password.setText("");
-        self.say("Waiting: this computer has no random numbers.", self.ui.theme.danger);
+        self.say("Waiting: this computer has no random numbers.", .danger);
     }
 
     pub fn ready(self: *Greeter) void {
         self.busy = false;
-        self.say(if (self.rescuing) "Esc goes back to signing in." else "", self.ui.theme.ink2);
+        self.say(if (self.rescuing) "Esc goes back to signing in." else "", .ink2);
         self.ui.setFocus(if (self.rescuing) self.password.widget() else self.name.widget());
     }
 

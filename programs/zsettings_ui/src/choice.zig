@@ -83,7 +83,7 @@ pub const Choice = struct {
         for (self.of, 0..) |s, i| {
             const r = self.place(p.ui, i);
             if (i == self.at) p.rounded(r, radius, t.card2);
-            p.border(r, radius, 1, if (i == self.at and self.node.focused) t.accent else t.rule);
+            p.border(r, radius, 1, if (i == self.at and self.node.focused) t.accent else t.edge);
             p.text(@floatFromInt(r.x + 14), p.ui.baseline(.ui, t.font_size, r), s, .ui, t.font_size, if (i == self.at) t.ink else t.ink2);
         }
     }

@@ -33,7 +33,7 @@ pub const Window = struct {
         errdefer self.view.deinit();
         self.ask.on_result = .{ .ctx = self, .f = answered };
         self.ask_paste.on_result = .{ .ctx = self, .f = pasteAnswered };
-        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.view.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.view.widget());
         self.ui.setFocus(self.view.widget());
     }
 

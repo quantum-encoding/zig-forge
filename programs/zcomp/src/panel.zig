@@ -61,7 +61,7 @@ pub const Panel = struct {
         self.ask.on_result = .{ .ctx = self, .f = answered };
         self.bar.panel = self;
         self.bar.style = style;
-        try self.ui.init(allocator, try zui.Theme.zinc(allocator), self.bar.widget());
+        try self.ui.init(allocator, try zui.Theme.standard(allocator), self.bar.widget());
     }
 
     pub fn deinit(self: *Panel) void {
