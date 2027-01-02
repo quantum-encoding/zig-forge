@@ -187,7 +187,10 @@ pub const Transcript = struct {
             },
             .tool_result => |r| {
                 const t = try self.toolFor(r.id, r.name);
-                try self.setStr(&t.preview, r.preview);
+                if (try helperReports(self.allocator, r.data)) |text| {
+                    if (t.preview) |old| self.allocator.free(old);
+                    t.preview = text;
+                } else try self.setStr(&t.preview, r.preview);
                 t.state = classifyResult(r.preview, r.data);
                 if (r.data == .object) {
                     if (r.data.object.get("status")) |s| if (s == .integer) {
@@ -228,10 +231,41 @@ pub const Transcript = struct {
             .compaction => |c| try self.addFmt(.info, "compacted {d} units: {d} -> {d} tokens", .{ c.dropped_units, c.tokens_before, c.tokens_after }),
             .refusal => |r| try self.addFmt(.warn, "refused: {s}", .{r.message}),
             .@"error" => |m| try self.add(.err, m),
+            // Nothing runs after a turn: a call without a result was cut off.
+            .done => for (self.entries.items) |x| if (x.tool) |t| switch (t.state) {
+                .streaming, .executing => {
+                    t.state = .not_run;
+                    try self.setStr(&t.preview, "stopped");
+                },
+                else => {},
+            },
             else => {},
         }
     }
 };
+
+/// The start of what each helper reported, a line for each; null for any other result.
+fn helperReports(allocator: std.mem.Allocator, data: std.json.Value) !?[]u8 {
+    if (data != .object) return null;
+    const list = data.object.get("helpers") orelse return null;
+    if (list != .array) return null;
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (list.array.items, 1..) |h, n| {
+        if (h != .object) continue;
+        const failed = h.object.get("failed");
+        const said = failed orelse h.object.get("report") orelse continue;
+        if (said != .string) continue;
+        const text = std.mem.trim(u8, said.string, " \t\r\n");
+        const line = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        var end = @min(line.len, 200);
+        while (end > 0 and end < line.len and line[end] & 0xC0 == 0x80) end -= 1;
+        const s = try std.fmt.allocPrint(allocator, "{s}{d}: {s}{s}{s}", .{ if (out.items.len > 0) "\n" else "", n, if (failed != null) "failed: " else "", line[0..end], if (end < text.len) " \u{2026}" else "" });
+        defer allocator.free(s);
+        try out.appendSlice(allocator, s);
+    }
+    return try out.toOwnedSlice(allocator);
+}
 
 /// A result the model reads as a failure: an `{"error": …}` payload, a nonzero exit, a
 /// call that never ran.
@@ -282,6 +316,21 @@ test "text deltas stream into one entry; a tool round splits them" {
     const tool = t.entries.items[1].tool.?;
     try std.testing.expectEqual(ToolState.done, tool.state);
     try std.testing.expectEqualStrings("notes.txt", tool.path.?);
+}
+
+test "a call cut off by the end of its turn is stopped, not running" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var t = Transcript.init(std.testing.allocator);
+    defer t.deinit();
+    for ([_][]const u8{
+        "{\"type\":\"tool_executing\",\"id\":\"a\",\"name\":\"grep\",\"input\":{\"pattern\":\"x\"}}",
+        "{\"type\":\"action_staged\",\"id\":\"b\",\"tool\":\"run_command\",\"input\":{\"argv\":[\"ls\"]},\"description\":\"d\"}",
+        "{\"type\":\"done\",\"reason\":\"cancelled\"}",
+    }) |l| try t.apply(try ev.parse(arena.allocator(), l));
+    try std.testing.expectEqual(ToolState.not_run, t.entries.items[0].tool.?.state);
+    try std.testing.expectEqualStrings("stopped", t.entries.items[0].tool.?.preview.?);
+    try std.testing.expectEqual(ToolState.staged, t.entries.items[1].tool.?.state);
 }
 
 test "a resolved card carries the command's output" {

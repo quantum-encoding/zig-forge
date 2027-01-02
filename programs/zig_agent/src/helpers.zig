@@ -8,6 +8,8 @@ const tools = @import("tools.zig");
 const os = @import("agent_os");
 const exec = @import("exec.zig");
 const builtins = @import("builtins.zig");
+const permissions = @import("permissions.zig");
+const workspace = @import("workspace.zig");
 const Agent = @import("agent.zig").Agent;
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
@@ -16,22 +18,58 @@ pub const spec =
     \\{"name":"helper","description":"Hand work to helper agents and get back only what each reports. Give one to four tasks; they run at the same time. A helper starts with an empty memory: it knows the working directory and what you write in its task, nothing of this conversation, so name the files, the question and the form of the answer. Helpers can read, search and outline files and run read-only commands; they cannot change anything or start helpers. Use them for separate questions that need much reading whose details you do not need to see. For something you can find in a few calls, look yourself: each helper costs as much as doing its work.","input_schema":{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string"},"description":"one complete task for each helper"}},"required":["tasks"],"additionalProperties":false}}
 ;
 
-pub const Helpers = struct {
+/// What a helper has in common with its caller.
+pub const Setup = struct {
+    /// The absolute path of `zig-agent`.
+    program: []const u8,
+    base_url: []const u8,
+    model: []const u8,
+    /// The provider's key. It goes to the helper's environment, never on its command line.
+    key: ?[]const u8 = null,
+    api_format: ?[]const u8 = null,
+    effort: ?[]const u8 = null,
+    /// The absolute path of a file of trusted certificates.
+    ca_bundle: ?[]const u8 = null,
+    deny: []const permissions.Rule = &.{},
+    /// Of these only the ones for `web_page` go to the helper: another may let a command write.
+    allow: []const permissions.Rule = &.{},
+    /// Whether `web_page` may be used without a rule. Nobody is asked while a helper runs.
+    web: bool = false,
+};
+
+/// The variable a helper finds the provider's key in.
+const key_variable = "ZIG_AGENT_HELPER_KEY";
+
+const Helpers = struct {
     agent: *Agent,
     ctx: *builtins.Context,
-    /// The absolute path of `zig-agent`.
     program: []const u8,
     /// The flags every helper gets: endpoint, model, rules.
     flags: []const []const u8,
-    /// The provider's key as `NAME=value`, for the helper's environment only.
+    /// `NAME=value`.
     key: ?[]const u8,
-    /// Whether `web_page` may be used without a rule, as in the caller's own tier.
     web: bool,
 };
 
-pub const vtable: tools.VTable = .{ .execute = execute };
-
-pub fn tool(ar: Allocator, h: *Helpers) !tools.Tool {
+/// The `helper` tool of `agent`; `ar` and `ctx` live as long as it does.
+pub fn tool(ar: Allocator, agent: *Agent, ctx: *builtins.Context, s: Setup) !tools.Tool {
+    var flags: std.ArrayList([]const u8) = .empty;
+    try flags.appendSlice(ar, &.{ "--base-url", s.base_url, "--model", s.model });
+    if (s.api_format) |x| try flags.appendSlice(ar, &.{ "--api-format", x });
+    if (s.effort) |x| try flags.appendSlice(ar, &.{ "--effort", x });
+    if (s.ca_bundle) |x| try flags.appendSlice(ar, &.{ "--ca-bundle", x });
+    for (s.deny) |r| try flags.appendSlice(ar, &.{ "--deny", r.raw });
+    for (s.allow) |r| if (std.mem.eql(u8, r.tool_glob, "web_page")) try flags.appendSlice(ar, &.{ "--allow", r.raw });
+    if (s.key != null) try flags.appendSlice(ar, &.{ "--api-key-env", key_variable });
+    const h = try ar.create(Helpers);
+    h.* = .{
+        .agent = agent,
+        .ctx = ctx,
+        .program = s.program,
+        .flags = flags.items,
+        .key = if (s.key) |k| try std.fmt.allocPrint(ar, "{s}={s}", .{ key_variable, k }) else null,
+        .web = s.web,
+    };
     const v = try json.parse(ar, spec);
     return .{
         .name = json.getStr(v, "name").?,
@@ -43,6 +81,29 @@ pub fn tool(ar: Allocator, h: *Helpers) !tools.Tool {
         .vtable = &vtable,
     };
 }
+
+/// The file `name` means: a path (a relative one starts at this process's folder), else the first
+/// program of that name in `path_variable`.
+pub fn findProgram(ar: Allocator, path_variable: ?[]const u8, name: []const u8) ?[]const u8 {
+    if (std.mem.indexOfScalar(u8, name, '/') != null) {
+        const full = workspace.absolute(ar, name) catch return null;
+        return if (isProgram(ar, full)) full else null;
+    }
+    var it = std.mem.splitScalar(u8, path_variable orelse return null, ':');
+    while (it.next()) |dir| {
+        if (dir.len == 0 or dir[0] != '/') continue;
+        const full = std.fmt.allocPrint(ar, "{s}/{s}", .{ dir, name }) catch return null;
+        if (isProgram(ar, full)) return full;
+    }
+    return null;
+}
+
+fn isProgram(ar: Allocator, path: []const u8) bool {
+    const st = os.fstatat(os.AT_FDCWD, ar.dupeSentinel(u8, path, 0) catch return false, true) catch return false;
+    return st.kind == .file and (st.mode & 0o111) != 0;
+}
+
+const vtable: tools.VTable = .{ .execute = execute };
 
 const most = 4;
 const task_bound = 20_000;

@@ -392,19 +392,18 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
     if (args.tools != .none) {
         var reg: za.tools.Registry = .{};
         try za.builtins.register(&reg, ar, &bctx);
-        if (!args.stop_with_stdin and args.base_url != null) if (ownProgram(ar, env, argv[0])) |program| {
-            const helpers = try ar.create(za.helpers.Helpers);
-            const flags = try helperFlags(ar, &args, model, deny.items, allow.items);
-            helpers.* = .{
-                .agent = agent,
-                .ctx = &bctx,
-                .program = program,
-                .flags = if (key == null) flags else try std.mem.concat(ar, []const u8, &.{ flags, &.{ "--api-key-env", helper_key } }),
-                .key = if (key) |k| try std.fmt.allocPrint(ar, "{s}={s}", .{ helper_key, k }) else null,
-                .web = args.tools != .ro,
-            };
-            try reg.add(ar, try za.helpers.tool(ar, helpers));
-        };
+        if (!args.stop_with_stdin and args.base_url != null) if (za.helpers.findProgram(ar, getenv(env, "PATH"), argv[0])) |program| try reg.add(ar, try za.helpers.tool(ar, agent, &bctx, .{
+            .program = program,
+            .base_url = args.base_url.?,
+            .model = model,
+            .key = key,
+            .api_format = args.api_format,
+            .effort = args.effort,
+            .ca_bundle = if (args.ca_bundle) |p| try za.workspace.absolute(ar, p) else null,
+            .deny = deny.items,
+            .allow = allow.items,
+            .web = args.tools != .ro,
+        }));
         for (reg.list.items) |t| {
             if (args.only_tools) |only| {
                 var keep = false;
@@ -613,44 +612,6 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
     }
     // an ADK host reports the run's failure in band (errorCode), not in its exit
     return if (ok or adk_mode) 0 else 1;
-}
-
-/// The variable a helper finds the provider's key in.
-const helper_key = "ZIG_AGENT_HELPER_KEY";
-
-/// The file this process runs from, by the name it was started with.
-fn ownProgram(ar: Allocator, env: anytype, name: []const u8) ?[]const u8 {
-    if (std.mem.indexOfScalar(u8, name, '/') != null) {
-        return absolute(ar, name) catch null;
-    }
-    var it = std.mem.splitScalar(u8, getenv(env, "PATH") orelse return null, ':');
-    while (it.next()) |dir| {
-        if (dir.len == 0 or dir[0] != '/') continue;
-        const full = std.fmt.allocPrintSentinel(ar, "{s}/{s}", .{ dir, name }, 0) catch return null;
-        const st = os.fstatat(os.AT_FDCWD, full, true) catch continue;
-        if (st.kind == .file and (st.mode & 0o111) != 0) return full;
-    }
-    return null;
-}
-
-/// An existing path with every link and `..` resolved; a relative one starts at this process's folder.
-fn absolute(ar: Allocator, path: []const u8) ![]const u8 {
-    if (path.len > 0 and path[0] == '/') return za.workspace.canonical(ar, path);
-    var buf: [4096]u8 = undefined;
-    return za.workspace.canonical(ar, try std.fmt.allocPrint(ar, "{s}/{s}", .{ try os.getcwd(&buf), path }));
-}
-
-/// What a helper has in common with this run. Of the allow rules only those for `web_page`: the
-/// others may let a command write.
-fn helperFlags(ar: Allocator, args: *const Args, model: []const u8, deny: []const za.permissions.Rule, allow: []const za.permissions.Rule) ![]const []const u8 {
-    var out: std.ArrayList([]const u8) = .empty;
-    try out.appendSlice(ar, &.{ "--base-url", args.base_url.?, "--model", model });
-    if (args.api_format) |x| try out.appendSlice(ar, &.{ "--api-format", x });
-    if (args.effort) |x| try out.appendSlice(ar, &.{ "--effort", x });
-    if (args.ca_bundle) |x| try out.appendSlice(ar, &.{ "--ca-bundle", absolute(ar, x) catch x });
-    for (deny) |r| try out.appendSlice(ar, &.{ "--deny", r.raw });
-    for (allow) |r| if (std.mem.eql(u8, r.tool_glob, "web_page")) try out.appendSlice(ar, &.{ "--allow", r.raw });
-    return out.items;
 }
 
 /// The verification block: verify-on-stop is not built, so code edits are

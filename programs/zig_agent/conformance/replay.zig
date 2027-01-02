@@ -924,7 +924,7 @@ fn withoutOwnTools(list: []ToolEntry) ?[]const ToolEntry {
         list[n] = t;
         n += 1;
     }
-    // A host of the C interface has no helpers.
+    // A host of the C interface has helpers only when it names a program for them.
     return if (list.len == n or list.len - n == own_tools.len or list.len - n == own_tools.len - 1) list[0..n] else null;
 }
 

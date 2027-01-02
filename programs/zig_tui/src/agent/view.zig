@@ -297,6 +297,13 @@ fn todosOf(arena: std.mem.Allocator, t: *const tr.Tool) ?[]const Todo {
     return v.todos;
 }
 
+/// The tasks a `helper` call hands out.
+fn tasksOf(arena: std.mem.Allocator, t: *const tr.Tool) ?[]const []const u8 {
+    if (!std.mem.eql(u8, t.name, "helper")) return null;
+    const v = std.json.parseFromSliceLeaky(struct { tasks: []const []const u8 }, arena, t.input orelse return null, .{ .ignore_unknown_fields = true }) catch return null;
+    return v.tasks;
+}
+
 /// The task list: how far it is, and, for the latest list only, every task. The marks are ASCII:
 /// a console without symbols draws every other one as the same box.
 fn taskList(arena: std.mem.Allocator, out: *std.ArrayListUnmanaged(Line), cols: usize, todos: []const Todo, latest: bool) !void {
@@ -344,7 +351,9 @@ fn toolCard(arena: std.mem.Allocator, out: *std.ArrayListUnmanaged(Line), cols: 
                 try w.words(" ", theme.plain);
                 try w.words(p, theme.dim);
             } else if (t.input) |inp| {
-                if (inp.len > 2) {
+                if (tasksOf(arena, t)) |tasks| {
+                    try w.words(try std.fmt.allocPrint(arena, " {d} {s}", .{ tasks.len, if (tasks.len == 1) "task" else "tasks" }), theme.dim);
+                } else if (inp.len > 2) {
                     try w.words(" ", theme.plain);
                     try w.chars(clip(inp, 60), theme.dim);
                 }
@@ -355,6 +364,15 @@ fn toolCard(arena: std.mem.Allocator, out: *std.ArrayListUnmanaged(Line), cols: 
         }
         try w.end();
     }
+    if (tasksOf(arena, t)) |tasks| for (tasks, 1..) |task, n| {
+        const line = std.mem.trim(u8, task, " \t\r\n");
+        const end = std.mem.indexOfScalar(u8, line, '\n') orelse line.len;
+        const shown = clip(line[0..end], 160);
+        var w = wrapper(arena, out, cols, try spans(arena, &.{.{ .text = try std.fmt.allocPrint(arena, "    {d} ", .{n}), .style = theme.dim }}), try spans(arena, &.{.{ .text = "      ", .style = theme.plain }}));
+        try w.words(try expandTabs(arena, shown), theme.plain);
+        if (shown.len < line.len) try w.words(" \u{2026}", theme.dim);
+        try w.end();
+    };
     if (t.command) |cmd| {
         var w = wrapper(arena, out, cols, try spans(arena, &.{.{ .text = "    $ ", .style = theme.dim }}), try spans(arena, &.{.{ .text = "      ", .style = theme.plain }}));
         try w.chars(cmd, theme.plain);
@@ -661,6 +679,29 @@ test "the latest task list is shown whole, earlier ones by their count, a failed
     const want = "  \u{25CF} Tasks 0/2 done|  \u{25CF} Tasks 1/3 done|    [x] read|    [>] fix the|        long one|    [ ] test|";
     try std.testing.expectEqualStrings(want, texts.items[0..@min(want.len, texts.items.len)]);
     try std.testing.expect(std.mem.indexOf(u8, texts.items[want.len..], "no content") != null);
+}
+
+test "a helper call names its tasks" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t = tr.Transcript.init(std.testing.allocator);
+    defer t.deinit();
+    try t.apply(try ev.parse(a,
+        \\{"type":"tool_executing","id":"a","name":"helper","input":{"tasks":["Read a.zig\nand say more","Read b.zig"]}}
+    ));
+    var done = tr.Transcript.init(std.testing.allocator);
+    defer done.deinit();
+    try done.apply(try ev.parse(a,
+        \\{"type":"tool_result","id":"a","name":"helper","preview":"## Helper 1","data":{"helpers":[{"report":"two functions\nmore"},{"report":"","failed":"api error"}],"cost_usd":1}}
+    ));
+    try std.testing.expectEqualStrings("1: two functions \u{2026}\n2: failed: api error", done.entries.items[0].tool.?.preview.?);
+    var texts: std.ArrayListUnmanaged(u8) = .empty;
+    for (try layoutTranscript(a, &t, 40, .{})) |l| {
+        for (l.spans) |s| try texts.appendSlice(a, s.text);
+        try texts.append(a, '|');
+    }
+    try std.testing.expectEqualStrings("  \u{25CF} helper 2 tasks|    1 Read a.zig \u{2026}|    2 Read b.zig|    running|", texts.items);
 }
 
 test "digits are grouped" {

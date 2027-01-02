@@ -33,6 +33,13 @@ pub fn osErr(ar: Allocator, err: anyerror) []const u8 {
     return ar.dupe(u8, os.describe(&buf, err)) catch "error";
 }
 
+/// `canonical`, where a relative path starts at this process's folder.
+pub fn absolute(ar: Allocator, path: []const u8) ![]const u8 {
+    if (path.len > 0 and path[0] == '/') return canonical(ar, path);
+    var buf: [4096]u8 = undefined;
+    return canonical(ar, try std.fmt.allocPrint(ar, "{s}/{s}", .{ try os.getcwd(&buf), path }));
+}
+
 /// Canonicalise an existing path: every symlink and `..` resolved
 /// (at most 40 link hops).
 pub fn canonical(ar: Allocator, path: []const u8) ![]const u8 {

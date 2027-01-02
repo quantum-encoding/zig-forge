@@ -161,6 +161,29 @@ fn createImpl(config: []const u8, cb: EventCallback, user_data: ?*anyopaque) !*H
         };
         var reg: za.tools.Registry = .{};
         try za.builtins.register(&reg, ar, &h.builtins);
+        if (json.get(cfg, "helper")) |helper| {
+            const name = json.getStr(helper, "program") orelse {
+                setError("agent_create: helper.program is required", .{});
+                return error.BadConfig;
+            };
+            if (za.helpers.findProgram(ar, envGet(env.items, "PATH"), name)) |program| {
+                try reg.add(ar, try za.helpers.tool(ar, h.agent, &h.builtins, .{
+                    .program = program,
+                    .base_url = base,
+                    .model = model,
+                    .key = key,
+                    .api_format = if (explicit != null) kind else null,
+                    .effort = json.getStr(cfg, "effort"),
+                    .ca_bundle = if (json.getStr(helper, "ca_bundle")) |p| za.workspace.absolute(ar, p) catch {
+                        setError("agent_create: helper.ca_bundle {s}: not found", .{p});
+                        return error.BadConfig;
+                    } else null,
+                }));
+            } else if (std.mem.indexOfScalar(u8, name, '/') != null) {
+                setError("agent_create: helper.program {s}: not a program", .{name});
+                return error.BadConfig;
+            }
+        }
         for (reg.list.items) |t| try h.agent.addTool(t);
     }
     if (json.getArr(cfg, "client_tools")) |list| for (list) |t| {

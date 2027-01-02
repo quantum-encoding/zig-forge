@@ -38,6 +38,7 @@ const usage_text =
     \\  --cwd DIR                working directory (default .)
     \\  --sessions DIR           session files
     \\  --ca-bundle FILE         trusted certificates (PEM)
+    \\  --helper FILE            zig-agent for helpers (default: from PATH)
     \\  --history FILE           prompt history and session list (built with -Dzig-db)
     \\
     \\keys:
@@ -153,12 +154,13 @@ const Lane = struct {
     cwd: ?[]const u8 = null,
     sessions: ?[]const u8 = null,
     ca_bundle: ?[]const u8 = null,
+    helper: ?[]const u8 = null,
 
     fn take(self: *Lane, flag: []const u8, args: *std.process.Args.Iterator) bool {
         const flags = .{
             .{ "--base-url", "base_url" }, .{ "--model", "model" },   .{ "--api-format", "api_format" }, .{ "--api-key-env", "api_key_env" },
             .{ "--effort", "effort" },     .{ "--cwd", "cwd" },       .{ "--sessions", "sessions" },
-            .{ "--ca-bundle", "ca_bundle" },
+            .{ "--ca-bundle", "ca_bundle" }, .{ "--helper", "helper" },
         };
         inline for (flags) |f| if (std.mem.eql(u8, flag, f[0])) {
             @field(self, f[1]) = args.next() orelse fail(f[0] ++ " needs a value", .{});
@@ -186,6 +188,7 @@ const Lane = struct {
             null;
         return std.json.Stringify.valueAlloc(ar, .{
             .ca_bundle_pem = pem,
+            .helper = .{ .program = self.helper orelse "zig-agent", .ca_bundle = self.ca_bundle },
             .backend = .{ .base_url = base, .kind = self.api_format orelse "auto", .api_key_env = self.api_key_env },
             .default_model = model,
             .effort = self.effort,

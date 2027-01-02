@@ -22,6 +22,7 @@ The base URL picks the provider, its wire and the variable its key is read from
 runtime's file and command tools; sessions are kept in `--sessions` (default
 `~/.local/share/zig-agent/sessions`). `--effort`, `--api-format` and `--api-key-env` are optional. On a system with no certificate store,
 such as a Zigix image built without one, `--ca-bundle FILE` names the trusted certificates.
+With `zig-agent` in `PATH`, or named by `--helper FILE`, the model can hand reading to helper agents.
 
 `--demo` plays recordings from `programs/zig_agent/conformance/scenarios` (thinking, a code
 block, tool cards, an approval card, a mid-turn tier change, the builtins tour, a steer, a
