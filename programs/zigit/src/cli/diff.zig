@@ -45,7 +45,10 @@ pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void
     var commits: [2]zigit.Oid = undefined;
     var named: usize = 0;
     var taken: usize = 0;
-    while (taken < maybe orelse pathspecs.items.len and try commitsOf(allocator, io, &repo, &store, pathspecs.items[taken], &commits, &named)) taken += 1;
+    while (taken < maybe orelse pathspecs.items.len and try commitsOf(allocator, io, &repo, &store, pathspecs.items[taken], &commits, &named)) {
+        if (maybe == null) args_mod.onlyACommit(io, pathspecs.items[taken]);
+        taken += 1;
+    }
     if (cached and named > 1) args_mod.refuse(io, "zigit diff: '{s}' compares the index with one commit", .{"--cached"});
     const paths = pathspecs.items[taken..];
     for (paths) |*p| {
