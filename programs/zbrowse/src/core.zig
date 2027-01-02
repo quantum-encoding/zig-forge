@@ -73,4 +73,5 @@ test {
     _ = @import("script/hostile_tests.zig");
     _ = @import("layout/tests.zig");
     _ = @import("html/conformance_tests.zig");
+    _ = @import("reader.zig");
 }
