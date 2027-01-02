@@ -177,7 +177,8 @@ pub const FfiAgent = struct {
     }
 
     fn spawn(self: *FfiAgent, call: Call, json: []const u8) host.Error!void {
-        if (self.busy.load(.acquire)) return error.Busy;
+        // After its `done` a call only has to return; the join below waits for that.
+        if (self.busy.load(.acquire) and !self.saw_done.load(.acquire)) return error.Busy;
         if (self.worker) |w| w.join();
         self.worker = null;
         const z = self.gpa.dupeSentinel(u8, json, 0) catch return error.OutOfMemory;

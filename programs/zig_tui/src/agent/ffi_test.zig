@@ -14,7 +14,8 @@ const scenarios = @import("scenarios");
 const Callback = *const fn (?*anyopaque, [*:0]const u8) callconv(.c) void;
 
 /// What the stub plays: one entry per blocking call, lines separated by '\n'. A line
-/// `<hold>` blocks until cancel; `<steer>` emits a `steered` per queued steer.
+/// `<hold>` blocks until cancel; `<steer>` emits a `steered` per queued steer;
+/// `<linger>` returns from the call only after a while.
 var script: []const []const u8 = &.{};
 var next_call: usize = 0;
 var last_json: [512]u8 = undefined;
@@ -55,6 +56,10 @@ const Stub = struct {
                 self.emit("{\"type\":\"error\",\"message\":\"Cancelled.\"}");
                 self.emit("{\"type\":\"done\",\"reason\":\"error\"}");
                 return 4;
+            }
+            if (std.mem.eql(u8, line, "<linger>")) {
+                platform.sleepMs(200);
+                continue;
             }
             if (std.mem.eql(u8, line, "<steer>")) {
                 self.lock();
@@ -179,6 +184,23 @@ test "adapter: a recorded turn through worker thread, queue and wake pipe" {
     try std.testing.expectEqual(@as(u64, 25), app.usage.?.call.?.output_tokens);
     const last = app.transcript.entries.items[app.transcript.entries.items.len - 1];
     try std.testing.expectEqualStrings("4", last.text.items);
+}
+
+test "adapter: the next call waits for one that has sent its done but not returned" {
+    const turn = "{\"type\":\"session\",\"id\":\"s-1\",\"model\":\"m\"}\n{\"type\":\"text\",\"content\":\"Hi\"}\n{\"type\":\"done\",\"reason\":\"end_turn\"}\n<linger>";
+    script = &.{ turn, turn };
+    next_call = 0;
+    const agent = try FfiAgent.create(std.testing.allocator, "{}");
+    defer agent.destroy();
+    const h = agent.agentHost();
+    try h.startTurn(null, "one");
+    while (!agent.saw_done.load(.acquire)) platform.sleepMs(1);
+    try std.testing.expect(agent.busy.load(.acquire));
+    try h.startTurn("s-1", "two");
+    try std.testing.expectEqualStrings("{\"message\":\"two\",\"session_id\":\"s-1\"}", blk: {
+        while (!agent.saw_done.load(.acquire)) platform.sleepMs(1);
+        break :blk last_json[0..last_json_len];
+    });
 }
 
 test "adapter: steer folds in, cancel from another thread ends the held stream" {
