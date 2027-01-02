@@ -152,7 +152,8 @@ step("status", "-sb")
 # A name that is a commit's and a file's or folder's: asked back, but not where only a commit can stand
 for s in sides:
     for b in ("both", "onefile", "only"): s.run(["branch", b, "HEAD~1"], "git")
-write("repo/both/f", "1\n"); write("repo/onefile", "1\n"); write("repo/sub/only", "1\n")
+# Each with a content of its own: git shows a file that is like a deleted one as renamed, which zigit does not.
+write("repo/both/f", "in both\n"); write("repo/onefile", "one file\n"); write("repo/sub/only", "only\n")
 step("add", "both", "onefile", "sub"); step("commit", "-qm", "names twice"); write("repo/both/f", "2\n")
 
 
