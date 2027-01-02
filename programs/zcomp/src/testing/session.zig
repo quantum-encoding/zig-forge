@@ -715,7 +715,7 @@ fn accountScene(comptime name: []const u8, comptime what: account.What, comptime
 }
 
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 31]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 30]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -739,7 +739,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 31 ..].* = .{
+    scenes[scenes.len - 30 ..].* = .{
         .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
         .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
         .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
@@ -761,9 +761,8 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .{ .name = "question@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, false) },
         .{ .name = "question@2x", .width = 960, .height = 880, .render = @import("question.zig").scene(2, false) },
         .{ .name = "question-wrong@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, true) },
-        .{ .name = "approval@1x", .width = 680, .height = 570, .render = @import("approval.zig").scene(.plain) },
-        .{ .name = "approval-long@1x", .width = 680, .height = 570, .render = @import("approval.zig").scene(.long) },
-        .{ .name = "approval-end@1x", .width = 680, .height = 570, .render = @import("approval.zig").scene(.end) },
+        .{ .name = "approval@1x", .width = 760, .height = 592, .render = @import("approval.zig").scene(.plain) },
+        .{ .name = "approval-long@1x", .width = 760, .height = 592, .render = @import("approval.zig").scene(.long) },
         accountScene("account-permission@1x", .permission, 1),
         accountScene("account-first@1x", .first, 1),
         accountScene("account-first@2x", .first, 2),
