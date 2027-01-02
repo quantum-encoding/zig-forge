@@ -55,8 +55,10 @@ A rule is `TOOL` or `TOOL: ARGUMENT`, with `*` and `?`; deny wins. `--tools ro -
 lets a read-only run read that site. A rule that can name no tool ends the run with exit 2.
 
 The tools: `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `list_dir`, `run_command`, `outline` (what source
-code declares, by `zig_lens`), `todo_write` (the visible task list) and `web_page` (one page of the public web as text, by
-`zbrowse`'s HTML parser; never an address of this computer or its network).
+code declares, by `zig_lens`), `todo_write` (the visible task list), `web_page` (one page of the public web as text, by
+`zbrowse`'s HTML parser; never an address of this computer or its network) and, in the command line
+program with `--base-url`, `helper` (up to four read-only agents at once; their cost counts towards `--max-cost`).
+`--deny helper` turns helpers off.
 `run_command` takes `{"argv": [...]}` or `{"pipeline": [[...], [...]]}`, never a string, and runs no
 shell.
 

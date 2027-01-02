@@ -80,3 +80,18 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 - `run_command` runs a program of the working directory by its relative path. `zig run` and `make` could do so all along.
   It is never read-only, whatever its name.
 - A rule in a form that can match no tool (`web_page(https://…)`) is refused at the start: it protected nothing, silently.
+
+## Helper agents (2 Jan 2027)
+
+- `helper` runs one to four tasks at once, each in a `zig-agent` process of its own: the runtime is one thread per agent, and
+  a process can be stopped with everything it started. Only the final reply comes back.
+- A helper reads: tier `ro`, no session log, no `helper` tool, 40 turns, 15 minutes. It gets every deny rule of its caller and
+  no allow rule except those for `web_page`, which it may use wherever its caller's tier runs it.
+- What is left of the cost ceiling is shared out equally, and what the helpers spent is booked on the caller's session. The
+  ceiling is checked before a call, so each agent can pass its share by one call.
+- The caller holds the helper's standard input open. When that closes, the helper stops: cancelling and a killed caller both
+  end it (tried with `kill -9`).
+- The key goes to the helper in its environment, never on its command line.
+- Tried with `claude-opus-5-6`: three libraries compared by three helpers, $1.39 and 85 s. It found a real defect in
+  `zig_csv2json`. Helpers cost as much as doing the work; they save time and the caller's context.
+- A host of the C interface (`zigix_agent`) has no helpers: the tool needs the command line program.

@@ -142,6 +142,13 @@ pub const Agent = struct {
     }
 
     /// Queue operator text for the top of the next iteration. Blank is ignored.
+    /// Stop when `fd` closes or has something to read, as if `cancel` were called.
+    pub fn stopWith(a: *Agent, fd: os.fd_t) void {
+        if (a.wake[0] >= 0) os.close(a.wake[0]);
+        if (a.wake[1] >= 0) os.close(a.wake[1]);
+        a.wake = .{ fd, -1 };
+    }
+
     pub fn steer(a: *Agent, text: []const u8) void {
         if (std.mem.trim(u8, text, " \t\r\n").len == 0) return;
         const copy = a.gpa.dupe(u8, text) catch return;

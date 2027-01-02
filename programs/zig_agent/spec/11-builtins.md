@@ -676,7 +676,7 @@ launcher.
 | `web_fetch` | SSRF-guarded HTTP GET with text rendering. | Left out: network. |
 | `ask_user` | Asks the operator one question with 2–4 options (client-executed). | Left out: needs a client. |
 | `exit_plan_mode` | Plan-mode exit card (client-executed). | Left out. |
-| `spawn_agent` / `check_subagent` | Delegate to a subprocess subagent (client-executed). | Left out. |
+| `spawn_agent` / `check_subagent` | Delegate to a subprocess subagent (client-executed). | Left out; `helper` (DECISIONS) does this job another way. |
 | `report_to_parent` | Report to the launching session through `baton report`. | Left out: fleet-specific. |
 | multiplex `send_message`, `list_agents`, `open_agent`, `create_team`, `assign_agent` | Pane messaging (client-executed, host-registered). | Left out. |
 | `request_access` | Asks a person, through a Touch ID jail, for read access to one outside path. | Left out. |

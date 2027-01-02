@@ -241,8 +241,9 @@ fn secretNamed(up: []const u8) bool {
     return false;
 }
 
-/// The child environment: cleared, then rebuilt from the host snapshot.
-fn childEnv(ar: Allocator, c: *builtins.Context) ![*:null]const ?[*:0]const u8 {
+/// The child environment: cleared, then rebuilt from the host snapshot. `extra` is one more
+/// `NAME=value`, whatever its name.
+pub fn childEnv(ar: Allocator, c: *builtins.Context, extra: ?[]const u8) ![*:null]const ?[*:0]const u8 {
     var out: std.ArrayList(?[*:0]const u8) = .empty;
     var has_unbuffered = false;
     for (c.w.env) |kv| {
@@ -265,6 +266,7 @@ fn childEnv(ar: Allocator, c: *builtins.Context) ![*:null]const ?[*:0]const u8 {
         try out.append(ar, try std.fmt.allocPrintSentinel(ar, "{s}={s}", .{ kv[0], value }, 0));
     }
     if (!has_unbuffered) try out.append(ar, "PYTHONUNBUFFERED=1");
+    if (extra) |kv| try out.append(ar, try ar.dupeSentinel(u8, kv, 0));
     try out.append(ar, null);
     return @ptrCast(out.items.ptr);
 }
@@ -274,7 +276,7 @@ const Result = struct { status: i32, out: []const u8, timed_out: bool, cancelled
 fn runStages(ar: Allocator, c: *builtins.Context, ex: *const tools.Exec, binaries: []const []const u8, stages: []const []const []const u8, discard: bool, timeout_s: u64) !Result {
     const devnull = try os.openat(os.AT_FDCWD, "/dev/null", .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0);
     defer os.close(devnull);
-    const envp = try childEnv(ar, c);
+    const envp = try childEnv(ar, c, null);
     const cwd = try ar.dupeSentinel(u8, c.w.root, 0);
     const n = stages.len;
     var pids = try ar.alloc(os.pid_t, n);

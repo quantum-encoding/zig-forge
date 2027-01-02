@@ -21,6 +21,7 @@ pub const agent = @import("agent.zig");
 pub const workspace = @import("workspace.zig");
 pub const builtins = @import("builtins.zig");
 pub const exec = @import("exec.zig");
+pub const helpers = @import("helpers.zig");
 pub const webpage = @import("webpage.zig");
 pub const context = @import("context.zig");
 pub const adk = @import("adk.zig");

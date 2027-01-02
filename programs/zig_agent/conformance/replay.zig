@@ -833,7 +833,7 @@ const allowlist_tail = " — an operator extends the list with `extra_allow` und
 fn goldenText(ar: Allocator, scenario: []const u8, kind: enum { events, result, body }, s: []const u8) ![]const u8 {
     var t = s;
     // The list of tools for an unknown name has this runtime's own at its end.
-    if (std.mem.eql(u8, scenario, "tool_error")) t = try std.mem.replaceOwned(u8, ar, t, "glob, grep, list_dir.", "glob, grep, list_dir, " ++ own_tools[0] ++ ", " ++ own_tools[1] ++ ".");
+    if (std.mem.eql(u8, scenario, "tool_error")) t = try std.mem.replaceOwned(u8, ar, t, "glob, grep, list_dir.", "glob, grep, list_dir, " ++ own_tools[0] ++ ", " ++ own_tools[1] ++ ", " ++ own_tools[2] ++ ".");
     if (std.mem.eql(u8, scenario, "builtins_tour")) t = try std.mem.replaceOwned(u8, ar, t, allowlist_tail, "");
     if (std.mem.eql(u8, scenario, "quantum_plain_text")) {
         if (kind == .events) {
@@ -911,7 +911,7 @@ const own_options = [_]struct { tool: []const u8, option: []const u8, kind: []co
 
 /// Tools that the recorded runtime had not. All are offered, or none where the run names its tools;
 /// they are then left out.
-const own_tools = [_][]const u8{ "outline", "web_page" };
+const own_tools = [_][]const u8{ "outline", "web_page", "helper" };
 
 fn withoutOwnTools(list: []ToolEntry) ?[]const ToolEntry {
     if (list.len == 0) return list;
@@ -924,7 +924,8 @@ fn withoutOwnTools(list: []ToolEntry) ?[]const ToolEntry {
         list[n] = t;
         n += 1;
     }
-    return if (list.len == n or list.len - n == own_tools.len) list[0..n] else null;
+    // A host of the C interface has no helpers.
+    return if (list.len == n or list.len - n == own_tools.len or list.len - n == own_tools.len - 1) list[0..n] else null;
 }
 
 fn withoutOwn(ar: Allocator, tool: []const u8, schema: Value) !Value {
