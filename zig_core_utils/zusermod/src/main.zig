@@ -134,8 +134,9 @@ fn run(args: []const []const u8) u8 {
         if (std.mem.eql(u8, l, name)) {
             login = null;
         } else {
-            if (!accounts.isName(l)) core.die(3, "invalid user name '{s}'", .{l});
+            if (!accounts.isNewName(l)) core.die(3, "invalid user name '{s}': a-z, 0-9, - and _, with a letter or _ first, at most 32", .{l});
             if (c.find(&s, .passwd, l) != null or c.find(&s, .shadow, l) != null) core.die(9, "user '{s}' already exists", .{l});
+            c.noRules(&s, name);
         }
     }
     if (number) |u| if (u != old.uid) {

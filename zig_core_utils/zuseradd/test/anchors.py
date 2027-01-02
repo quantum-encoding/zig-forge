@@ -77,7 +77,7 @@ useradd -M -N -g users -G wheel,alice -c "Car Ol" -s /bin/zsh -d /srv/carol -u 1
 useradd -r svc
 useradd -r -g daemon svc2
 useradd -m -d /srv/deep/er/dan -g 998 dan
-useradd 9ab
+useradd n9ab
 useradd -b /srv -e 0 -f 0 base
 useradd -u 1000 -o twin
 useradd bob

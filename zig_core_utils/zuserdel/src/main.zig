@@ -24,7 +24,9 @@ const help =
     \\Files elsewhere stay, and belong to whoever gets the user's number next.
     \\
     \\Exit status: 0 all well, 1 the files cannot be changed, 2 usage, 6 no such user, 8 the
-    \\user has running processes, 12 the home directory is still there.
+    \\user has running processes, 12 the home directory is still there, 13 something is
+    \\mounted in it, 14 a rule of zsudo's or another (RUN_RULES in login.defs) names the user.
+    \\With 1 to 8, 13 and 14 nothing has changed.
     \\
 ;
 
@@ -70,6 +72,9 @@ fn run(args: []const []const u8) u8 {
     const uid = accounts.number(users.get(i, accounts.passwd.uid)) orelse core.die(1, "the entry for '{s}' has no number; please fix this first", .{name});
     const gid = accounts.number(users.get(i, accounts.passwd.gid));
     if (!force) if (c.inUse(&s, root != null, uid)) |pid| core.die(8, "user {s} is currently used by process {d}", .{ name, pid });
+
+    c.noRules(&s, name);
+    if (remove and accounts.isPath(home)) nothingMounted(s.path(trimmed(home)));
 
     users.remove(i);
     if (c.find(&s, .shadow, name)) |k| s.table(.shadow).remove(k);
@@ -168,6 +173,22 @@ fn removable(s: *c.Store, home: []const u8, uid: u32, force: bool) enum { yes, n
         return .no;
     }
     return .yes;
+}
+
+/// Leave if another file system, or another part of this one, is mounted somewhere below `home`: removing would stop there,
+/// with the user gone. It says where.
+fn nothingMounted(home: []const u8) void {
+    const st = sys.stat(home) catch return;
+    const all = core.fs.mounts() catch |e| core.dieErr(13, e, "cannot see what is mounted in {f}", .{core.qa(home)});
+    for (all) |m| {
+        // By what the folders are, as links can lead to a home.
+        var at: []const u8 = m.on;
+        while (std.mem.lastIndexOfScalar(u8, at, '/')) |cut| {
+            at = at[0..cut];
+            const x = sys.stat(if (at.len == 0) "/" else at) catch continue;
+            if (x.same(st)) core.die(13, "{f} is mounted in the home directory; unmount it first", .{core.qf(m.on)});
+        }
+    }
 }
 
 /// Without slashes at the end or twice in a row.

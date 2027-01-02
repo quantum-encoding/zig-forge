@@ -126,7 +126,7 @@ fn run(args: []const []const u8) u8 {
     if (own_group != null and user_group == true) core.usageErr(2, "options -U and -g conflict", .{});
     if (non_unique and wanted == null) core.usageErr(2, "-o flag is only allowed with the -u flag", .{});
     const name = p.operands.items[0];
-    if (!accounts.isName(name)) core.die(19, "invalid user name '{s}'", .{name});
+    if (!accounts.isNewName(name)) core.die(19, "invalid user name '{s}': a-z, 0-9, - and _, with a letter or _ first, at most 32", .{name});
 
     var s = c.store.open(c.enter(root, prefix));
     const setting = accounts.setting;
@@ -200,8 +200,8 @@ fn homeFirst(s: *c.Store, name: []const u8, dir: []const u8, skel: []const u8, o
     c.store.countSteps();
     const new = c.store.staged.begin(s, .make, name, dir) catch |e| core.dieErr(12, e, "cannot create {f}", .{core.qa(dir)}) orelse
         core.die(3, "invalid home directory '{s}'", .{dir});
-    // `makeHome` puts the prefix before it again.
-    if (!c.makeHome(s, new[s.prefix.len..], skel, own)) core.exit(12);
+    // `newHome` puts the prefix before it again.
+    if (!c.newHome(s, new[s.prefix.len..], skel, own)) core.exit(12);
     sys.syncAll();
 }
 
