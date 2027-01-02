@@ -50,6 +50,8 @@ the bottom; this file foregrounds the v1.0-track polish work.
 
 ### Added
 
+- `diff NAME` and `reset NAME` ask, as git does, if NAME is a commit's and a file's as well:
+  `NAME --` is the commit, `-- NAME` the file. `checkout` goes to the branch, as git's.
 - `diff COMMIT`, `diff COMMIT COMMIT`, `diff A..B`, and folders as paths. `HEAD~2`, `v1^`, tags and
   remotes' branches as names of commits, for `diff`, `checkout`, `reset` and `branch`.
 

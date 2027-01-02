@@ -149,6 +149,27 @@ for s in sides:
     s.run(["update-ref", "refs/remotes/origin/main", "HEAD~2"], "git")
     for k, v in (("remote.origin.url", "x"), ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"), ("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main")): s.run(["config", k, v])
 step("status", "-sb")
+# A name that is a commit's and a file's or folder's: asked back, but not where only a commit can stand
+for s in sides:
+    for b in ("both", "onefile", "only"): s.run(["branch", b, "HEAD~1"], "git")
+# Each with a content of its own: git shows a file that is like a deleted one as renamed, which zigit does not.
+write("repo/both/f", "in both\n"); write("repo/onefile", "one file\n"); write("repo/sub/only", "only\n")
+step("add", "both", "onefile", "sub"); step("commit", "-qm", "names twice"); write("repo/both/f", "2\n")
+
+
+def asked(*args, cwd=""):
+    """What is said of it, too."""
+    r = [subprocess.run([s.program, *args], cwd=os.path.join(s.dir, cwd), env=s.env, capture_output=True) for s in sides]
+    same(f"{' '.join(args)} in /{cwd}", (r[0].returncode, r[0].stdout, r[0].stderr.replace(b"'git ", b"'zigit ")), (r[1].returncode, r[1].stdout, r[1].stderr))
+
+
+for a in (["both"], ["onefile"], ["HEAD", "both"], ["both", "HEAD"], ["--cached", "both"]): asked("diff", *a)
+for a in (["both"], ["--soft", "onefile"], ["--hard", "both"]): asked("reset", *a)
+asked("diff", "only", cwd="sub"); asked("reset", "only", cwd="sub")
+for a in (["only"], ["both", "--"], ["--", "both"], ["HEAD", "--", "both"], ["HEAD..both"], ["HEAD", "both/f"]): step("diff", *a)
+step("checkout", "onefile", output=False); step("checkout", "main", "--", output=False)
+step("checkout", "both", "--", output=False); step("switch", "main", output=False)
+step("reset", "--soft", "both", "--", output=False); step("reset", "onefile", "--", output=False)
 print(f"{passed} the same, {failed} different")
 work.done()
 sys.exit(failed != 0)

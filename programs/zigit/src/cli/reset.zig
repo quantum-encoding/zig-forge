@@ -1,4 +1,4 @@
-// `zigit reset [--soft|--mixed|--hard] [TARGET]`
+// `zigit reset [--soft|--mixed|--hard] [TARGET [--]]`
 //
 // TARGET defaults to HEAD's current commit (so a bare `zigit reset`
 // re-syncs the index with HEAD without touching the work tree —
@@ -31,6 +31,7 @@ const Io = std.Io;
 const File = Io.File;
 const Dir = Io.Dir;
 const zigit = @import("zigit");
+const args_mod = @import("args.zig");
 
 const Mode = enum { soft, mixed, hard };
 
@@ -38,7 +39,9 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
     var mode: Mode = .mixed;
     var target_arg: ?[]const u8 = null;
 
-    for (args) |a| {
+    // `TARGET --`: what stands before it is a commit, whatever files there are.
+    const told = args.len > 0 and std.mem.eql(u8, args[args.len - 1], "--");
+    for (args[0 .. args.len - @intFromBool(told)]) |a| {
         if (std.mem.eql(u8, a, "--soft")) {
             mode = .soft;
         } else if (std.mem.eql(u8, a, "--mixed")) {
@@ -59,9 +62,11 @@ pub fn run(allocator: std.mem.Allocator, io: Io, environ: std.process.Environ, a
     var store = repo.looseStore();
 
     // Resolve target.
-    const target_oid: zigit.Oid = if (target_arg) |t|
-        try zigit.revision.resolve(allocator, io, repo.git_dir, &store, t)
-    else
+    const target_oid: zigit.Oid = if (target_arg) |t| named: {
+        const oid = try zigit.revision.resolve(allocator, io, repo.git_dir, &store, t);
+        if (!told) args_mod.onlyACommit(io, t);
+        break :named oid;
+    } else
         (try zigit.refs.tryResolve(allocator, io, repo.git_dir, zigit.refs.head_path)) orelse return error.UnbornHead;
 
     // Find the branch ref HEAD points at — that's what we move.

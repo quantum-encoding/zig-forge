@@ -1,4 +1,4 @@
-// `zigit checkout TARGET`
+// `zigit checkout TARGET [--]`
 //
 // Two modes:
 //   * TARGET is an existing branch name → equivalent to `switch TARGET`
@@ -6,6 +6,8 @@
 //   * TARGET names a commit another way (revision.zig) → DETACHED HEAD
 //     checkout: as `switch`, but the raw 40-char hex goes into HEAD
 //     instead of a symbolic ref.
+//
+// TARGET is taken for a commit even if there is a file of that name, as git does.
 //
 // We don't yet support `checkout <file>` (restore-from-index) — use
 // `zigit restore <file>` instead. Bundling them is a follow-up.
@@ -20,7 +22,7 @@ const switch_cli = @import("switch.zig");
 const heads_dir = "refs/heads";
 
 pub fn run(allocator: std.mem.Allocator, io: Io, args: []const []const u8) !void {
-    if (args.len != 1) return error.UsageExpectsOneArgument;
+    if (args.len != 1 and !(args.len == 2 and std.mem.eql(u8, args[1], "--"))) return error.UsageExpectsOneArgument;
     const target = args[0];
 
     var repo = try zigit.Repository.discover(allocator, io);
