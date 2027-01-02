@@ -1,4 +1,7 @@
-// `zigit commit -m <message>`
+// `zigit commit [-a] [-m <message>]... [--allow-empty] [-q]`
+//
+// -a stages every tracked file that differs, and every deletion, first. Each -m is a
+// paragraph of the message.
 //
 // While a merge waits to be finished, the commit gets its other
 // parents too, and -m can be left out: the merge has left a message.
@@ -17,11 +20,11 @@
 //
 // Identity resolution order, mirroring git's:
 //   GIT_{AUTHOR,COMMITTER}_{NAME,EMAIL,DATE}  (env)
-//   .git/config user.{name,email}             (repo config)
+//   user.{name,email} of .git/config, then of ~/.gitconfig
 //   "zigit" / "zigit@local"                   (last-resort default)
 //
-// Refuses to commit if the index has no entries — matches real git's
-// "nothing to commit" behaviour for the first commit.
+// Refuses to commit what HEAD has already, unless --allow-empty is given, and shows the
+// status instead, as git does.
 //
 // We always emit "+0000" tz; correct local-tz handling is deferred
 // to whenever we link the libc detour for `strftime`.
@@ -30,6 +33,9 @@ const std = @import("std");
 const Io = std.Io;
 const File = Io.File;
 const zigit = @import("zigit");
+const args_mod = @import("args.zig");
+const add_cmd = @import("add.zig");
+const status_cmd = @import("status.zig");
 
 pub fn run(
     allocator: std.mem.Allocator,
@@ -37,17 +43,48 @@ pub fn run(
     environ: std.process.Environ,
     args: []const []const u8,
 ) !void {
-    var message: ?[]const u8 = null;
+    var message: ?[]u8 = null;
+    defer if (message) |m| allocator.free(m);
+    var all = false;
+    var allow_empty = false;
+    var quiet = false;
 
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "-m") or std.mem.eql(u8, a, "--message")) {
+        if (std.mem.eql(u8, a, "--message")) {
             i += 1;
             if (i >= args.len) return error.MissingMessageArg;
-            message = args[i];
+            try addParagraph(allocator, &message, args[i]);
+        } else if (std.mem.startsWith(u8, a, "--message=")) {
+            try addParagraph(allocator, &message, a["--message=".len..]);
+        } else if (std.mem.eql(u8, a, "--all")) {
+            all = true;
+        } else if (std.mem.eql(u8, a, "--allow-empty")) {
+            allow_empty = true;
+        } else if (std.mem.eql(u8, a, "--quiet")) {
+            quiet = true;
+        } else if (a.len > 1 and a[0] == '-' and a[1] != '-') {
+            // Short options can be in one word, and what follows an m is the message.
+            for (a[1..], 1..) |ch, k| switch (ch) {
+                'a' => all = true,
+                'q' => quiet = true,
+                'm' => {
+                    if (k + 1 < a.len) {
+                        try addParagraph(allocator, &message, a[k + 1 ..]);
+                    } else {
+                        i += 1;
+                        if (i >= args.len) return error.MissingMessageArg;
+                        try addParagraph(allocator, &message, args[i]);
+                    }
+                    break;
+                },
+                else => args_mod.refuse(io, "zigit commit: option '-{c}' is not supported", .{ch}),
+            };
+        } else if (a.len > 0 and a[0] == '-') {
+            args_mod.refuse(io, "zigit commit: option '{s}' is not supported", .{a});
         } else {
-            return error.UnknownArgument;
+            args_mod.refuse(io, "zigit commit: '{s}': paths are not supported; stage them with `zigit add` first", .{a});
         }
     }
     var repo = try zigit.Repository.discover(allocator, io);
@@ -82,13 +119,21 @@ pub fn run(
         try File.stderr().writeStreamingAll(io, "Fix them up in the work tree, and then `zigit add` each.\n");
         return error.Unmerged;
     }
-    // A merge may leave no files at all.
-    if (index.entries.items.len == 0 and merged.len == 0) return error.NothingToCommit;
-
+    if (all) {
+        try add_cmd.stageTracked(allocator, io, &repo, &store, &index);
+        try index.save(io, repo.git_dir);
+    }
     const tree_oid = try writeTreeFromIndex(allocator, &store, &index);
+    if (merged.len == 0 and !allow_empty) {
+        const old = if (parent_oid) |p| try treeOf(allocator, &store, p) else null;
+        if (if (old) |o| o.eql(tree_oid) else index.entries.items.len == 0) {
+            try status_cmd.run(allocator, io, &.{});
+            return error.NothingToCommit;
+        }
+    }
 
     // 4. Identity + commit object.
-    var cfg = try zigit.config.load(allocator, io, repo.git_dir);
+    var cfg = try zigit.config.loadWithGlobal(allocator, io, environ, repo.git_dir);
     defer cfg.deinit();
 
     const author_name = try resolveString(allocator, environ, &cfg, "GIT_AUTHOR_NAME", "user.name", "zigit");
@@ -153,6 +198,7 @@ pub fn run(
     }
 
     // 6. Summary.
+    if (quiet) return;
     var commit_hex: [40]u8 = undefined;
     commit_oid.toHex(&commit_hex);
     const branch_short = if (std.mem.startsWith(u8, branch_ref_name, "refs/heads/"))
@@ -174,6 +220,24 @@ pub fn run(
             .{ branch_short, commit_hex[0..7], subject },
         );
     try File.stdout().writeStreamingAll(io, line);
+}
+
+fn addParagraph(allocator: std.mem.Allocator, message: *?[]u8, text: []const u8) !void {
+    const old = message.* orelse {
+        message.* = try allocator.dupe(u8, text);
+        return;
+    };
+    message.* = try std.mem.concat(allocator, u8, &.{ std.mem.trimEnd(u8, old, "\n"), "\n\n", text });
+    allocator.free(old);
+}
+
+fn treeOf(allocator: std.mem.Allocator, store: *zigit.LooseStore, commit: zigit.Oid) !zigit.Oid {
+    var loaded = try store.read(allocator, commit);
+    defer loaded.deinit(allocator);
+    if (loaded.kind != .commit) return error.HeadNotACommit;
+    var parsed = try zigit.object.commit.parse(allocator, loaded.payload);
+    defer parsed.deinit(allocator);
+    return parsed.tree_oid;
 }
 
 /// Same recursive bucket-by-component algorithm as `cli/write_tree.zig`,

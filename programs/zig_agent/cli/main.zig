@@ -474,7 +474,7 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
                     log_reason = why;
                 },
                 .park => |why| {
-                    parked = .{ .st = st, .reason = why, .destructive = verdict == .needs_approval };
+                    parked = .{ .st = st, .reason = why, .destructive = verdict == .needs_approval and !za.guard.isHistory(verdict.needs_approval) };
                     break;
                 },
             }

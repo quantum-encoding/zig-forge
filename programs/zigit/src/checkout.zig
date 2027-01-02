@@ -74,6 +74,19 @@ pub fn look(arena: Allocator, io: Io, root: Dir, path: []const u8) !OnDisk {
     return .{ .file = .{ .slot = .{ .mode = mode, .oid = computeOid(.blob, bytes) }, .bytes = bytes, .stat = st } };
 }
 
+/// Whether the executable bit means something in this repository (`core.filemode`).
+pub fn execBit(gpa: Allocator, io: Io, git_dir: Dir) !bool {
+    var cfg = try @import("config.zig").load(gpa, io, git_dir);
+    defer cfg.deinit();
+    return !std.ascii.eqlIgnoreCase(cfg.get("core.filemode") orelse "true", "false");
+}
+
+/// The mode that a file has for git: where the executable bit means nothing, the tracked one.
+pub fn modeOnDisk(mode: u32, tracked: u32, exec_bit: bool) u32 {
+    const plain = mode != mode_link and (tracked == mode_file or tracked == mode_exec);
+    return if (plain and !exec_bit) tracked else mode;
+}
+
 fn parentsAreDirs(io: Io, root: Dir, path: []const u8) !bool {
     return (try notADir(io, root, path)) == null;
 }

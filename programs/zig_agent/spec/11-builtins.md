@@ -240,7 +240,9 @@ Input: `pattern` (required, non-blank), `path` (optional directory, default the 
 Input: `pattern` (required, non-empty), `path` (optional file or directory), `ignore_case`
 (boolean, default false). Auto.
 
-- The search is for a **literal substring**, not a regex. With `ignore_case`, both sides are
+- The search is for a **literal substring**; with `regex` true it is for a regular expression in RE2's syntax, line by
+  line, and a pattern that does not compile is an error. The recorded runtime has no `regex`.
+  For text, with `ignore_case`, both sides are
   Unicode-lowercased.
 - An explicit file `path` is resolved as a read (§1.3), so posture files are refused there. Over
   the load bound, or not UTF-8, is an **error** for an explicit file
@@ -263,7 +265,7 @@ Input: `pattern` (required, non-empty), `path` (optional file or directory), `ig
 
   ```text
   A: " — but <n> file(s) were SKIPPED and never searched (binary, unreadable, or over the 4194304-byte load bound), so this is not proof of absence. Use run_command (`grep -rn <pattern>`) to search them."
-  B: " Note: this grep is LITERAL — it has no regex, so `<m>` was searched for as ordinary text and the whole pattern was matched as one string. Search one term at a time."
+  B: " Note: this search was LITERAL, so `<m>` was searched for as ordinary text. Set regex to true to search by regular expression."
   ```
 - `for_client`: `{"pattern","path","matches","returned"}`; the no-match case also carries
   `"skipped"`.
@@ -345,7 +347,11 @@ below or on the operator's `[agent.exec] extra_allow`. That list is read from th
 config only, never a project's. Its entries are basenames, or absolute paths that admit exactly
 that file.
 
-Default allowlist, verbatim (51 names):
+Besides the names below, `zig`, `zmake` and `zigit` are allowed. `git` and `make` are looked up as `zigit` and `zmake`
+where PATH has neither under its usual name (Zigix). The guard and deny rules treat a Zigix program's two names as one
+(`rm` and `zrm`, `git` and `zigit`); an allow rule is for the name it gives.
+
+Default allowlist of the recorded runtime, verbatim (51 names):
 `ls cat head tail wc file stat du df echo pwd uname grep rg find fd mkdir cp mv trash touch chmod sed awk diff patch sort uniq tr cut paste tee curl jq git make cmake cargo rustc go swift xcodebuild xcrun npm npx yarn pnpm python3 python node brew`
 
 Not on it: `rm`, `sh`, `bash`, `env`, `sleep`, `true`, `false`, `seq`, `xargs`, `which`, `cd`,
@@ -494,7 +500,7 @@ The card line is `Run: <canonical command>`:
 - stages are joined with ` | `, ` && `, ` || ` or ` ; `;
 - a lifted redirect is shown at the end.
 
-The guard's verdict prefixes the line with `⛔ BLOCKED — <why>: ` or `⚠️ DESTRUCTIVE — <why>: `. An
+The guard's verdict prefixes the line with `⛔ BLOCKED — <why>: ` or `⚠️ DESTRUCTIVE — <why>: ` (`✋ ASKS FIRST — <why>: ` for git's history). An
 interpreter running a script gives `` Run (executes the code in `<f>` — not shown on this line): … ``.
 An `output_file` adds a second line, `→ writes its output to <f> (created or overwritten)`. The
 background tool uses the prefix `background`.

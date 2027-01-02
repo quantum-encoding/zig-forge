@@ -10,6 +10,7 @@ pub const access = @import("access.zig");
 pub const chrome = @import("chrome.zig");
 pub const arrange = @import("arrange.zig");
 pub const background = @import("background.zig");
+pub const mark = @import("mark/root.zig");
 
 pub const Compositor = compositor.Compositor;
 pub const Client = compositor.Client;
@@ -29,4 +30,5 @@ test {
     _ = chrome;
     _ = arrange;
     _ = background;
+    _ = mark;
 }

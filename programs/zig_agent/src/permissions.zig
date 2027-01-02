@@ -109,6 +109,14 @@ fn stageSpellings(arena: Allocator, stage: []const []const u8, for_deny: bool) !
         try bs.append(arena, b);
         try bs.appendSlice(arena, stage[1..]);
         try out.append(arena, try std.mem.join(arena, " ", bs.items));
+        // A program of Zigix has two names, and a rule against one is against both.
+        const plain = guard.plainName(b);
+        bs.items[0] = plain;
+        try out.append(arena, try std.mem.join(arena, " ", bs.items));
+        bs.items[0] = for (guard.zigix_names) |n| {
+            if (std.mem.eql(u8, n[0], plain)) break n[1];
+        } else try std.fmt.allocPrint(arena, "z{s}", .{plain});
+        try out.append(arena, try std.mem.join(arena, " ", bs.items));
     }
     return out.toOwnedSlice(arena);
 }
@@ -249,7 +257,7 @@ pub fn matrix(arena: Allocator, tier: Tier, park: bool, rule: Decision, s: Stage
         if (tier == .ro) break :blk .{ .reject = "auto-rejected: read-only run — command is not classified read-only (rerun with --tools rw or yolo for writes)" };
         break :blk switch (s.verdict) {
             .allow => .confirm,
-            .needs_approval => |w| .{ .reject = try std.fmt.allocPrint(arena, "auto-rejected: destructive tier needs a fresh human approval ({s}) — run it interactively", .{w}) },
+            .needs_approval => |w| if (guard.isHistory(w)) .{ .reject = try std.fmt.allocPrint(arena, "auto-rejected: {s}, which needs a person's approval — leave it to them", .{w}) } else .{ .reject = try std.fmt.allocPrint(arena, "auto-rejected: destructive tier needs a fresh human approval ({s}) — run it interactively", .{w}) },
             .deny => |w| .{ .reject = try std.fmt.allocPrint(arena, "auto-rejected: catastrophic tier ({s})", .{w}) },
         };
     };
@@ -338,7 +346,7 @@ pub fn shellCard(arena: Allocator, consent: []const u8, verdict: guard.Verdict, 
     var out: std.ArrayList(u8) = .empty;
     switch (verdict) {
         .deny => |w| try out.print(arena, "⛔ BLOCKED — {s}: {s}", .{ w, consent }),
-        .needs_approval => |w| try out.print(arena, "⚠️ DESTRUCTIVE — {s}: {s}", .{ w, consent }),
+        .needs_approval => |w| try out.print(arena, "{s} — {s}: {s}", .{ if (guard.isHistory(w)) "✋ ASKS FIRST" else "⚠️ DESTRUCTIVE", w, consent }),
         .allow => if (scripts.len > 0) {
             try out.appendSlice(arena, "Run (executes the code in ");
             for (scripts, 0..) |s, i| {
@@ -369,4 +377,36 @@ test "glob and rule precedence" {
     try std.testing.expectEqualStrings("echo hello | tr a-z A-Z", try display(a, &st));
     const py = [_][]const []const u8{&.{ "python3", "-c", "print(1)" }};
     try std.testing.expectEqualStrings("python3 -c 'print(1)'", try display(a, &py));
+}
+
+test "a deny rule is against both names of a program of Zigix, an allow rule for the one it has" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const ask = struct {
+        fn f(al: Allocator, rules: Rules, argv: []const []const u8) !Decision {
+            return decide(al, rules, "run_command", .{ .kind = .shell, .value = try std.mem.join(al, " ", argv), .stages = &.{argv} });
+        }
+    }.f;
+    for ([_][3][]const u8{ .{ "git push*", "zigit", "push" }, .{ "zigit push*", "git", "push" }, .{ "zmake *", "make", "all" }, .{ "curl *", "/bin/zcurl", "x" }, .{ "zcurl *", "curl", "x" } }) |c| {
+        const rule = Rule{ .raw = "r", .tool_glob = "run_command", .arg_glob = c[0], .source = "test" };
+        try std.testing.expect((try ask(a, .{ .deny = &.{rule} }, c[1..])) == .deny);
+        try std.testing.expect((try ask(a, .{ .allow = &.{rule} }, c[1..])) == .none);
+    }
+}
+
+test "a commit waits for a person, and a rule can let it through" {
+    var ar = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const argv: []const []const u8 = &.{ "zigit", "commit", "-m", "x" };
+    const verdict = try guard.evaluate(a, &.{argv}, "x", null, guard.defaults);
+    const card: Staged = .{ .tool = "run_command", .is_shell = true, .verdict = verdict };
+    try std.testing.expect((try matrix(a, .rw, true, .none, card)) == .park);
+    try std.testing.expect((try matrix(a, .ro, true, .none, card)) == .park);
+    try std.testing.expectEqualStrings("auto-rejected: git commit records changes in the history, which needs a person's approval — leave it to them", (try matrix(a, .rw, false, .none, card)).reject);
+    const rule = Rule.parse("run_command: zigit commit *", "test").?;
+    const ruled = try decide(a, .{ .allow = &.{rule} }, "run_command", .{ .kind = .shell, .value = "zigit commit -m x", .stages = &.{argv} });
+    try std.testing.expect((try matrix(a, .rw, true, ruled, card)) == .confirm);
+    try std.testing.expectEqualStrings("✋ ASKS FIRST — git commit records changes in the history: zigit commit -m x", try shellCard(a, "zigit commit -m x", verdict, &.{}, null));
 }

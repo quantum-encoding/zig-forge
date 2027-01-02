@@ -54,7 +54,8 @@ to ship instead of 179.
 | Command | Coverage |
 |---|---|
 | `add FILE...` | Wraps `update-index --add`. |
-| `commit -m MSG` | Identity falls back env → `.git/config` `[user]` → `"zigit"`. Writes reflog. |
+| `commit [-a] -m MSG` | Identity falls back env → `.git/config` `[user]` → `~/.gitconfig` → `"zigit"`. Writes reflog. |
+| `config [--global] KEY [VALUE]` | Also `--get`, `--unset`, `--list`. No `include`, no `/etc/gitconfig`. |
 | `log [-n N]` | First-parent walk from HEAD. |
 | `status [-s\|--porcelain]` | Three-way diff (HEAD vs index, index vs workdir, untracked). `--porcelain` matches git byte-for-byte. |
 | `diff [--cached] [PATHSPEC...]` | Myers + unified diff. Output byte-identical to `git diff` for the covered cases. |

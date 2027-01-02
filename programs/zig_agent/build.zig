@@ -36,6 +36,7 @@ pub fn build(b: *std.Build) void {
     agent.addImport("http_sentinel", hs);
     agent.addImport("zig_inflate", inflate);
     agent.addImport("agent_os", os_mod);
+    agent.addImport("zig_regex", b.createModule(.{ .root_source_file = b.path("../zig_regex/src/root.zig"), .target = target, .optimize = optimize }));
 
     // C ABI: libzig_agent.a + include/zig_agent.h.
     const ffi_mod = b.createModule(.{

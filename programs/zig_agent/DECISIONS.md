@@ -45,3 +45,25 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
   The pre-flight estimate uses the short rates.
 - The C ABI reads no environment. A host that wants key lookup, the built-in tools' `PATH` or the
   home directory passes `env` in the config.
+
+## Zigix's programs, and search by pattern (1 Jan 2027)
+
+- `grep` takes `regex`, by `zig_regex`: linear time, so a model's pattern cannot hang the turn. Text stays the default.
+  The recordings are not edited: `conformance/replay.zig` lists the option as this runtime's own and compares the rest.
+- `zig`, `zmake` and `zigit` are on the allowlist. They are confirm-class like `cargo` and `make`: a build runs the
+  project's code.
+- A program with two names has one set of rules, or `zrm` and `zigit push --force` would be ways around those of `rm`
+  and `git`. Allow rules are not widened.
+- Seen on Zigix (x86_64, QEMU with KVM, 1 Jan 2027): all seven tools, and an edit, `zig build test`, commit round trip.
+  Zigix has no `file`.
+
+## Git (1 Jan 2027)
+
+- There is no git tool: `run_command` has git, and the guard knows what each subcommand does. Status, log and diff run
+  without a question at every tier that runs commands.
+- `commit`, `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `am` and `push` wait for a person at `ro` and `rw`, and
+  are refused where there is none. An operator's allow rule (`run_command: git commit *`) or the tier `yolo` lets them
+  through. The rule is the builtin `git-history`, which is not in the floor: a host that sets its own list drops it.
+- `git config KEY VALUE` is held to the same list of harmless settings as `git -c KEY=VALUE`: others, such as
+  `core.hooksPath` or an alias, can make a later git start a program.
+- This is a question to the operator, not a wall: a build script or a program that the agent runs can call git itself.

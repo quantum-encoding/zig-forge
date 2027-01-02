@@ -39,6 +39,7 @@ const prune_cmd = @import("cli/prune.zig");
 const blame_cmd = @import("cli/blame.zig");
 const fetch_cmd = @import("cli/fetch.zig");
 const pull_cmd = @import("cli/pull.zig");
+const config_cmd = @import("cli/config.zig");
 
 const usage =
     \\zigit — git in zig
@@ -56,10 +57,11 @@ const usage =
     \\
     \\Porcelain:
     \\  add <file>...                                 Stage files (wraps update-index --add)
-    \\  commit [-m <message>]                         Snapshot index, advance HEAD's branch, finish a merge
-    \\  log [-n N]                                    Walk first-parent chain from HEAD
-    \\  status [-s|--porcelain]                       Show staged / unstaged / untracked changes
-    \\  diff [--cached] [pathspec...]                 Unified diff: workdir vs index, or index vs HEAD
+    \\  commit [-a] [-m <message>]... [--allow-empty] Snapshot index (-a: every tracked file), advance HEAD's branch, finish a merge
+    \\  config [--global] KEY [VALUE]                 Print or set a setting (also --unset KEY, --list)
+    \\  log [-n N] [--oneline]                        Walk first-parent chain from HEAD
+    \\  status [-s] [-b]                              Show staged / unstaged / untracked changes
+    \\  diff [--cached] [HEAD] [path...]              Unified diff: workdir vs index or HEAD, or index vs HEAD
     \\  branch [-d|-D] [NAME [START]]                 List, create, or delete branches
     \\  switch [-c] NAME                              Move HEAD to branch, update workdir + index
     \\  checkout TARGET                               Branch name → switch; commit oid → detached HEAD
@@ -124,18 +126,17 @@ pub fn main(init: std.process.Init) !void {
         };
     } else if (std.mem.eql(u8, cmd, "commit")) {
         commit_cmd.run(allocator, io, environ, rest) catch |err| switch (err) {
-            error.Unmerged => std.process.exit(1),
+            error.Unmerged, error.NothingToCommit => std.process.exit(1),
             else => return err,
         };
+    } else if (std.mem.eql(u8, cmd, "config")) {
+        try config_cmd.run(allocator, io, environ, rest);
     } else if (std.mem.eql(u8, cmd, "log")) {
         try log_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "status")) {
         try status_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "diff")) {
-        diff_cmd.run(allocator, io, rest) catch |err| switch (err) {
-            error.PathspecNotFound => std.process.exit(1),
-            else => return err,
-        };
+        try diff_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "branch")) {
         try branch_cmd.run(allocator, io, rest);
     } else if (std.mem.eql(u8, cmd, "switch")) {

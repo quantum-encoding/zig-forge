@@ -255,6 +255,7 @@ pub const Setup = struct {
     theme: []const u8 = "",
     /// One colour in place of the theme's light, for pictures that are small to keep.
     plain: bool = false,
+    mark: zcomp.compositor.Options.Show = .none,
 };
 
 /// `theme` with the ground that there is without memory for the light.
@@ -332,7 +333,7 @@ pub const World = struct {
         var theme = if (zui.theme.named(s.theme)) |t| try zcomp.Theme.of(alloc, t) else try zcomp.Theme.zinc(alloc);
         if (s.plain) theme = plain(theme);
         theme.scale = s.scale;
-        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .theme_name = s.theme, .limits = s.limits, .kiosk = s.kiosk });
+        w.comp = try zcomp.Compositor.init(alloc, w.plat.platform(), s.backend orelse w.mem.backend(), .{ .session_uid = uid, .theme = theme, .theme_name = s.theme, .limits = s.limits, .kiosk = s.kiosk, .mark = s.mark });
     }
 
     pub fn deinit(w: *World) void {
