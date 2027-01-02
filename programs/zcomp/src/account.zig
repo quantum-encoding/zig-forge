@@ -25,12 +25,8 @@ const caps_note = @import("login.zig").caps_note;
 pub fn nameProblem(s: []const u8) ?[]const u8 {
     if (s.len == 0) return "Choose a user name.";
     if (s.len > max_name) return "At most 32 characters.";
-    if (s[0] == '-') return "It cannot begin with a hyphen.";
-    for (s, 0..) |c, i| {
-        const end = c == '$' and i > 0 and i == s.len - 1;
-        if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '.' and c != '-' and !end) return "Only a-z, A-Z, 0-9, dot, hyphen and _";
-    }
-    return if (accounts.isName(s)) null else "It needs at least one letter.";
+    for (s) |c| if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '_' and c != '-') return "Only a-z, 0-9, hyphen and _";
+    return if (accounts.isNewName(s)) null else "It has to begin with a-z or _";
 }
 
 pub fn fullNameProblem(s: []const u8) ?[]const u8 {
