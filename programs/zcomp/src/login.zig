@@ -11,6 +11,8 @@ const sym = zui.event.sym;
 pub const Question = @import("question.zig").Question;
 pub const question = @import("question.zig");
 pub const account = @import("account.zig");
+pub const Approval = @import("approval.zig").Approval;
+pub const ApprovalCommand = @import("approval.zig").Command;
 
 /// For any field that takes a password (`TextField.setNote`).
 pub const caps_note = "Caps Lock is on";

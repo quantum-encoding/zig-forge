@@ -13,4 +13,5 @@ test {
     _ = @import("testing/mark.zig");
     _ = @import("testing/question.zig");
     _ = @import("testing/account.zig");
+    _ = @import("testing/approval.zig");
 }
