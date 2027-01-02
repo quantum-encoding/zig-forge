@@ -238,10 +238,16 @@ fn checkDelimited(sample: []const []const u8, delimiter: u8) bool {
 fn countDelimiters(line: []const u8, delimiter: u8) usize {
     var count: usize = 0;
     var in_quote = false;
-    for (line) |c| {
-        if (c == '"') {
-            in_quote = !in_quote;
-        } else if (c == delimiter and !in_quote) {
+    var i: usize = 0;
+    while (i < line.len) : (i += 1) {
+        if (line[i] == '"') {
+            // As in `splitIntoRecords`: only the first byte of a field opens a quote.
+            if (!in_quote) {
+                in_quote = i == 0 or line[i - 1] == delimiter;
+            } else if (i + 1 < line.len and line[i + 1] == '"') {
+                i += 1;
+            } else in_quote = false;
+        } else if (line[i] == delimiter and !in_quote) {
             count += 1;
         }
     }
@@ -423,15 +429,13 @@ pub fn splitIntoLines(allocator: std.mem.Allocator, data: []const u8) ![]const [
 
 /// Split raw CSV/TSV bytes into logical records, honoring RFC 4180 §2.6: a
 /// newline inside a quoted field does NOT terminate the record. Quote state is
-/// tracked across physical line breaks — a `""` escape toggles the state twice
-/// (so it stays inside the quote), which is exactly what we want for boundary
-/// detection. The record terminator is an unquoted `\n`; a single `\r`
+/// tracked across physical line breaks. The record terminator is an unquoted `\n`; a single `\r`
 /// immediately preceding it (CRLF) is stripped, matching `splitIntoLines`,
 /// while any `\r`/`\n` INSIDE a quoted field is preserved verbatim for the JSON
 /// escaper to encode. This is the quote-aware front-end `parseCsv` should be
 /// fed (instead of `splitIntoLines`) so multi-line spreadsheet cells parse
 /// correctly rather than erroring as `UnclosedQuote`.
-pub fn splitIntoRecords(allocator: std.mem.Allocator, data: []const u8) ![]const []const u8 {
+pub fn splitIntoRecords(allocator: std.mem.Allocator, data: []const u8, delimiter: u8) ![]const []const u8 {
     var records: std.ArrayListUnmanaged([]const u8) = .empty;
 
     var in_quote = false;
@@ -440,7 +444,13 @@ pub fn splitIntoRecords(allocator: std.mem.Allocator, data: []const u8) ![]const
     while (i < data.len) : (i += 1) {
         const c = data[i];
         if (c == '"') {
-            in_quote = !in_quote;
+            // Only the first byte of a field opens a quote, as in `splitCsvLine`: 5" in the
+            // middle of one is an inch mark, and must not join the lines after it.
+            if (!in_quote) {
+                in_quote = i == start or data[i - 1] == delimiter;
+            } else if (i + 1 < data.len and data[i + 1] == '"') {
+                i += 1; // `""` is one literal quote
+            } else in_quote = false;
         } else if (c == '\n' and !in_quote) {
             const end = if (i > start and data[i - 1] == '\r') i - 1 else i;
             try records.append(allocator, data[start..end]);
@@ -471,6 +481,10 @@ pub fn parseFormat(s: []const u8) ?Format {
 // ============================================================================
 // Tests
 // ============================================================================
+
+test "detect CSV: inch marks do not hide delimiters" {
+    try std.testing.expectEqual(Format.csv, detect(&.{ "item,qty", "5\" disk,10", "b,3", "3\" nail,5" }));
+}
 
 test "detect CSV" {
     const lines = &[_][]const u8{
@@ -877,7 +891,7 @@ test "splitCsvLine: unquoted fields are still trimmed" {
 
 test "splitIntoRecords: unquoted newlines split records; CRLF stripped" {
     const data = "a,b\r\n1,2\r\n3,4";
-    const recs = try splitIntoRecords(std.testing.allocator, data);
+    const recs = try splitIntoRecords(std.testing.allocator, data, ',');
     defer std.testing.allocator.free(recs);
     try std.testing.expectEqual(@as(usize, 3), recs.len);
     try std.testing.expectEqualStrings("a,b", recs[0]);
@@ -885,11 +899,28 @@ test "splitIntoRecords: unquoted newlines split records; CRLF stripped" {
     try std.testing.expectEqualStrings("3,4", recs[2]);
 }
 
+test "splitIntoRecords: a quote inside an unquoted field joins no lines" {
+    // Expected rows from CPython's csv.reader on the same bytes.
+    const data = "item,qty\n1,5\" disk,10\n\"a\",2\n\"x\"\"\ny\",3\nc 7\" x,4\nd,5\n";
+    const expected = [_][]const []const u8{
+        &.{ "item", "qty" }, &.{ "1", "5\" disk", "10" }, &.{ "a", "2" }, &.{ "x\"\ny", "3" }, &.{ "c 7\" x", "4" }, &.{ "d", "5" },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const recs = try splitIntoRecords(arena.allocator(), data, ',');
+    try std.testing.expectEqual(expected.len, recs.len);
+    for (expected, recs) |want, rec| {
+        const got = try splitCsvLine(arena.allocator(), rec, ',');
+        try std.testing.expectEqual(want.len, got.len);
+        for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
+    }
+}
+
 test "splitIntoRecords: newline inside a quoted field does NOT split (RFC 4180 §2.6)" {
     // csv-spectrum `newlines.csv` middle record: the LF between "Once upon "
     // and "a time" is inside quotes, so it stays a single logical record.
     const data = "a,b,c\n1,2,3\n\"Once upon \na time\",5,6\n7,8,9\n";
-    const recs = try splitIntoRecords(std.testing.allocator, data);
+    const recs = try splitIntoRecords(std.testing.allocator, data, ',');
     defer std.testing.allocator.free(recs);
     try std.testing.expectEqual(@as(usize, 4), recs.len);
     try std.testing.expectEqualStrings("a,b,c", recs[0]);

@@ -105,6 +105,8 @@ and compared to the fixture's expected `.json`, canonically, via the independent
   so a `\n` inside `"..."` stays part of the field and is emitted as `\n` in the JSON
   string. (Auto-detection still uses a cheap line-based heuristic, so a file whose
   *first* rows contain multi-line cells may benefit from an explicit `-f csv`.)
+- **A quote opens a quoted field only as its first byte.** In `5" disk,10` it is an ordinary
+  character, as in Python's `csv` reader.
 - **Doubled quotes are unescaped** (`""` → `"`, RFC 4180 §2.7): `"a""b"` yields `a"b`.
 - **Whitespace inside a quoted field is preserved** (RFC 4180 §2.5): `" padded "` stays
   `" padded "`. Unquoted fields are still trimmed as a convenience.

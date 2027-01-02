@@ -155,7 +155,7 @@ fn emit(
             const delimiter: u8 = if (format == .tsv) '\t' else ',';
             // Quote-aware record split (RFC 4180 §2.6): a newline inside a
             // quoted field stays part of the record instead of erroring.
-            const records = try parser.splitIntoRecords(allocator, data);
+            const records = try parser.splitIntoRecords(allocator, data, delimiter);
             const table = try parser.parseCsv(allocator, records, delimiter, !opts.no_headers);
 
             try jw.beginArray();
