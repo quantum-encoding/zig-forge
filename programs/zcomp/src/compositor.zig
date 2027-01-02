@@ -1719,8 +1719,6 @@ pub const Compositor = struct {
     /// one already known not to answer is ended.
     fn closeClicked(c: *Compositor, w: *Window, now: u64) void {
         if (w.unresponsive) return fail(w.client, .closed_by_user);
-        // One question at a time: more clicks do not queue more.
-        if (w.close_serial != 0) return;
         if (w.client.session.version < p.eventSince(.close)) {
             w.unresponsive = true;
             return c.damageTitle(w);
@@ -1729,7 +1727,7 @@ pub const Compositor = struct {
     }
 
     fn askToClose(c: *Compositor, w: *Window, now: u64) void {
-        // One that was asked already has to answer that.
+        // One question at a time: more clicks do not queue more.
         if (w.close_serial != 0) return;
         w.close_serial = c.nextSerial();
         w.close_at = now;
