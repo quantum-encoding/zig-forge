@@ -20,7 +20,7 @@ const schema_text =
     \\{"type":"object","properties":{"argv":{"type":"array","items":{"type":"string"},"minItems":1,"description":"the program and each argument as separate items, e.g. [\"git\", \"log\", \"--oneline\", \"-5\"]"},"pipeline":{"type":"array","items":{"type":"array","items":{"type":"string"},"minItems":1},"minItems":2,"description":"two or more argv arrays joined by pipes: [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]"},"stderr":{"type":"string","enum":["merge","discard"],"description":"What to do with stderr: merge it into the output (default) or discard it"},"max_output_chars":{"type":"integer","minimum":0,"description":"Cap on the characters returned to you (default 30000); longer output keeps its start and its end. 0 removes the cap — pair it with output_file for very long output."},"output_file":{"type":"string","description":"Also write the FULL, uncapped output to this file (a path under the working directory), so a capped reply can be followed by read_file"},"timeout":{"type":"integer","minimum":1,"maximum":600,"description":"Seconds to wait before the command is stopped (default 60, at most 600)"}},"additionalProperties":false}
 ;
 
-const description = "Run one program, or a pipeline of programs, in the working directory and return its exit status and output. Give the program and each argument as separate items: {\"argv\": [\"git\", \"log\", \"--oneline\", \"-5\"]}. For a pipe: {\"pipeline\": [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]}. No shell runs: globs, $VAR, ~, redirection, && and ; are not available, so make one call per step. Every program must be on the allowlist (ls, cat, grep, rg, find, git, sed, awk, diff, curl, jq, make, zig, cargo, npm, python3, node, …).";
+const description = "Run one program, or a pipeline of programs, in the working directory and return its exit status and output. Give the program and each argument as separate items: {\"argv\": [\"git\", \"log\", \"--oneline\", \"-5\"]}. For a pipe: {\"pipeline\": [[\"git\", \"status\", \"--short\"], [\"head\", \"-20\"]]}. No shell runs: globs, $VAR, ~, redirection, && and ; are not available, so make one call per step. Every program must be on the allowlist (ls, cat, grep, rg, find, git, sed, awk, diff, curl, jq, make, zig, cargo, npm, python3, node, …), or be a program in the working directory given by its relative path, such as zig-out/bin/app.";
 
 const vt: tools.VTable = .{ .vet = vet, .describe = describe, .execute = execute };
 
@@ -91,13 +91,26 @@ fn findFile(ar: Allocator, c: *builtins.Context, name: []const u8) !?[]const u8 
     return null;
 }
 
-/// The PATH entry a stage's argv[0] runs as, or a refusal.
+/// The file that a relative path such as `zig-out/bin/app` names: a program in the working directory,
+/// like one that the model has just built. `guard.autoSafe` never takes such a path for a known program.
+fn ownProgram(ar: Allocator, c: *builtins.Context, argv0: []const u8) !?[]const u8 {
+    if (argv0[0] == '/' or std.mem.indexOfScalar(u8, argv0, '/') == null) return null;
+    const real = switch (try ws.resolveRead(ar, &c.w, argv0)) {
+        .ok => |r| r,
+        .err => return null,
+    };
+    const st = os.fstatat(os.AT_FDCWD, try ar.dupeSentinel(u8, real, 0), false) catch return null;
+    return if (st.kind == .file and (st.mode & 0o111) != 0) real else null;
+}
+
+/// The file a stage's argv[0] runs as, or a refusal.
 fn resolveBinary(ar: Allocator, c: *builtins.Context, argv0: []const u8) !union(enum) { ok: []const u8, err: []const u8 } {
     const b = base(argv0);
     if (std.mem.indexOfScalar(u8, argv0, '/') == null) {
         const p = try findOnPath(ar, c, argv0) orelse return .{ .err = try std.fmt.allocPrint(ar, "run_command: executable not found on PATH: {s}", .{argv0}) };
         return .{ .ok = p };
     }
+    if (try ownProgram(ar, c, argv0)) |p| return .{ .ok = p };
     if (argv0[0] != '/') return .{ .err = try std.fmt.allocPrint(ar, "run_command: {s}: a relative path names a file in the working directory, not an installed program — run `{s}` by name and it is found on PATH", .{ argv0, b }) };
     const want = ws.canonical(ar, argv0) catch argv0;
     const path = c.w.envGet("PATH") orelse "";
@@ -166,7 +179,7 @@ fn vet(t: *const tools.Tool, ar: Allocator, input: *Value) anyerror!?[]const u8 
         };
     }
     for (stages) |st| {
-        if (!allowed(c, st[0])) return try std.fmt.allocPrint(ar, "run_command: command not in allowlist: {s}", .{base(st[0])});
+        if (!allowed(c, st[0]) and try ownProgram(ar, c, st[0]) == null) return try std.fmt.allocPrint(ar, "run_command: command not in allowlist: {s}", .{base(st[0])});
         switch (try resolveBinary(ar, c, st[0])) {
             .err => |e| return e,
             .ok => {},

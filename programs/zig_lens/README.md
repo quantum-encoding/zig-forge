@@ -36,3 +36,8 @@ A comment on the line silences one: `// zig-lens-ignore: EQL-FOR-SECRETS reason`
 
 [user_guide.md](user_guide.md) explains everything at length. `zig build lib` makes a static library with the C
 header in [include/](include). `zig build test` runs the tests; [MUTATIONS.md](MUTATIONS.md) records how they were tried.
+
+## Outline as a module
+
+`zig_lens_outline` gives the declarations of one file from bytes in memory, each with its lines and its head:
+`outline(arena, "a.zig", source)`. No files, no libc.

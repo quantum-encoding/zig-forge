@@ -72,6 +72,13 @@ pub fn build(b: *std.Build) void {
     const lib_step = b.step("lib", "Build static library (libzig_lens.a)");
     lib_step.dependOn(&b.addInstallArtifact(lib, .{}).step);
 
+    // The outline of a source file, as a module: no files, no libc.
+    const outline_module = b.addModule("zig_lens_outline", .{
+        .root_source_file = b.path("src/outline.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
     // =============================================================================
     // Android ARM64 Cross-Compilation
     // =============================================================================
@@ -130,6 +137,7 @@ pub fn build(b: *std.Build) void {
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = outline_module })).step);
 
     // FFI layer tests
     const ffi_test_module = b.createModule(.{

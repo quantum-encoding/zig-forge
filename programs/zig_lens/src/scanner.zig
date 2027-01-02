@@ -104,7 +104,7 @@ pub fn scanSingleFile(
     return entries;
 }
 
-fn detectLanguage(basename: []const u8) ?models.Language {
+pub fn detectLanguage(basename: []const u8) ?models.Language {
     if (std.mem.endsWith(u8, basename, ".zig")) return .zig;
     if (std.mem.endsWith(u8, basename, ".rs")) return .rust;
     if (std.mem.endsWith(u8, basename, ".c")) return .c;

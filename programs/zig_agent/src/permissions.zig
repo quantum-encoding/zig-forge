@@ -33,6 +33,14 @@ pub const Rule = struct {
     arg_glob: ?[]const u8,
     source: []const u8,
 
+    /// Whether the tool part can name a tool: a rule in another form would match nothing, silently.
+    pub fn namesTool(r: Rule) bool {
+        for (r.tool_glob) |c| if (!(std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.' or c == '*' or c == '?')) return false;
+        return r.tool_glob.len > 0;
+    }
+
+    pub const form_text = "a rule is TOOL or TOOL: ARGUMENT, such as `web_page: https://example.com/*`";
+
     pub fn parse(raw: []const u8, source: []const u8) ?Rule {
         if (std.mem.trim(u8, raw, " \t").len == 0) return null;
         if (std.mem.indexOfScalar(u8, raw, ':')) |c| {
@@ -71,7 +79,9 @@ pub fn glob(p: []const u8, s: []const u8) bool {
     return pi == p.len;
 }
 
-pub const PrimaryKind = enum { shell, path, declared, none };
+/// `url`: an address the tool itself made canonical, so an allow rule can go by it. What a host's own
+/// tool declares is not checked by anybody here, so there only deny rules do.
+pub const PrimaryKind = enum { shell, path, url, declared, none };
 
 pub const Primary = struct {
     kind: PrimaryKind,
@@ -171,7 +181,7 @@ pub fn decide(arena: Allocator, rules: Rules, tool: []const u8, prim: Primary) !
                 if (glob(ag, prim.value)) return .{ .deny = r.raw };
                 for (prim.stages) |st| for (try stageSpellings(arena, st, true)) |sp| if (glob(ag, sp)) return .{ .deny = r.raw };
             },
-            .declared => {
+            .declared, .url => {
                 if (glob(ag, prim.value)) return .{ .deny = r.raw };
             },
             .path => {
@@ -207,6 +217,7 @@ pub fn decide(arena: Allocator, rules: Rules, tool: []const u8, prim: Primary) !
             const ag = r.arg_glob orelse return .{ .allow = r.raw };
             switch (prim.kind) {
                 .none, .declared => if (glob(ag, "")) return .{ .allow = r.raw },
+                .url => if (glob(ag, prim.value)) return .{ .allow = r.raw },
                 .path => for (try pathSpellings(arena, prim.value, prim.workdir)) |sp| if (glob(ag, sp)) return .{ .allow = r.raw },
                 .shell => unreachable,
             }
@@ -409,4 +420,18 @@ test "a commit waits for a person, and a rule can let it through" {
     const ruled = try decide(a, .{ .allow = &.{rule} }, "run_command", .{ .kind = .shell, .value = "zigit commit -m x", .stages = &.{argv} });
     try std.testing.expect((try matrix(a, .rw, true, ruled, card)) == .confirm);
     try std.testing.expectEqualStrings("✋ ASKS FIRST — git commit records changes in the history: zigit commit -m x", try shellCard(a, "zigit commit -m x", verdict, &.{}, null));
+}
+
+test "a rule for an address allows that one and no other, and a rule in another form names no tool" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const allow = [_]Rule{Rule.parse("web_page: https://ziglang.org/*", "t").?};
+    const rules: Rules = .{ .allow = &allow };
+    try std.testing.expect(try decide(a, rules, "web_page", .{ .kind = .url, .value = "https://ziglang.org/news/" }) == .allow);
+    try std.testing.expect(try decide(a, rules, "web_page", .{ .kind = .url, .value = "https://ziglang.org.evil.test/" }) == .none);
+    try std.testing.expect(try decide(a, rules, "web_page", .{ .kind = .declared, .value = "https://ziglang.org/news/" }) == .none);
+    try std.testing.expect(allow[0].namesTool());
+    try std.testing.expect(!Rule.parse("web_page(https://example.com/*)", "t").?.namesTool());
+    try std.testing.expect(!Rule.parse(": x", "t").?.namesTool());
 }

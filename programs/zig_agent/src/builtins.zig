@@ -1,5 +1,6 @@
-//! The v1 builtin tools (spec 11): read_file, write_file, edit_file, glob,
-//! grep, list_dir here; run_command in exec.zig. Every result has the two
+//! The builtin tools (spec 11): read_file, write_file, edit_file, glob,
+//! grep, list_dir, outline, todo_write here; run_command in exec.zig, web_page
+//! in webpage.zig. Every result has the two
 //! views; every error is `{"error": …}`.
 
 const std = @import("std");
@@ -10,6 +11,9 @@ const ws = @import("workspace.zig");
 const permissions = @import("permissions.zig");
 const regex = @import("zig_regex");
 const exec = @import("exec.zig");
+const lens = @import("zig_lens_outline");
+const webpage = @import("webpage.zig");
+const Transport = @import("transport.zig").Transport;
 const Allocator = std.mem.Allocator;
 const Value = json.Value;
 
@@ -19,6 +23,8 @@ pub const Context = struct {
     random: *const fn (?*anyopaque, []u8) void,
     mono_ns: *const fn (?*anyopaque) u64,
     clock_ctx: ?*anyopaque = null,
+    /// Reads pages for web_page, which is offered only with it.
+    web: ?*Transport = null,
 };
 
 fn ctxOf(t: *const tools.Tool) *Context {
@@ -43,6 +49,12 @@ pub const specs = struct {
     pub const grep =
         \\{"name":"grep","description":"Search file CONTENTS in the working directory for a literal substring, or with regex set for a regular expression (RE2 syntax, matched line by line). Returns path:line: text, capped at 200 matches with a marker when more remain; lines over 500 chars are clipped. Binary files and files over the load bound are skipped; .git, target, node_modules, and hidden directories are skipped unless the path input is rooted there. Case-sensitive unless ignore_case is set.","input_schema":{"type":"object","properties":{"pattern":{"type":"string","description":"literal substring to find"},"regex":{"type":"boolean","default":false,"description":"read pattern as a regular expression, e.g. fn \\w+\\("},"path":{"type":"string","description":"optional file or directory to search (default: the working directory root)"},"ignore_case":{"type":"boolean","default":false}},"required":["pattern"],"additionalProperties":false}}
     ;
+    pub const outline =
+        \\{"name":"outline","description":"Show what source code declares, without its bodies, each with its first-last line: functions, types, methods, constants. For a file: every declaration with its signature. For a directory: each source file with the names of its public declarations. With name: only where that is declared, with its signature, searched in the file or directory (Type.method narrows it). Use it to find what to read, then read_file with offset and limit for just those lines; use grep to find where a name is USED. Zig, Rust, C, Python, JavaScript, TypeScript, Svelte and Go.","input_schema":{"type":"object","properties":{"path":{"type":"string","description":"file or directory (default: the working directory root)"},"name":{"type":"string","description":"optional name to look up, e.g. parseFile or Parser.next"}},"additionalProperties":false}}
+    ;
+    pub const todo_write =
+        \\{"name":"todo_write","description":"Create or REPLACE the visible task list for multi-step work; update it as steps finish so the user sees where things stand. Every call carries the ENTIRE list, unchanged items included. Keep exactly one task in_progress.","input_schema":{"type":"object","properties":{"todos":{"type":"array","description":"The complete todo list — this call replaces the whole list.","items":{"type":"object","properties":{"content":{"type":"string","description":"One task, phrased as a short actionable step"},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"pending | in_progress | completed"}},"required":["content","status"],"additionalProperties":false}}},"required":["todos"],"additionalProperties":false}}
+    ;
     pub const list_dir =
         \\{"name":"list_dir","description":"List one directory of the working directory: directories first (name/), then files (name (N bytes)), sorted by name, capped at 300 entries per call. When more remain the marker says how many and gives the offset to pass for the next page. Use glob to search deeper than one level.","input_schema":{"type":"object","properties":{"path":{"type":"string","description":"directory to list (default: the working directory root)"},"offset":{"type":"integer","minimum":0,"description":"how many entries to skip — page 2 of a capped listing is offset 300"}},"additionalProperties":false}}
     ;
@@ -58,6 +70,8 @@ pub fn register(registry: *tools.Registry, ar: Allocator, ctx: *Context) !void {
         .{ specs.glob, .auto, true, &glob_vt },
         .{ specs.grep, .auto, true, &grep_vt },
         .{ specs.list_dir, .auto, true, &list_vt },
+        .{ specs.outline, .auto, true, &outline_vt },
+        .{ specs.todo_write, .auto, false, &todo_vt },
     };
     for (list) |item| {
         const v = try json.parse(ar, item[0]);
@@ -67,9 +81,23 @@ pub fn register(registry: *tools.Registry, ar: Allocator, ctx: *Context) !void {
             .schema = json.get(v, "input_schema").?,
             .class = item[1],
             .parallel_safe = item[2],
-            .primary_arg = "path",
+            .primary_arg = if (json.get(json.get(json.get(v, "input_schema").?, "properties").?, "path") != null) "path" else null,
             .ctx = ctx,
             .vtable = item[3],
+        });
+    }
+    if (ctx.web) |web| {
+        const v = try json.parse(ar, webpage.spec);
+        try registry.add(ar, .{
+            .name = json.getStr(v, "name").?,
+            .description = json.getStr(v, "description").?,
+            .schema = json.get(v, "input_schema").?,
+            // An address can carry out what the model has read: like a program, it is for a person, a
+            // rule or the tier to allow.
+            .class = .confirm,
+            .primary_arg = "url",
+            .ctx = web,
+            .vtable = &webpage.vtable,
         });
     }
 }
@@ -606,6 +634,41 @@ fn lowerUnicode(ar: Allocator, s: []const u8) ![]const u8 {
     return o.items;
 }
 
+const Targets = struct {
+    files: []const Found,
+    /// The path named one file, not a directory.
+    explicit: ?[]const u8,
+};
+
+/// The files that a search of `path_in` covers: what rules or posture hide from
+/// a walk is left out.
+fn targetsOf(ar: Allocator, c: *Context, path_in: ?[]const u8) !union(enum) { ok: Targets, err: tools.Output } {
+    var abs = c.w.root;
+    if (path_in) |p| abs = switch (try ws.resolveRead(ar, &c.w, p)) {
+        .ok => |r| r,
+        .err => |e| return .{ .err = try tools.errorOutput(ar, e) },
+    };
+    const rel = if (abs.len > c.w.root.len) abs[c.w.root.len + 1 ..] else "";
+    const st = try os.fstatat(os.AT_FDCWD, try ar.dupeSentinel(u8, abs, 0), false);
+    var found: std.ArrayList(Found) = .empty;
+    switch (st.kind) {
+        .file => {
+            try found.append(ar, .{ .rel = rel, .kind = .file });
+            return .{ .ok = .{ .files = found.items, .explicit = rel } };
+        },
+        .dir => try walk(ar, c, abs, rel, &found, {}, noEnter),
+        else => return .{ .err = try errOut(ar, "{s}: not a file or a directory", .{path_in orelse "."}) },
+    }
+    var n: usize = 0;
+    for (found.items) |f| {
+        if (f.kind != .file) continue;
+        if (ws.isPosture(try std.fmt.allocPrint(ar, "{s}/{s}", .{ c.w.root, f.rel })) or hiddenByRules(ar, c, f.rel)) continue;
+        found.items[n] = f;
+        n += 1;
+    }
+    return .{ .ok = .{ .files = found.items[0..n], .explicit = null } };
+}
+
 fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!tools.Output {
     const c = ctxOf(t);
     const ar = ex.arena;
@@ -624,31 +687,17 @@ fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
         scratch = try .init(ar, &re);
     }
     const path_in = json.getStr(input, "path");
-    var files: std.ArrayList(Found) = .empty;
     var skipped_n: usize = 0;
-    var explicit_file: ?[]const u8 = null;
-    if (path_in) |p| {
-        const real = switch (try ws.resolveRead(ar, &c.w, p)) {
-            .ok => |r| r,
-            .err => |e| return tools.errorOutput(ar, e),
-        };
-        const st = try os.fstatat(os.AT_FDCWD, try ar.dupeSentinel(u8, real, 0), false);
-        const rel = if (real.len > c.w.root.len) real[c.w.root.len + 1 ..] else "";
-        switch (st.kind) {
-            .file => {
-                explicit_file = rel;
-                try files.append(ar, .{ .rel = rel, .kind = .file });
-            },
-            .dir => try walk(ar, c, real, rel, &files, {}, noEnter),
-            else => return errOut(ar, "{s}: not a file or a directory", .{p}),
-        }
-    } else try walk(ar, c, c.w.root, "", &files, {}, noEnter);
+    const targets = switch (try targetsOf(ar, c, path_in)) {
+        .ok => |x| x,
+        .err => |e| return e,
+    };
+    const files = targets.files;
+    const explicit_file = targets.explicit;
     const Hit = struct { rel: []const u8, line: usize, text: []const u8 };
     var hits: std.ArrayList(Hit) = .empty;
-    for (files.items) |f| {
-        if (f.kind != .file) continue;
+    for (files) |f| {
         const abs = try std.fmt.allocPrint(ar, "{s}/{s}", .{ c.w.root, f.rel });
-        if (explicit_file == null and (ws.isPosture(abs) or hiddenByRules(ar, c, f.rel))) continue;
         const data = loadFile(ar, abs) catch |e| {
             if (explicit_file != null) {
                 if (e == error.FileTooBig) return errOut(ar, "{s}: {d} bytes exceeds the 4194304-byte load bound — use run_command (grep) to search it", .{ f.rel, sizeOf(abs, ar) });
@@ -704,6 +753,163 @@ fn grepExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!
     }
     if (hits.items.len > shown) try body.print(ar, "\n…[{d} more matches — narrow the pattern or path]", .{hits.items.len - shown});
     return .{ .for_model = body.items, .for_client = .{ .object = client } };
+}
+
+// ------------------------------------------------------------------ outline
+
+const outline_vt: tools.VTable = .{ .execute = outlineExec };
+
+const outline_bound = 24_000;
+
+/// `Type.method`, `Type::method` or a bare name.
+const Wanted = struct {
+    name: []const u8,
+    parent: ?[]const u8,
+
+    /// The start of the name, by which one that is not quite right is found.
+    fn stem(w: Wanted) []const u8 {
+        return w.name[0..@max(@min(4, w.name.len), w.name.len * 3 / 4)];
+    }
+
+    fn of(s: []const u8) Wanted {
+        const at = std.mem.lastIndexOfAny(u8, s, ".:") orelse return .{ .name = s, .parent = null };
+        const before = std.mem.trimEnd(u8, s[0..at], ":");
+        const parent = before[if (std.mem.lastIndexOfAny(u8, before, ".:")) |k| k + 1 else 0..];
+        return .{ .name = s[at + 1 ..], .parent = if (parent.len > 0) parent else null };
+    }
+};
+
+fn outlineExec(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!tools.Output {
+    const c = ctxOf(t);
+    const ar = ex.arena;
+    const path_in = json.getStr(input, "path");
+    const wanted: ?Wanted = if (json.getStr(input, "name")) |s| .of(std.mem.trim(u8, s, " \t()")) else null;
+    if (wanted) |w| if (w.name.len == 0) return tools.errorOutput(ar, "outline needs a non-empty name");
+    const targets = switch (try targetsOf(ar, c, path_in)) {
+        .ok => |x| x,
+        .err => |e| return e,
+    };
+    // One file at a time: a large tree is not held in memory.
+    var scratch_state = std.heap.ArenaAllocator.init(ar);
+    defer scratch_state.deinit();
+    const scratch = scratch_state.allocator();
+
+    var body: std.ArrayList(u8) = .empty;
+    var near: std.ArrayList(u8) = .empty;
+    var sources: usize = 0;
+    var declared: usize = 0;
+    var left_out: usize = 0;
+    var unread: usize = 0;
+    for (targets.files) |f| {
+        if (ex.cancelled.load(.acquire)) return tools.errorOutput(ar, "cancelled");
+        const base = std.fs.path.basename(f.rel);
+        if (lens.language(base) == null) {
+            if (targets.explicit == null) continue;
+            return errOut(ar, "{s}: outline has no reader for this kind of file — use read_file or grep", .{f.rel});
+        }
+        sources += 1;
+        _ = scratch_state.reset(.retain_capacity);
+        const abs = try std.fmt.allocPrint(scratch, "{s}/{s}", .{ c.w.root, f.rel });
+        const data = loadFile(scratch, abs) catch |e| {
+            if (targets.explicit != null) return errOut(ar, "{s}: {s}", .{ f.rel, if (e == error.FileTooBig) "larger than the 4194304-byte load bound" else ws.osErr(ar, e) });
+            unread += 1;
+            continue;
+        };
+        if (wanted) |w| if (std.ascii.findIgnoreCase(data, w.stem()) == null) continue;
+        const items = if (!std.unicode.utf8ValidateSlice(data)) null else lens.outline(scratch, base, data) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NestingTooDeep, error.UnknownLanguage => null,
+        };
+        const list = items orelse {
+            if (targets.explicit != null) return errOut(ar, "{s} could not be read as source code", .{f.rel});
+            unread += 1;
+            continue;
+        };
+        if (wanted) |w| {
+            for (list) |i| {
+                const exact = std.mem.eql(u8, i.name, w.name) and i.kind != .@"test" and (w.parent == null or std.mem.eql(u8, i.parent, w.parent.?));
+                const out = if (exact) &body else &near;
+                if (!exact and std.ascii.findIgnoreCase(i.name, w.stem()) == null) continue;
+                if (exact) declared += 1;
+                if (out.items.len > outline_bound) {
+                    if (exact) left_out += 1;
+                    continue;
+                }
+                try out.print(ar, "{s}:{d}-{d}: ", .{ f.rel, i.line, i.end_line });
+                if (i.parent.len > 0) try out.print(ar, "(in {s}) ", .{i.parent});
+                try out.print(ar, "{s}\n", .{i.head});
+            }
+        } else if (targets.explicit != null) {
+            try body.print(ar, "{s}: {d} lines\n", .{ f.rel, lineOf(data, data.len) - @intFromBool(std.mem.endsWith(u8, data, "\n")) });
+            for (list) |i| {
+                declared += 1;
+                if (body.items.len > outline_bound) {
+                    left_out += 1;
+                    continue;
+                }
+                try body.print(ar, "{d}-{d}: ", .{ i.line, i.end_line });
+                for (0..@min(i.depth, 12)) |_| try body.appendSlice(ar, "  ");
+                try body.print(ar, "{s}\n", .{i.head});
+            }
+        } else {
+            if (body.items.len > outline_bound) {
+                left_out += 1;
+                continue;
+            }
+            try body.print(ar, "{s} ({d} lines):", .{ f.rel, lineOf(data, data.len) - @intFromBool(std.mem.endsWith(u8, data, "\n")) });
+            for (list) |i| {
+                if (!i.is_pub or i.depth > 0 or i.kind == .@"test") continue;
+                declared += 1;
+                try body.print(ar, " {s}", .{i.name});
+            }
+            try body.append(ar, '\n');
+        }
+    }
+    var client = json.obj(ar);
+    try json.put(&client, ar, "path", .{ .string = path_in orelse "." });
+    if (json.getStr(input, "name")) |s| try json.put(&client, ar, "name", .{ .string = s });
+    try json.put(&client, ar, "files", .{ .integer = @intCast(sources) });
+    try json.put(&client, ar, "declarations", .{ .integer = @intCast(declared) });
+    if (sources == 0) {
+        try body.print(ar, "No source files that outline can read under {s}", .{path_in orelse "."});
+    } else if (wanted != null and declared == 0) {
+        try body.print(ar, "No declaration is named {s}.", .{json.getStr(input, "name").?});
+        if (near.items.len > 0) try body.print(ar, " Names like it:\n{s}", .{near.items});
+    }
+    if (left_out > 0) try body.print(ar, "…[{d} more {s} — narrow the path]\n", .{ left_out, if (wanted == null and targets.explicit == null) "files" else "declarations" });
+    if (unread > 0) try body.print(ar, "[{d} source file(s) could not be read and are not in this answer]\n", .{unread});
+    return .{ .for_model = std.mem.trimEnd(u8, body.items, "\n"), .for_client = .{ .object = client } };
+}
+
+// ------------------------------------------------------------------ todo_write
+
+const todo_vt: tools.VTable = .{ .execute = todoExec };
+
+fn todoExec(_: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!tools.Output {
+    const ar = ex.arena;
+    const todos = json.getArr(input, "todos") orelse return tools.errorOutput(ar, "todo_write needs todos");
+    if (todos.len > 50) return errOut(ar, "todo_write: {d} items; the most is 50", .{todos.len});
+    var list = std.array_list.Managed(Value).init(ar);
+    var completed: usize = 0;
+    var in_progress: usize = 0;
+    for (todos, 1..) |item, n| {
+        const content = std.mem.trim(u8, json.getStr(item, "content") orelse "", " \t\r\n");
+        const status = json.getStr(item, "status") orelse "";
+        if (content.len == 0) return errOut(ar, "todo_write: item {d} has no content", .{n});
+        if (json.charCount(content) > 500) return errOut(ar, "todo_write: item {d} is over 500 characters", .{n});
+        if (std.mem.eql(u8, status, "completed")) completed += 1;
+        if (std.mem.eql(u8, status, "in_progress")) in_progress += 1;
+        var o = json.obj(ar);
+        try json.put(&o, ar, "content", .{ .string = content });
+        try json.put(&o, ar, "status", .{ .string = status });
+        try list.append(.{ .object = o });
+    }
+    var client = json.obj(ar);
+    try json.put(&client, ar, "todos", .{ .array = list });
+    return .{
+        .for_model = try std.fmt.allocPrint(ar, "Updated todo list: {d} item(s) ({d} completed, {d} in progress)", .{ todos.len, completed, in_progress }),
+        .for_client = .{ .object = client },
+    };
 }
 
 // ------------------------------------------------------------------ list_dir
@@ -825,4 +1031,53 @@ test "grep finds text, or a regular expression; git is found under Zigix's name 
     defer os.close(fd);
     try os.fchmod(fd, 0o700);
     try std.testing.expectEqual(null, try run.vtable.vet.?(run, ar, &input));
+}
+
+test "outline, todo_write, and a program of the working directory" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const dir = try std.fmt.allocPrintSentinel(ar, "/tmp/zig-agent-own-{x}", .{std.testing.random_seed}, 0);
+    try os.mkdirat(os.AT_FDCWD, dir, 0o700);
+    const src = try std.fmt.allocPrintSentinel(ar, "{s}/a.zig", .{dir}, 0);
+    const app = try std.fmt.allocPrintSentinel(ar, "{s}/cat", .{dir}, 0);
+    defer {
+        os.unlinkat(os.AT_FDCWD, src, false) catch {};
+        os.unlinkat(os.AT_FDCWD, app, false) catch {};
+        os.unlinkat(os.AT_FDCWD, dir, true) catch {};
+    }
+    try os.writeFile(src, "pub const Box = struct {\n    pub fn sendWithRetries() void {}\n};\nfn hidden() void {}\n", false);
+    try os.writeFile(app, "#!/bin/sh\n", false);
+    const root = try ws.canonical(ar, dir);
+    var c: Context = .{ .w = .{ .root = root, .env = &.{.{ "PATH", "/usr/bin:/bin" }} }, .random = noRandom, .mono_ns = noClock };
+    var registry: tools.Registry = .{};
+    try register(&registry, ar, &c);
+    try std.testing.expectEqual(null, registry.get("web_page")); // nothing to read pages with
+    const off: std.atomic.Value(bool) = .init(false);
+    const ex: tools.Exec = .{ .arena = ar, .ctx = null, .cancelled = &off };
+    for ([_][3][]const u8{
+        .{ "outline", "{}", "a.zig (4 lines): Box" },
+        .{ "outline", "{\"path\":\"a.zig\"}", "a.zig: 4 lines\n1-3: pub const Box = struct\n2-2:   pub fn sendWithRetries() void\n4-4: fn hidden() void" },
+        .{ "outline", "{\"name\":\"Box.sendWithRetries\"}", "a.zig:2-2: (in Box) pub fn sendWithRetries() void" },
+        .{ "outline", "{\"name\":\"sendWithRetry\"}", "No declaration is named sendWithRetry. Names like it:\na.zig:2-2: (in Box) pub fn sendWithRetries() void" },
+        .{ "todo_write", "{\"todos\":[{\"content\":\" a \",\"status\":\"completed\"},{\"content\":\"b\",\"status\":\"in_progress\"}]}", "Updated todo list: 2 item(s) (1 completed, 1 in progress)" },
+        .{ "todo_write", "{\"todos\":[{\"content\":\" \",\"status\":\"pending\"}]}", "{\"error\":\"todo_write: item 1 has no content\"}" },
+    }) |case| {
+        const t = registry.get(case[0]).?;
+        try std.testing.expectEqualStrings(case[2], (try t.vtable.execute.?(t, &ex, try json.parse(ar, case[1]))).for_model);
+    }
+
+    const run = registry.get("run_command").?;
+    var input = try json.parse(ar, "{\"argv\":[\"./cat\"]}");
+    try std.testing.expect(try run.vtable.vet.?(run, ar, &input) != null); // not executable
+    const fd = try os.openat(os.AT_FDCWD, app, .{ .ACCMODE = .RDONLY }, 0);
+    defer os.close(fd);
+    try os.fchmod(fd, 0o700);
+    try std.testing.expectEqual(null, try run.vtable.vet.?(run, ar, &input));
+    var outside = try json.parse(ar, "{\"argv\":[\"../../bin/sh\"]}");
+    try std.testing.expect(try run.vtable.vet.?(run, ar, &outside) != null);
+    // Its name does not make it read-only.
+    const guard = @import("guard.zig");
+    try std.testing.expect(!try guard.autoSafe(ar, &.{&.{"./cat"}}, "./cat", null, c.w.guard_rules, .{}));
+    try std.testing.expect(try guard.autoSafe(ar, &.{&.{"cat"}}, "cat", null, c.w.guard_rules, .{}));
 }

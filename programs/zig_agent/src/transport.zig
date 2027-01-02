@@ -152,15 +152,22 @@ pub const Transport = struct {
     gpa: Allocator,
     pio: PollIo,
     client: hs.HttpClient,
+    /// For pages of the web; made by the first `page` call.
+    web: ?hs.HttpClient = null,
+    ca_pem: ?[]const u8 = null,
 
     /// `self` must not move after init (the Io points into it).
     pub fn init(self: *Transport, gpa: Allocator, clock: host.Clock) void {
         self.gpa = gpa;
+        self.web = null;
+        self.ca_pem = null;
         self.pio.init(clock);
         self.client = hs.HttpClient.initWithIo(gpa, self.pio.io());
     }
 
     pub fn deinit(self: *Transport) void {
+        if (self.web) |*w| w.deinit();
+        if (self.ca_pem) |p| self.gpa.free(p);
         self.client.deinit();
         self.pio.deinit();
     }
@@ -168,6 +175,71 @@ pub const Transport = struct {
     /// Trust exactly these PEM certificates (a CA bundle the host names).
     pub fn setCaBundlePem(self: *Transport, pem: []const u8) !void {
         try self.client.setCaBundlePem(pem);
+        const copy = try self.gpa.dupe(u8, pem);
+        if (self.ca_pem) |p| self.gpa.free(p);
+        self.ca_pem = copy;
+    }
+
+    pub const Page = struct {
+        status: u16,
+        /// The address that answered, after any redirects.
+        url: []const u8,
+        content_type: ?[]const u8,
+        body: []const u8,
+    };
+
+    /// GET `url` from the public internet: no address of this computer or its network is asked, at
+    /// any redirect either. Nothing of the provider's client is used: no key, no cookie, no connection.
+    pub fn page(self: *Transport, arena: Allocator, url: []const u8, max_body: usize, cancelled: *std.atomic.Value(bool)) !Page {
+        if (self.web == null) {
+            var c = hs.HttpClient.initWithIo(self.gpa, self.pio.io());
+            errdefer c.deinit();
+            c.address_policy = .public_only;
+            if (self.ca_pem) |p| try c.setCaBundlePem(p);
+            self.web = c;
+        }
+        const Got = struct {
+            arena: Allocator,
+            out: std.Io.Writer.Allocating,
+            page: Page = .{ .status = 0, .url = "", .content_type = null, .body = "" },
+            failed: bool = false,
+
+            fn head(r: *const hs.HttpClient.ResponseHead, ctx: ?*anyopaque) ?*std.Io.Writer {
+                const g: *@This() = @ptrCast(@alignCast(ctx.?));
+                g.take(r) catch {
+                    g.failed = true;
+                    return null;
+                };
+                return &g.out.writer;
+            }
+            fn take(g: *@This(), r: *const hs.HttpClient.ResponseHead) !void {
+                g.page.status = @intFromEnum(r.status);
+                g.page.url = try g.arena.dupe(u8, r.url);
+                if (r.header("content-type")) |t| g.page.content_type = try g.arena.dupe(u8, t);
+            }
+            fn noHead(_: *anyopaque, _: u16, _: []const u8, _: ?u64, _: ?[]const u8) void {}
+            fn noData(_: *anyopaque, _: []const u8) bool {
+                return true;
+            }
+            fn noTick(_: *anyopaque) void {}
+        };
+        var got: Got = .{ .arena = arena, .out = .init(arena) };
+        const control: host.Control = .{ .cancelled = cancelled };
+        const req: host.HttpRequest = .{ .method = "GET", .url = url, .headers = &.{}, .first_byte_timeout_ms = 20_000, .idle_timeout_ms = 20_000, .total_timeout_ms = 60_000, .control = &control };
+        const sink: host.HttpSink = .{ .ctx = &got, .head = Got.noHead, .data = Got.noData, .tick = Got.noTick };
+        self.pio.begin(&req, &sink);
+        defer self.pio.end();
+        _ = self.web.?.requestStream(.GET, url, &.{
+            .{ .name = "User-Agent", .value = "Mozilla/5.0 (compatible; zig-agent)" },
+            .{ .name = "Accept", .value = "text/html,text/markdown,text/plain,application/json;q=0.9,*/*;q=0.5" },
+        }, null, .{ .ctx = &got, .head = Got.head }, .{ .max_stream_size = max_body, .max_redirects = 5 }) catch |e| return switch (self.pio.tripped) {
+            .cancelled => error.Cancelled,
+            .timeout => error.Timeout,
+            .none => e,
+        };
+        if (got.failed) return error.OutOfMemory;
+        got.page.body = got.out.written();
+        return got.page;
     }
 
     pub fn http(self: *Transport) host.Http {

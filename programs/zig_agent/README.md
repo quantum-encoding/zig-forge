@@ -31,7 +31,7 @@ Builds with the forge's patched Zig 0.17.0 (`scripts/patch-zig-0.17.sh`), which 
 ```sh
 zig-agent --base-url URL --model M [--api-key-env VAR] [--effort LEVEL] \
           [--api-format openai|responses|anthropic|interactions|gemini|quantum] \
-          [--tools none|ro|rw|yolo] [--approvals reject|park] [--deny RULE]... \
+          [--tools none|ro|rw|yolo] [--approvals reject|park] [--allow RULE]... [--deny RULE]... \
           [--db DIR|none] [--session ID] [--events FILE] [--json] [--cwd DIR] PROMPT
 zig-agent ... --session ID --confirm-action ACTION --decision approve|deny   # resume a parked card
 ```
@@ -51,6 +51,12 @@ The whole table is `spec/05-dialects.md` §8.
 Exit 0 on a finished turn, 1 on an error or an unfinished turn, 2 on a usage error, 3 when a card is
 parked (`--approvals park`). `--events` writes one JSON event per line (spec 01); `--json` prints the
 result object. `--db DIR` keeps one append-only log per session, `DIR/<id>.jsonl`.
+A rule is `TOOL` or `TOOL: ARGUMENT`, with `*` and `?`; deny wins. `--tools ro --allow 'web_page: https://ziglang.org/*'`
+lets a read-only run read that site. A rule that can name no tool ends the run with exit 2.
+
+The tools: `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `list_dir`, `run_command`, `outline` (what source
+code declares, by `zig_lens`), `todo_write` (the visible task list) and `web_page` (one page of the public web as text, by
+`zbrowse`'s HTML parser; never an address of this computer or its network).
 `run_command` takes `{"argv": [...]}` or `{"pipeline": [[...], [...]]}`, never a string, and runs no
 shell.
 

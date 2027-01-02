@@ -396,7 +396,7 @@ pub const Agent = struct {
                     } else if (tool) |t| {
                         out = a.executeChecked(ar, t, input) catch try tools.errorOutput(ar, "execution failed");
                     } else {
-                        out = try tools.errorOutput(ar, try tools.unknownToolMessage(ar, &a.registry, act.tool));
+                        out = try tools.errorOutput(ar, try tools.unknownToolMessage(ar, &(try a.offered(ar)), act.tool));
                     }
                     s.resolveAction(action_id, .confirmed, out.for_model, out.for_client, c.edited_input, now) catch return error.Storage;
                     a.emit(.{ .action_resolved = .{ .id = action_id, .decision = "confirm", .result = out.for_client } });
@@ -447,9 +447,20 @@ pub const Agent = struct {
         }
         const k = key orelse return .{ .kind = .none };
         const v = json.getStr(input, k) orelse "";
-        const path_tools = [_][]const u8{ "read_file", "write_file", "edit_file", "list_dir", "grep", "glob" };
+        const path_tools = [_][]const u8{ "read_file", "write_file", "edit_file", "list_dir", "grep", "glob", "outline" };
         for (path_tools) |p| if (std.mem.eql(u8, p, name)) return .{ .kind = .path, .value = v, .workdir = a.workdirCanonical() };
+        if (tool) |t| if (t.vtable == &@import("webpage.zig").vtable) return .{ .kind = .url, .value = v };
         return .{ .kind = .declared, .value = v };
+    }
+
+    /// The tools the model is offered: those a deny rule refuses for every call are left out.
+    fn offered(a: *Agent, ar: Allocator) !tools.Registry {
+        var out: tools.Registry = .{};
+        for (a.registry.list.items) |t| {
+            if (permissions.deniesEveryCall(a.rules, t.name, t.primary_arg != null or std.mem.eql(u8, t.name, "run_command"))) continue;
+            try out.list.append(ar, t);
+        }
+        return out;
     }
 
     fn workdirCanonical(a: *Agent) ?[]const u8 {
@@ -818,8 +829,7 @@ const Run = struct {
     fn toolSpecs(r: *Run) ![]const dialects.ToolSpec {
         const a = r.agent;
         var out: std.ArrayList(dialects.ToolSpec) = .empty;
-        for (a.registry.list.items) |t| {
-            if (permissions.deniesEveryCall(a.rules, t.name, t.primary_arg != null or std.mem.eql(u8, t.name, "run_command"))) continue;
+        for ((try a.offered(r.arena)).list.items) |t| {
             try out.append(r.arena, .{ .name = t.name, .description = t.description, .schema = t.schema });
         }
         return out.toOwnedSlice(r.arena);
@@ -1230,7 +1240,7 @@ const Run = struct {
                 const exec = t.vtable.execute orelse break :blk try tools.errorOutput(ar, try std.fmt.allocPrint(ar, "{s} executes in the embedding app; no client result was posted back", .{t.name}));
                 const ex: tools.Exec = .{ .arena = ar, .ctx = t.ctx, .cancelled = &a.cancel_flag };
                 break :blk exec(t, &ex, q.input) catch |e| try tools.errorOutput(ar, @errorName(e));
-            } else try tools.errorOutput(ar, try tools.unknownToolMessage(ar, &a.registry, q.call.name));
+            } else try tools.errorOutput(ar, try tools.unknownToolMessage(ar, &(try a.offered(ar)), q.call.name));
             if (a.cancelled()) return .cancelled;
             try r.s.recordAction(q.call.id, q.call.name, q.input, .auto, out.for_model, out.for_client, a.host.wallMs());
             r.toolResult(q.call.id, q.call.name, out);

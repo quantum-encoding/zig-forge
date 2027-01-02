@@ -112,6 +112,7 @@ fn parts(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.
     const fonts = b.createModule(.{ .root_source_file = b.path("fonts/fonts.zig"), .target = target, .optimize = optimize });
 
     const core_options: std.Build.Module.CreateOptions = .{ .root_source_file = b.path("src/core.zig"), .target = target, .optimize = optimize };
+    if (public != null) _ = b.addModule("zbrowse_reader", .{ .root_source_file = b.path("src/reader.zig"), .target = target, .optimize = optimize });
     // The page engine: no network, no files, no libc.
     const core = if (public) |name| b.addModule(name, core_options) else b.createModule(core_options);
     core.addImport("zfont", zf.module("zfont"));

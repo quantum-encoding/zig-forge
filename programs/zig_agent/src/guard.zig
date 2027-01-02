@@ -974,6 +974,8 @@ pub fn autoSafe(arena: Allocator, stages: []const []const []const u8, display: [
             const b = baseLower(arena, w);
             if (std.mem.eql(u8, b, "sudo") or std.mem.eql(u8, b, "doas")) return false;
         }
+        // A file of the working directory is what its author made it, whatever its name.
+        if (words.items[0].len == 0 or (words.items[0][0] != '/' and std.mem.indexOfScalar(u8, words.items[0], '/') != null)) return false;
         const p = try readSegment(arena, words.items);
         if (p.effective == null or p.effective.? != 0) return false;
         const cmd = baseLower(arena, words.items[0]);

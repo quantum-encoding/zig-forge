@@ -13,7 +13,7 @@ const usage_text =
     \\  --base-url URL [--api-format openai|responses|anthropic|interactions|gemini|quantum]
     \\  --api-key-env VAR --effort LEVEL
     \\  --model M --cwd DIR --db DIR|none --session ID --events FILE --json
-    \\  --tools none|ro|rw|yolo --approvals reject|park --deny RULE
+    \\  --tools none|ro|rw|yolo --approvals reject|park --allow RULE --deny RULE
     \\  --confirm-action ID --decision approve|deny --max-iterations N
     \\  --max-cost USD --context-window N --max-output-tokens N --no-verify
     \\  --ca-bundle FILE --adk APP:USER --adk-sse F --adk-trace F --adk-session F
@@ -35,6 +35,7 @@ const Args = struct {
     tools_text: []const u8 = "none",
     park: bool = false,
     deny: std.ArrayList([]const u8) = .empty,
+    allow: std.ArrayList([]const u8) = .empty,
     confirm_action: ?[]const u8 = null,
     decision: ?bool = null,
     max_iterations: ?u32 = null,
@@ -91,7 +92,7 @@ fn parseArgs(ar: Allocator, argv: []const []const u8) Args {
             var b: [16]u8 = undefined;
             const l = std.ascii.lowerString(b[0..@min(v.len, 16)], v[0..@min(v.len, 16)]);
             if (eql(u8, l, "park") or eql(u8, l, "human")) a.park = true else if (eql(u8, l, "reject") or eql(u8, l, "off")) a.park = false else if (eql(u8, l, "auto") or eql(u8, l, "judge")) die(2, "--approvals {s}: the approval judge is not built in this runtime — pick one of: reject, park", .{v}) else die(2, "unknown --approvals mode '{s}' — pick one of: reject, park, auto", .{v});
-        } else if (eql(u8, f, "--deny")) a.deny.append(ar, next(argv, &i, f)) catch {} else if (eql(u8, f, "--confirm-action")) a.confirm_action = next(argv, &i, f) else if (eql(u8, f, "--decision")) {
+        } else if (eql(u8, f, "--deny")) a.deny.append(ar, next(argv, &i, f)) catch {} else if (eql(u8, f, "--allow")) a.allow.append(ar, next(argv, &i, f)) catch {} else if (eql(u8, f, "--confirm-action")) a.confirm_action = next(argv, &i, f) else if (eql(u8, f, "--decision")) {
             const v = next(argv, &i, f);
             if (eql(u8, v, "approve")) a.decision = true else if (eql(u8, v, "deny") or eql(u8, v, "reject")) a.decision = false else die(2, "--decision {s}: expected approve or deny", .{v});
         } else if (eql(u8, f, "--max-iterations")) {
@@ -318,8 +319,13 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
 
     // rules
     var deny: std.ArrayList(za.permissions.Rule) = .empty;
-    for (args.deny.items) |d| if (za.permissions.Rule.parse(d, "argv")) |r| try deny.append(ar, r);
-    const rules: za.permissions.Rules = .{ .deny = deny.items };
+    var allow: std.ArrayList(za.permissions.Rule) = .empty;
+    for ([_][]const []const u8{ args.deny.items, args.allow.items }, [_]*std.ArrayList(za.permissions.Rule){ &deny, &allow }) |given, list| for (given) |d| {
+        const r = za.permissions.Rule.parse(d, "argv") orelse die(2, "an empty rule: {s}", .{za.permissions.Rule.form_text});
+        if (!r.namesTool()) die(2, "`{s}` names no tool: {s}", .{ d, za.permissions.Rule.form_text });
+        try list.append(ar, r);
+    };
+    const rules: za.permissions.Rules = .{ .allow = allow.items, .deny = deny.items };
 
     // host
     var collector: Collector = .{ .ar = ar };
@@ -378,6 +384,7 @@ pub fn run(ar: Allocator, argv: []const []const u8, env: []const [2][]const u8, 
         .w = .{ .root = root, .home = home, .pinned_homes = pinned.items, .env = env, .rules = rules },
         .random = za.host.native_random.fill,
         .mono_ns = za.host.native_clock.mono_ns,
+        .web = &transport,
     };
     if (args.tools != .none) {
         var reg: za.tools.Registry = .{};

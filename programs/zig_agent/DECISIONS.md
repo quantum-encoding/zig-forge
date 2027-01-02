@@ -21,7 +21,7 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 | Background jobs, `RUST_AGENT_COMMAND` tagging, `/proc` sweeps | None; a command's every stage runs in its own process group, killed at the deadline or on cancel | Brief: no background jobs in v1 |
 | Fork-bomb rule | Structural: any `N(){ N\|N& };N`, whitespace ignored | Catches every name, not one spelling; the repo's leak scanner refuses the literal pattern |
 | JSON Schema `pattern` | Not checked | No regex engine in `std`; spec 06 §1.4: without one, a pattern checks nothing |
-| `todo_write` (SHOULD) and its end-of-turn guard | Not built | Outside the conformance set; a model that calls it gets the unknown-tool reply |
+| `todo_write` (SHOULD) and its end-of-turn guard | The tool is built, the guard is not | Models call it by habit and it shows where a long job stands; no run so far ended with open items |
 | `--approvals auto` / `judge` | Refused with exit 2 and a pointer to `reject`/`park` | Spec 07 leaves the judge out |
 | Verify-on-stop | Not built; `verification` reports code edits as `not verified` | Spec 03 leaves it out of the runtime and `[open]` for the CLI host; the goldens need only the no-edit and doc-only shapes |
 | Rate card | The models spec 09 names, with their schedules; any other model is `unpriced` | The full card lives in the reviewer-only sources |
@@ -67,3 +67,16 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 - `git config KEY VALUE` is held to the same list of harmless settings as `git -c KEY=VALUE`: others, such as
   `core.hooksPath` or an alias, can make a later git start a program.
 - This is a question to the operator, not a wall: a build script or a program that the agent runs can call git itself.
+
+## Outline, task list, web pages (2 Jan 2027)
+
+- Tried with a real model (`claude-opus-5-6`) on real jobs, which is what found most of the points below.
+- `outline` saves little on questions that `grep` and a partial read answer well: two questions about this repository cost
+  $0.20 and $0.20 without it, $0.23 and $0.20 with it. It is for "where is X declared" in one call and for a new tree.
+- `web_page` is confirm-class: an address can carry out what the model has read. `ro` refuses it, `rw` and `yolo` run it,
+  and `--allow 'web_page: https://host/*'` opens one site to `ro`. The address is made canonical before a rule sees it.
+  It has its own HTTP client: no key, no cookie, only public addresses at every hop.
+- A page's text comes from its `main` element where there is one. What the page marks as hidden is left out.
+- `run_command` runs a program of the working directory by its relative path. `zig run` and `make` could do so all along.
+  It is never read-only, whatever its name.
+- A rule in a form that can match no tool (`web_page(https://…)`) is refused at the start: it protected nothing, silently.

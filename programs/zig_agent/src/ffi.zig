@@ -157,6 +157,7 @@ fn createImpl(config: []const u8, cb: EventCallback, user_data: ?*anyopaque) !*H
             .w = .{ .root = r, .home = home, .pinned_homes = pinned.items, .env = env.items },
             .random = za.host.native_random.fill,
             .mono_ns = za.host.native_clock.mono_ns,
+            .web = &h.transport,
         };
         var reg: za.tools.Registry = .{};
         try za.builtins.register(&reg, ar, &h.builtins);

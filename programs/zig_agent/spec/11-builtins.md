@@ -347,7 +347,7 @@ below or on the operator's `[agent.exec] extra_allow`. That list is read from th
 config only, never a project's. Its entries are basenames, or absolute paths that admit exactly
 that file.
 
-Besides the names below, `zig`, `zmake` and `zigit` are allowed. `git` and `make` are looked up as `zigit` and `zmake`
+Besides the names below, a program of the working directory by its relative path, `zig`, `zmake` and `zigit` are allowed. `git` and `make` are looked up as `zigit` and `zmake`
 where PATH has neither under its usual name (Zigix). The guard and deny rules treat a Zigix program's two names as one
 (`rm` and `zrm`, `git` and `zigit`); an allow rule is for the name it gives.
 
@@ -360,7 +360,8 @@ Not on it: `rm`, `sh`, `bash`, `env`, `sleep`, `true`, `false`, `seq`, `xargs`, 
 Resolution [OS: POSIX]:
 - A bare name is searched for along PATH, absolute entries only. The first match that is a
   regular file with any `x` bit set wins. Not found: `executable not found on PATH: <name>`.
-- A relative path containing `/` is refused:
+- A relative path containing `/` runs the program of the working directory that it names (not so in the recorded
+  runtime). Where it names none it is refused:
   `` <argv0>: a relative path names a file in the working directory, not an installed program — run `<base>` by name and it is found on PATH ``.
 - An absolute path must canonicalise to the same file as one of the same-named binaries on PATH.
   Otherwise the text is

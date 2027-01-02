@@ -38,6 +38,10 @@ pub fn build(b: *std.Build) void {
     agent.addImport("agent_os", os_mod);
     agent.addImport("zig_regex", b.createModule(.{ .root_source_file = b.path("../zig_regex/src/root.zig"), .target = target, .optimize = optimize }));
 
+    agent.addImport("zig_lens_outline", b.createModule(.{ .root_source_file = b.path("../zig_lens/src/outline.zig"), .target = target, .optimize = optimize }));
+
+    agent.addImport("zbrowse_reader", b.createModule(.{ .root_source_file = b.path("../zbrowse/src/reader.zig"), .target = target, .optimize = optimize }));
+
     // C ABI: libzig_agent.a + include/zig_agent.h.
     const ffi_mod = b.createModule(.{
         .root_source_file = b.path("src/ffi.zig"),

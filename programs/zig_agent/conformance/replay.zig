@@ -832,6 +832,8 @@ const allowlist_tail = " — an operator extends the list with `extra_allow` und
 /// Known divergences (README table): applied to the golden side only.
 fn goldenText(ar: Allocator, scenario: []const u8, kind: enum { events, result, body }, s: []const u8) ![]const u8 {
     var t = s;
+    // The list of tools for an unknown name has this runtime's own at its end.
+    if (std.mem.eql(u8, scenario, "tool_error")) t = try std.mem.replaceOwned(u8, ar, t, "glob, grep, list_dir.", "glob, grep, list_dir, " ++ own_tools[0] ++ ", " ++ own_tools[1] ++ ".");
     if (std.mem.eql(u8, scenario, "builtins_tour")) t = try std.mem.replaceOwned(u8, ar, t, allowlist_tail, "");
     if (std.mem.eql(u8, scenario, "quantum_plain_text")) {
         if (kind == .events) {
@@ -884,7 +886,7 @@ fn compareBody(ar: Allocator, o: *Outcome, scenario: []const u8, k: usize, want_
     if ((wt == null) != (gt == null)) return note(ar, o, "request main#{d}: tools present {} vs {}", .{ k, wt != null, gt != null });
     if (wt) |wtools| {
         const a = toolList(ar, wtools);
-        const b = toolList(ar, gt.?);
+        const b = withoutOwnTools(toolList(ar, gt.?)) orelse return note(ar, o, "request main#{d}: only some of this runtime's own tools are offered", .{k});
         if (a.len != b.len) return note(ar, o, "request main#{d}: {d} tools vs {d}", .{ k, a.len, b.len });
         for (a, b) |x, y| {
             if (!std.mem.eql(u8, x.name, y.name)) return note(ar, o, "request main#{d}: tool {s} vs {s}", .{ k, x.name, y.name });
@@ -907,6 +909,24 @@ const own_options = [_]struct { tool: []const u8, option: []const u8, kind: []co
     .{ .tool = "grep", .option = "regex", .kind = "boolean" },
 };
 
+/// Tools that the recorded runtime had not. All are offered, or none where the run names its tools;
+/// they are then left out.
+const own_tools = [_][]const u8{ "outline", "web_page" };
+
+fn withoutOwnTools(list: []ToolEntry) ?[]const ToolEntry {
+    if (list.len == 0) return list;
+    var n: usize = 0;
+    for (list) |t| {
+        const own = for (own_tools) |name| {
+            if (std.mem.eql(u8, name, t.name)) break true;
+        } else false;
+        if (own) continue;
+        list[n] = t;
+        n += 1;
+    }
+    return if (list.len == n or list.len - n == own_tools.len) list[0..n] else null;
+}
+
 fn withoutOwn(ar: Allocator, tool: []const u8, schema: Value) !Value {
     for (own_options) |own| {
         if (!std.mem.eql(u8, own.tool, tool)) continue;
@@ -922,7 +942,7 @@ fn withoutOwn(ar: Allocator, tool: []const u8, schema: Value) !Value {
     return schema;
 }
 
-fn toolList(ar: Allocator, v: Value) []const ToolEntry {
+fn toolList(ar: Allocator, v: Value) []ToolEntry {
     var out: std.ArrayList(ToolEntry) = .empty;
     if (v == .array) for (v.array.items) |t| {
         if (get(t, "function")) |f| {
