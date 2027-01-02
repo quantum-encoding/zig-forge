@@ -312,7 +312,7 @@ MUTATIONS = [
     m("pause-keys", "a key stays down through a pause", C, "        c.keys_down = .{};\n        c.buttons = .{};\n", "        c.buttons = .{};\n"),
     m("pause-switch", "the list of windows outlives a pause", C, "        _ = c.endSwitch(false);\n        switch (c.grab) {", "        switch (c.grab) {"),
     m("pause-frame", "who waits for a frame at a pause waits for ever", C, "            w.frame_flying = false;\n            w.frame_due = true;\n        };\n        c.paused = true;", "            w.frame_flying = false;\n        };\n        c.paused = true;"),
-    m("pause-typed", "what is typed for another program reaches a client", C, "        if (c.paused) return;\n        defer c.sweep();\n        const s = c.screen();", "        defer c.sweep();\n        const s = c.screen();"),
+    m("pause-typed", "what is typed for another program reaches a client", C, "        if (c.paused) return;\n        defer c.sweep();\n        if (ev == .key and ev", "        defer c.sweep();\n        if (ev == .key and ev"),
     m("pause-drawn", "frames are drawn on another program's display", C, "        c.listTick(now);\n        if (c.paused) return;\n", "        c.listTick(now);\n"),
     m("pause-busy", "it does not sleep in a pause", C, "const work = !c.paused and (", "const work = ("),
     m("pause-cursor", "a cursor that has to wait keeps it awake in a pause", C, "if (!c.paused and (c.cursor_set_due", "if ((c.cursor_set_due"),
