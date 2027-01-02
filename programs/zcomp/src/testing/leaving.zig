@@ -309,6 +309,7 @@ test "leaving: the session ends when all is closed; a note half typed is asked a
         try t.leave(up, true);
         try expect(t.notes.ui.isOpen(t.notes.ask.widget()));
         try expect(t.panel.choice == null and !t.counter.quit);
+        try expectEqual(.asking, t.w.comp.leaving.?.state);
         // Once more, as one does who thinks that nothing happened: no question, and no harm.
         try t.leave(up, false);
         try expect(t.panel.ui.n_overlays == 0 and t.panel.choice == null);
@@ -381,7 +382,13 @@ test "leaving: a program that answers while it is named takes the question away"
     t.w.now += 6 * s;
     for (0..8) |_| try t.w.run();
     try expect(t.panel.ui.isOpen(t.panel.dead.widget()));
-    try slow.send(1, .{ .ack_close = .{ .serial = (try slow.last(.close)).serial } });
+    const serial = (try slow.last(.close)).serial;
+    try slow.send(1, .{ .ack_close = .{ .serial = serial } });
+    try slow.send(1, .{ .close_state = .{ .serial = serial, .state = .asking } });
+    for (0..8) |_| try t.w.run();
+    try expectEqual(0, t.panel.ui.n_overlays);
+    try expectEqual(slow.win(1), t.w.comp.focused.?);
+    try expect(t.panel.choice == null);
     try slow.send(1, .window_destroy);
     for (0..8) |_| try t.w.run();
     try expectEqual(0, t.panel.ui.n_overlays);
