@@ -160,6 +160,14 @@ pub const Panel = struct {
         }
     }
 
+    /// Ask, as if it had been chosen in the menu: for a request that comes from elsewhere, as the machine's power
+    /// button. A question that is open stays, and a menu is closed.
+    pub fn askFor(self: *Panel, end: End) void {
+        if (self.want == .ask or self.ui.isOpen(self.ask.widget())) return;
+        if (self.ui.isOpen(self.menu.widget())) self.menu.close(&self.ui);
+        self.want = .{ .ask = end };
+    }
+
     /// What the question for `end` says; it is good until the next.
     pub fn warning(self: *Panel, end: End) []const u8 {
         return self.model.warning(end, &self.ask_text);
