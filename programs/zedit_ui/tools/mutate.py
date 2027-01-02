@@ -71,7 +71,7 @@ MUTATIONS = [
     m("name-raw", "a name is shown with what is in it", W, "const safe = names.safe(&s, rest);", "const safe = std.fmt.bufPrint(&s, \"{s}\", .{rest}) catch \"\";"),
     m("title-raw", "the title has a name with what is in it", W, "names.safe(&b, self.called()), if", "std.fmt.bufPrint(&b, \"{s}\", .{self.called()}) catch \"\", if"),
     m("search-stale", "a search goes on in a text that has changed", W, "        // A search goes by a text that stays as it is.\n        self.endFind();\n"),
-    m("search-hangs", "Esc does not end a search", W, "            if (self.finder != null) {\n                self.endFind();\n                self.say(\"Stopped.\", .{});\n            } else if", "            if"),
+    m("search-hangs", "Esc does not end a search", W, "            if (self.finder != null or self.replacer != null) {\n                self.endFind();\n                self.area.moved();\n                self.say(\"Stopped.\", .{});\n            } else if", "            if"),
     m("state-naming", "a text that still needs a name counts as kept", W, "self.ui.n_overlays > 0 or naming) .asking", "self.ui.n_overlays > 0) .asking"),
     m("state-menu", "an open menu keeps the window from asking", W, "        if (self.ui.isOpen(self.menu.widget())) self.menu.close(&self.ui);\n        if (self.ui.n_overlays > 0) return;\n", "        if (self.ui.n_overlays > 0) return;\n"),
     m("replace-other", "what was selected by hand is replaced", W, "std.meta.eql(m, self.area.sel) and !m.isEmpty()", "!self.area.sel.isEmpty()"),
