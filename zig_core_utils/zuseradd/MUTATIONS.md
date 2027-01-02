@@ -6,7 +6,7 @@ The list is `test/mutations.json`. Again with:
 
     cd ../zunzip && python3 -I test/mutate.py ~/.local/zig-0.17.0-p2/zig zuseradd
 
-Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23 red. The nine of the suite `whole` on macOS, all red.
+Recorded 25 Dec 2026 to 2 Jan 2027 with Zig 0.17.0 (patched forge toolchain): 26 mutations, 26 red. Those of the suite `whole` on macOS.
 
 | mutation | file | suite | result | red |
 |---|---|---|---|---|
