@@ -73,7 +73,7 @@ pub fn open(prefix: []const u8) Store {
     if (read(staged.note_name)) |text| staged.recover(&s, text, s.table(.passwd)) else |e| {
         if (e != error.ENOENT) core.dieErr(failure, e, "cannot read /etc/{s}", .{staged.note_name});
     }
-    s.defs = read("login.defs") catch "";
+    s.defs = read("login.defs") catch |e| if (e == error.ENOENT) "" else core.dieErr(failure, e, "cannot read /etc/login.defs", .{});
     s.defaults = core.input.readFile(s.path("/etc/default/useradd")) catch "";
     return s;
 }

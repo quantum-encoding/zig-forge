@@ -73,6 +73,10 @@ pub const Answer = union(enum) {
     no_password,
     /// The account that is to go has somebody in it, or a program that runs.
     in_use,
+    /// Something is mounted in its home folder.
+    mounted,
+    /// A rule about who may run what names it.
+    in_rules,
     unavailable,
 };
 
@@ -575,6 +579,8 @@ pub const Window = struct {
             .busy => |s| std.fmt.bufPrint(&self.words, "Retry in {d} s.", .{s}) catch unreachable,
             .no_password => "No administrator password is set.",
             .in_use => "It is signed in, or one of its programs runs.",
+            .mounted => "Something is mounted in its home folder.",
+            .in_rules => "A rule for running commands names it.",
             .unavailable => "The settings service is not running.",
         };
         self.dialog.open(&self.ui);

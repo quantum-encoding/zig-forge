@@ -249,9 +249,9 @@ test "what is wrong is said beside its field, and the first of it has the keyboa
     open(&n, 1);
     const all = [_]struct { [4][]const u8, [4][]const u8 }{
         .{ .{ "", "", "", "" }, .{ "", "Choose a user name.", "Choose a password.", "" } },
-        .{ .{ "a:b", "-x", "a", "b" }, .{ "It cannot have a colon.", "It cannot begin with a hyphen.", "", "The passwords are not the same." } },
-        .{ .{ "", "123", "a", "" }, .{ "", "It needs at least one letter.", "", "The passwords are not the same." } },
-        .{ .{ "", "anna b", "a", "a" }, .{ "", "Only a-z, A-Z, 0-9, dot, hyphen and _", "", "" } },
+        .{ .{ "a:b", "-x", "a", "b" }, .{ "It cannot have a colon.", "It has to begin with a-z or _", "", "The passwords are not the same." } },
+        .{ .{ "", "123", "a", "" }, .{ "", "It has to begin with a-z or _", "", "The passwords are not the same." } },
+        .{ .{ "", "anna b", "a", "a" }, .{ "", "Only a-z, 0-9, hyphen and _", "", "" } },
         .{ .{ &many(65), &many(33), &many(257), &many(257) }, .{ "This is too long.", "At most 32 characters.", "This is too long.", "" } },
     };
     for (all) |c| {
@@ -291,7 +291,7 @@ test "the page takes a user name if and only if the account files do" {
         // Mostly letters that may be there, or hardly any long one would be right.
         for (s) |*c| c.* = letters[r.uintLessThan(usize, if (r.uintLessThan(u32, 40) == 0) letters.len else 10)];
         const fine = page.nameProblem(s) == null;
-        try testing.expectEqual(accounts.isName(s), fine);
+        try testing.expectEqual(accounts.isNewName(s), fine);
         good += @intFromBool(fine);
     }
     try expect(good > 5_000 and good < 45_000);
