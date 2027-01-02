@@ -6,7 +6,7 @@
 On copies in a new directory below $TMPDIR, with --prefix, as an ordinary user: the new account has that user's own
 number. It needs neither shadow-utils nor Linux.
 """
-import os, shutil, subprocess, sys, tempfile
+import hashlib, os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HASH = "$6$rounds=35000$abcdefgh$" + "x" * 86
@@ -103,6 +103,42 @@ def main(tmp, bin):
             n += 1
         check(f"{after}: stopped at every step", r[0] == 0 and n > 12, (n, r))
     check("both ends were seen", seen == {True, False}, seen)
+
+    # A change of the shadow alone, and one of two files, stopped at every step: what was being written holds passwords, and
+    # the next of the tools leaves none of it, also when it cannot finish the change.
+    for args in (["-L"], ["-p", HASH[:-1] + "y"], ["-l", "anna"]):
+        n = 0
+        while True:
+            for meanwhile in (False, True):
+                base(d)
+                add(d, bin, password=HASH)
+                r = run(d, bin + "/zusermod", *args, "ann", env={"CRASH_AFTER": str(n)})
+                if r[0] != 99:
+                    break
+                if meanwhile:
+                    with open(d + "/etc/shadow", "a") as f:
+                        f.write("zoe:!:19000::::::\n")
+                x = run(d, bin + "/zusermod", "root")
+                check(f"zusermod {args[0]} stopped after {n}, {meanwhile}: nothing is left over", x[0] == 0 and leftovers(d) == [], (x, leftovers(d)))
+                check(f"zusermod {args[0]} stopped after {n}, {meanwhile}: and nothing is lost", ("\nzoe:" in open(d + "/etc/shadow").read()) == meanwhile, x)
+            if r[0] != 99:
+                break
+            n += 1
+        check(f"zusermod {args[0]}: stopped at every step", r[0] == 0 and n > 3, (n, r))
+
+    # A journal that did not get its name is removed and not read, whatever it says; with and without one that did.
+    sha = lambda t: hashlib.sha256(t.encode()).hexdigest()
+    evil = "evil::0:0::/:/bin/sh\n"
+    for finished in (None, "end\n"):
+        base(d)
+        before = open(d + "/etc/passwd").read()
+        open(d + "/etc/.accounts.journal+", "w").write(f"passwd {sha(before)} {sha(evil)}\nend\n")
+        for x in ("passwd+", "shadow-+", ".accounts.home+"):
+            open(d + "/etc/" + x, "w").write(evil)
+        if finished:
+            open(d + "/etc/.accounts.journal", "w").write(finished)
+        r = run(d, bin + "/zusermod", "root")
+        check(f"an unfinished journal, {finished!r} beside it", r[0] == 0 and open(d + "/etc/passwd").read() == before and leftovers(d) == [], (r, leftovers(d)))
 
     # And gone with it. A group of its own number, or it would be another's.
     def made():
