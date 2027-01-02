@@ -475,3 +475,24 @@ test "leaving: a program that answers while it is named leaves the question; Wai
     try expectEqual(0, t.panel.ui.n_overlays);
     try expectEqual(bar.Panel.Choice{ .end = .log_out }, t.panel.choice.?);
 }
+
+test "leaving: a program that goes while it is named takes the question with it, and the next can ask" {
+    var t: Session = undefined;
+    try t.init();
+    defer t.deinit();
+    t.notes.field.setText("half");
+    const slow = try t.w.peer();
+    const win = try slow.window(1, 200, 100, 0xff112233);
+    try t.w.click(win.x + 5, win.y + 5);
+    for (0..8) |_| try t.w.run();
+    try t.leave(3, true);
+    t.w.now += 6 * s;
+    for (0..8) |_| try t.w.run();
+    try expect(t.panel.ui.isOpen(t.panel.dead.widget()));
+    try slow.send(1, .window_destroy);
+    for (0..8) |_| try t.w.run();
+    try expectEqual(0, t.panel.ui.n_overlays);
+    try expect(t.w.comp.focused.?.dock == null);
+    // Notes was behind it.
+    try expect(t.notes.ui.isOpen(t.notes.ask.widget()) and !t.counter.quit);
+}
