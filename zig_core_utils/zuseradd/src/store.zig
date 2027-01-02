@@ -301,6 +301,7 @@ fn writeJournal(text: []const u8) sys.Error!void {
 pub fn replace(name: []const u8, text: []const u8) sys.Error!void {
     const new = suffixed(name, "+");
     try prepare(new, text, null);
+    step();
     try sys.renameAt(etc, new, etc, name, .replace);
     try sys.fsync(etc);
 }
@@ -313,15 +314,28 @@ pub fn removeFromEtc(name: []const u8) void {
 fn backup(name: []const u8, text: []const u8) void {
     const tmp = suffixed(name, "-+");
     prepare(tmp, text, name) catch return;
+    step();
     sys.renameAt(etc, tmp, etc, suffixed(name, "-"), .replace) catch sys.unlinkAt(etc, tmp) catch {};
+}
+
+/// What was being written when a crash came and has no name yet: nobody waits for it, so it is not looked at. Of the account
+/// files one may hold passwords.
+fn forgetUnnamed() void {
+    for ([_][]const u8{ journal_name, staged.note_name }) |n| sys.unlinkAt(etc, suffixed(n, "+")) catch {};
+    for (names) |n| sys.unlinkAt(etc, suffixed(n, "-+")) catch {};
+}
+
+/// The prepared files, for which no journal waits.
+fn forgetPrepared() void {
+    for (names) |n| sys.unlinkAt(etc, suffixed(n, "+")) catch {};
 }
 
 /// Finish what a crash interrupted. A file that has changed since then is left alone, and
 /// then so are all.
 fn recover() void {
+    forgetUnnamed();
     const text = read(journal_name) catch |e| {
-        // Prepared, and never written down: nobody waits for them, and one may hold a password.
-        if (e == error.ENOENT) return for (names) |n| sys.unlinkAt(etc, suffixed(n, "+")) catch {};
+        if (e == error.ENOENT) return forgetPrepared();
         core.dieErr(failure, e, "cannot read /etc/{s}", .{journal_name});
     };
     finish: {
@@ -342,4 +356,5 @@ fn recover() void {
     }
     core.warn("a change of accounts was interrupted and cannot be finished, as the files have changed since; compare /etc/passwd, group and shadow", .{});
     sys.unlinkAt(etc, journal_name) catch {};
+    forgetPrepared();
 }

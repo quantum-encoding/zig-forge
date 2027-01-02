@@ -21,7 +21,7 @@ text of the files and needs no operating system.
 - New files are written beside the old ones, flushed, and renamed. If more than one changes, a journal,
   `/etc/.accounts.journal`, first says which is to replace what, with hashes. After a crash the next of
   these programs finishes the change, unless a file was changed by others meanwhile; then it says so
-  and leaves all as they are. Until that next run some files can be new and some old. They are
+  and leaves all as they are. What was being written and had no name yet is removed unread. Until that next run some files can be new and some old. They are
   replaced in such an order that a new user appears last and a removed one goes first.
 - The files before a change stay as `passwd-` and so on.
 - Lines that are not changed keep every byte. Values with `:` or control characters are refused, and so are
