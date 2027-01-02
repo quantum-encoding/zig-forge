@@ -12,6 +12,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "zui", .module = b.dependency("zui", .{ .target = target, .optimize = optimize }).module("zui") },
         .{ .name = "zcomp_client", .module = b.dependency("zcomp", .{ .target = target, .optimize = optimize }).module("zcomp_client") },
         .{ .name = "zedit", .module = b.dependency("zedit", .{ .target = target, .optimize = optimize }).module("zedit") },
+        // The lines of a settings file, as the desktop's own.
+        .{ .name = "prefs", .module = b.createModule(.{ .root_source_file = b.path("../zsettings_ui/src/prefs.zig"), .target = target, .optimize = optimize }) },
         .{ .name = "zfiles_ui", .module = b.dependency("zfiles_ui", .{ .target = target, .optimize = optimize }).module("zfiles_ui") },
     };
     const mod = b.addModule("zedit_ui", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize, .imports = &imports });

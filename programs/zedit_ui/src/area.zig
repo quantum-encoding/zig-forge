@@ -470,6 +470,12 @@ pub const Area = struct {
         self.done();
     }
 
+    /// The text was changed from outside, by steps that can be undone.
+    pub fn moved(self: *Area) void {
+        self.look();
+        self.edited(.at(@min(self.sel.from(), self.doc.len())));
+    }
+
     /// `s` in place of what is selected.
     pub fn insert(self: *Area, s: []const u8, kind: core.document.Kind) void {
         if (!self.sel.isEmpty()) self.doc.closeGroup();

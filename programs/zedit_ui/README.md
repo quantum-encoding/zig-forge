@@ -7,7 +7,7 @@ that uses it gives it a file system and the time.
 
 ```zig
 var win: zedit_ui.Window = undefined;
-try win.init(allocator, host, .{ .fs = zedit.os.fs(), .state_dir = dir, .seed = seed }, home);
+try win.init(allocator, host, .{ .fs = zedit.os.fs(), .state_dir = dir, .seed = seed }, home);   // Host: another, remembered, remember, now
 win.ui.resize(720, 520);                     // the size it begins with, for a question
 win.open(path);                              // or win.openLeft(names in the state folder)
 // client.App.init(..., &win.ui, win.options()), then in its loop:
@@ -43,10 +43,13 @@ Builds and tests with Zig 0.17.
   what is pasted, gets the ends of lines that the first line has.
 - **What does not show** is spelled out (`\x1B`, `\u{202E}`), as in a file's name.
 - **Lines** are wrapped at blanks, or not, and then there is a bar for sideways. Eight sizes of text; line numbers.
-- **Finding** goes as it is typed, in any case of the letters, and round at the end.
+  These choices are kept in `~/.config/ztext.conf` and hold for the next windows.
+- **Finding** goes as it is typed, in any case of the letters, and round at the end. **Replacing** is one by one or all at
+  once, which is one step to undo; what is typed for it is put in as it is.
 
 Keys: arrows, Home, End, Page Up and Down, with Ctrl by words and to the ends, with Shift to select. Ctrl+Up and Down
 scroll. Ctrl+A, C, X, V; Ctrl+Z, and Ctrl+Shift+Z or Ctrl+Y; Tab and Shift+Tab indent the selected lines. Ctrl+F finds,
+Ctrl+R replaces,
 F3 and Shift+F3 or Enter and Shift+Enter go on and back. Ctrl+G goes to a line. Ctrl+S saves, Ctrl+Shift+S under another
 name, Ctrl+N opens another window, Ctrl+W closes. Ctrl+plus, minus and 0 are for the size. F10 opens the actions, the menu
 key or Shift+F10 the menu of the text.
@@ -58,7 +61,7 @@ key or Shift+F10 the menu of the text.
 - A line goes on in a new row after 8 KiB, also where lines are not wrapped, so that no key has to go through all of it.
 - Characters that neither bundled font has, Chinese, Japanese and Korean among them, are boxes. Text that
   runs from right to left is shown from left to right.
-- There is no replacing, no colours for programs' texts, and the choices of the view are not remembered.
+- There are no colours for programs' texts.
 - While a large file is being saved the window waits for the disk. If the machine stops just then, `.NAME.zedit-` and a
   number may stay beside the file; it can be deleted.
 

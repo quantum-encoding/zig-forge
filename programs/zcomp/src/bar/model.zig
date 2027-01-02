@@ -20,10 +20,10 @@ pub const Launcher = struct {
 pub const End = enum { log_out, restart, shut_down };
 
 /// The ways out, in the order of `End`.
-pub const ways = [_]struct { label: []const u8, title: []const u8, buttons: []const []const u8 }{
-    .{ .label = "Log out", .title = "Log out?", .buttons = &.{ "Log out", "Cancel" } },
-    .{ .label = "Restart", .title = "Restart?", .buttons = &.{ "Restart", "Cancel" } },
-    .{ .label = "Shut down", .title = "Shut down?", .buttons = &.{ "Shut down", "Cancel" } },
+pub const ways = [_]struct { label: []const u8, title: []const u8, buttons: []const []const u8, again: []const []const u8 }{
+    .{ .label = "Log out", .title = "Log out?", .buttons = &.{ "Log out", "Cancel" }, .again = &.{ "Log out", "End all", "Cancel" } },
+    .{ .label = "Restart", .title = "Restart?", .buttons = &.{ "Restart", "Cancel" }, .again = &.{ "Restart", "End all", "Cancel" } },
+    .{ .label = "Shut down", .title = "Shut down?", .buttons = &.{ "Shut down", "Cancel" }, .again = &.{ "Shut down", "End all", "Cancel" } },
 };
 
 pub const Window = struct {

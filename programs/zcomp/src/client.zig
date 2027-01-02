@@ -47,6 +47,9 @@ pub const Options = struct {
     on_key: ?*const fn (*anyopaque, zui.event.Key) bool = null,
     /// The user asked for the window to close. Without this, `App.closing` is set.
     on_close: ?*const fn (*anyopaque) void = null,
+    /// What became of that, asked after each `turn` until it is settled. A program that asks the user before it
+    /// closes needs it: a session ends only when its windows are closed or the user has answered each.
+    close_state: ?*const fn (*anyopaque) CloseState = null,
     /// The window is the panel's: along the bottom edge, `height` logical pixels high, which
     /// other windows are kept off. Only on the panel's connection; `width` and the rest of the
     /// sizes are not used.
@@ -56,6 +59,8 @@ pub const Options = struct {
     on_window: ?*const fn (*anyopaque, window: u32, p.PanelFlags, title: ?[]const u8) void = null,
     /// What the program of a window calls itself; before `on_window` first tells of that window.
     on_program: ?*const fn (*anyopaque, window: u32, name: []const u8) void = null,
+    /// How `closeAll` goes on.
+    on_closing: ?*const fn (*anyopaque, window: u32, p.ClosingState) void = null,
     /// The key for the panel's menu.
     on_menu: ?*const fn (*anyopaque) void = null,
     /// The user pastes elsewhere what `offerText` offered: write it to this pipe, without waiting,
@@ -67,6 +72,15 @@ pub const Options = struct {
     /// The window has the size zcomp gave it.
     on_size: ?*const fn (*anyopaque) void = null,
     ctx: *anyopaque = undefined,
+};
+
+pub const CloseState = enum {
+    /// It closes, or is about to.
+    going,
+    /// The user has a question to answer.
+    asking,
+    /// The user wants it to stay.
+    kept,
 };
 
 pub const text_mime = "text/plain;charset=utf-8";
@@ -127,6 +141,9 @@ pub const App = struct {
     shape: p.PanelShape = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     /// A height was asked for, and zcomp has not answered.
     sizing: bool = false,
+    /// The `close` that is not settled, by its serial; 0: none. And whether it was said that the user is asked.
+    close_serial: u32 = 0,
+    close_asking: bool = false,
     /// The program should end: the user closed the window and nobody objected.
     closing: bool = false,
 
@@ -191,6 +208,35 @@ pub const App = struct {
     pub fn setBar(a: *App, height: u32) Error!void {
         a.opts.height = height;
         try a.dock();
+    }
+
+    fn tellClose(a: *App) Error!void {
+        const ask = a.opts.close_state orelse return;
+        if (a.close_serial == 0) return;
+        const state = ask(a.opts.ctx);
+        if (state == .going or (state == .asking and a.close_asking)) return;
+        const serial = a.close_serial;
+        if (state == .kept) a.close_serial = 0 else a.close_asking = true;
+        if (a.session.version < p.requestSince(.close_state)) return;
+        try a.request(window_id, .{ .close_state = .{ .serial = serial, .state = if (state == .kept) .kept else .asking } }, &.{});
+    }
+
+    /// The panel's user wants to leave: every window is asked to close, and `on_closing` tells how that goes. Again
+    /// while it goes on: the window that is waited for comes forward. False: zcomp does not know how.
+    pub fn closeAll(a: *App) Error!bool {
+        if (a.session.version < p.requestSince(.panel_close_all)) return false;
+        try a.request(0, .{ .panel_close_all = .{ .serial = a.input_serial } }, &.{});
+        return true;
+    }
+
+    /// Ask no further window.
+    pub fn keepAll(a: *App) Error!void {
+        if (a.session.version >= p.requestSince(.panel_keep)) try a.request(0, .panel_keep, &.{});
+    }
+
+    /// End the program of the window that `on_closing` just called silent.
+    pub fn endWindow(a: *App, window: u32) Error!void {
+        try a.request(0, .{ .panel_end_window = .{ .window = window, .serial = a.input_serial } }, &.{});
     }
 
     fn tellShape(a: *App) Error!void {
@@ -260,6 +306,7 @@ pub const App = struct {
             };
             if (!m.stale) try a.event(m.header.object_id, m.body);
         }
+        try a.tellClose();
         try a.draw();
         if (a.shadow == null or a.configured != null or !a.ui.dirty.isEmpty()) return;
         for (&a.asked) |*f| if (f.*) |fd| {
@@ -332,6 +379,7 @@ pub const App = struct {
                 if (zui.Theme.of(a.allocator, t)) |theme| ui.setTheme(theme) else |_| {}
             },
             .panel_program => |m| if (a.opts.on_program) |f| f(a.opts.ctx, m.window, m.name),
+            .panel_closing => |m| if (a.opts.on_closing) |f| f(a.opts.ctx, m.window, m.state),
             .panel_window_gone => |m| if (a.opts.on_window) |f| f(a.opts.ctx, m.window, .{}, null),
             .panel_menu => |m| {
                 a.input_serial = m.serial;
@@ -350,6 +398,8 @@ pub const App = struct {
             .close => |m| {
                 // The answer says the message arrived, whatever the program then decides.
                 try a.request(window_id, .{ .ack_close = .{ .serial = m.serial } }, &.{});
+                a.close_serial = m.serial;
+                a.close_asking = false;
                 if (a.opts.on_close) |f| f(a.opts.ctx) else a.closing = true;
             },
             .clipboard_send, .selection, .describe => {},

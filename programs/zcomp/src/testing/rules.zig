@@ -120,7 +120,7 @@ test "framing: descriptors on a message that takes none are refused and closed" 
 
 test "framing: an unknown opcode is refused, an event's included" {
     var buf: [64]u8 = undefined;
-    for ([_]u16{ 0, 0x17, 0x8007, 0xffff }) |op| {
+    for ([_]u16{ 0, 0x1b, 0x8007, 0xffff }) |op| {
         const m = try commitMessage(&buf, 1);
         std.mem.writeInt(u16, buf[4..6], op, .little);
         try refused(m, 0, .unknown_opcode);
@@ -1382,7 +1382,9 @@ test "not provided: no request reads the screen, grabs keys or names another cli
         "buffer_create", "buffer_destroy", "attach",        "damage",          "commit",            "ack_configure",
         "request_raise", "clipboard_offer", "clipboard_request", "set_cursor", "ack_close",
         "panel_dock",    "panel_activate", "panel_launch",  "launch",
-        "panel_shape",
+        // Closing is asked of the windows, for the panel alone; one is ended only when the compositor has just said that it
+        // does not answer ("leaving:" below).
+        "panel_shape",   "close_state",    "panel_close_all", "panel_keep", "panel_end_window",
     };
     var n: usize = 0;
     var v: u32 = 0;
@@ -1396,16 +1398,16 @@ test "not provided: no request reads the screen, grabs keys or names another cli
 
 // ---- the panel -----------------------------------------------------------------------------
 
-const bar = 30;
+pub const bar = 30;
 
 /// A panel, docked, and two ordinary clients with a window each; `b`'s has the keyboard.
-const Desk = struct {
+pub const Desk = struct {
     w: World,
     panel: *Peer,
     a: *Peer,
     b: *Peer,
 
-    fn init(t: *Desk) !void {
+    pub fn init(t: *Desk) !void {
         try t.w.init(.{});
         t.panel = try t.w.panelPeer();
         try t.panel.hello();
@@ -1423,7 +1425,7 @@ const Desk = struct {
         for (0..8) |_| try t.w.step();
     }
 
-    fn dock(t: *Desk, height: u32) !void {
+    pub fn dock(t: *Desk, height: u32) !void {
         try t.panel.send(1, .{ .panel_dock = .{ .reserve = bar, .height = height } });
     }
 
@@ -1433,7 +1435,7 @@ const Desk = struct {
     }
 
     /// The number the panel was told for the window with this title.
-    fn number(t: *Desk, title: []const u8) !u32 {
+    pub fn number(t: *Desk, title: []const u8) !u32 {
         var i = t.panel.log.items.len;
         while (i > 0) {
             i -= 1;
@@ -1446,7 +1448,7 @@ const Desk = struct {
     }
 
     /// The panel's own click: its serial, as it reached the panel.
-    fn clickBar(t: *Desk) !u32 {
+    pub fn clickBar(t: *Desk) !u32 {
         try t.w.click(320, 480 - bar / 2);
         return (try t.panel.last(.pointer_button)).serial;
     }

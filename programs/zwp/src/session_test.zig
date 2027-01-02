@@ -199,6 +199,34 @@ test "versions: the theme, and the panel's shape and programs, are version 7's" 
     }
 }
 
+test "versions: what came of a close, and closing all windows, are version 8's" {
+    for ([_]u32{ 7, 8 }) |version| {
+        var t = try Server.init(.{});
+        defer t.deinit();
+        _ = try t.send(0, .{ .hello = .{ .protocol_version = version, .client_name = "x" } });
+        _ = try t.send(0, .{ .window_create = .{ .new_id = 1 } });
+        const state: p.Request = .{ .close_state = .{ .serial = 3, .state = .kept } };
+        const rest = [_]p.Request{ .{ .panel_close_all = .{ .serial = 1 } }, .panel_keep, .{ .panel_end_window = .{ .window = 9, .serial = 1 } } };
+        var c = try Client.init();
+        defer c.deinit();
+        _ = try c.get(0, .{ .welcome = .{ .version = version, .scale = 1, .keymap_name = "us" } });
+        const closing: p.Event = .{ .panel_closing = .{ .window = 9, .state = .silent } };
+        if (version < 8) {
+            try testing.expectError(error.UnknownOpcode, t.send(1, state));
+            for (rest) |r| try testing.expectError(error.UnknownOpcode, t.send(0, r));
+            try testing.expectError(error.UnknownOpcode, c.get(0, closing));
+            continue;
+        }
+        _ = try t.send(1, state);
+        try testing.expectError(error.WrongObjectKind, t.send(0, state));
+        for (rest) |r| {
+            _ = try t.send(0, r);
+            try testing.expectError(error.WrongObjectKind, t.send(1, r));
+        }
+        try testing.expectEqual(p.ClosingState.silent, (try c.get(0, closing)).body.panel_closing.state);
+    }
+}
+
 test "panel: a dock names a window, the rest the connection, and the sizes are checked" {
     var t = try Server.init(.{});
     defer t.deinit();

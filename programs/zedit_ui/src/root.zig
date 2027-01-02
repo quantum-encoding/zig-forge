@@ -3,6 +3,7 @@
 
 pub const lines = @import("lines.zig");
 pub const area = @import("area.zig");
+pub const view = @import("view.zig");
 pub const file = @import("file.zig");
 pub const window = @import("window.zig");
 pub const Window = window.Window;

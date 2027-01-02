@@ -49,16 +49,24 @@ pub fn fitting(wanted: u8, width: u32, height: u32) u8 {
     return s;
 }
 
-/// The value in the last line that has the name; null without one.
 fn get(text: []const u8, name: Name) ?[]const u8 {
+    return valueIn(text, @tagName(name));
+}
+
+/// The value in the last line that has the name; null without one. For any file of such lines.
+pub fn valueIn(text: []const u8, name: []const u8) ?[]const u8 {
     var found: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |l| found = valueOf(l, name) orelse found;
     return found;
 }
 
-/// `text` with `name` set to `value`: in its line, or in a new one at the end.
 pub fn with(a: std.mem.Allocator, text: []const u8, name: Name, value: []const u8) error{OutOfMemory}![]u8 {
+    return withValue(a, text, @tagName(name), value);
+}
+
+/// `text` with `name` set to `value`: in its line, or in a new one at the end.
+pub fn withValue(a: std.mem.Allocator, text: []const u8, name: []const u8, value: []const u8) error{OutOfMemory}![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     var done = false;
@@ -70,17 +78,17 @@ pub fn with(a: std.mem.Allocator, text: []const u8, name: Name, value: []const u
         } else if (!done) {
             done = true;
             const comment = if (std.mem.indexOfScalar(u8, l, '#')) |i| l[i..] else "";
-            try out.print(a, "{s} = {s}{s}{s}\n", .{ @tagName(name), value, if (comment.len > 0) " " else "", comment });
+            try out.print(a, "{s} = {s}{s}{s}\n", .{ name, value, if (comment.len > 0) " " else "", comment });
         }
     }
-    if (!done) try out.print(a, "{s} = {s}\n", .{ @tagName(name), value });
+    if (!done) try out.print(a, "{s} = {s}\n", .{ name, value });
     return out.toOwnedSlice(a);
 }
 
-fn valueOf(line: []const u8, name: Name) ?[]const u8 {
+fn valueOf(line: []const u8, name: []const u8) ?[]const u8 {
     const l = line[0 .. std.mem.indexOfScalar(u8, line, '#') orelse line.len];
     const eq = std.mem.indexOfScalar(u8, l, '=') orelse return null;
-    if (!std.mem.eql(u8, std.mem.trim(u8, l[0..eq], " \t"), @tagName(name))) return null;
+    if (!std.mem.eql(u8, std.mem.trim(u8, l[0..eq], " \t"), name)) return null;
     return std.mem.trim(u8, l[eq + 1 ..], " \t\r");
 }
 

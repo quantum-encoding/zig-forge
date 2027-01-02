@@ -65,6 +65,10 @@ Requests (client → zcomp), opcodes from `0x0001`:
 | `0x0014` | `panel_launch` | connection | 0 | `pid u32`, `serial u32` (version 4, the panel) |
 | `0x0015` | `launch` | connection | 0 | `pid u32`, `serial u32` (version 5) |
 | `0x0016` | `panel_shape` | window | 0 | `x u32`, `y u32`, `width u32`, `height u32`, each at most 16384 (version 7, the panel) |
+| `0x0017` | `close_state` | window | 0 | `serial u32`, `state u32` (0 asking, 1 kept) (version 8) |
+| `0x0018` | `panel_close_all` | connection | 0 | `serial u32` (version 8, the panel) |
+| `0x0019` | `panel_keep` | connection | 0 | (version 8, the panel) |
+| `0x001A` | `panel_end_window` | connection | 0 | `window u32`, `serial u32` (version 8, the panel) |
 
 Events (zcomp → client), opcodes from `0x8001`:
 
@@ -92,6 +96,7 @@ Events (zcomp → client), opcodes from `0x8001`:
 | `0x8014` | `describe` | window | 1 (memory) | (version 6) |
 | `0x8015` | `theme` | connection | 0 | `name` (1..64 printable ASCII) (version 7) |
 | `0x8016` | `panel_program` | connection | 0 | `window`, `name` (as `client_name`) (version 7, the panel) |
+| `0x8017` | `panel_closing` | connection | 0 | `window u32`, `state u32` (0 closed, 1 asking, 2 silent, 3 kept) (version 8, the panel) |
 
 A MIME type is 1..127 bytes of printable ASCII without spaces, quotes or backslashes, with a
 `/`. Reserved flag bits and out-of-range enumerations are refused.
@@ -180,6 +185,10 @@ These are choices the spec leaves open, recorded here and in zigix-os's GUI_SPEC
   `panel_program {window, name}` says what the client of a window calls itself, for an icon.
   `panel_shape {x, y, width, height}` says where there is something in the panel's window, for a bar that
   does not reach from edge to edge: beside it nothing is drawn, and clicks go to the windows below.
+- Version 8: `close_state {serial, state}` says what came of a `close`: the user has a question to answer first,
+  or was asked and keeps the window. A window that closes says nothing. With it the panel can ask for all windows
+  before a session ends: `panel_close_all {serial}`, and `panel_closing {window, state}` says how it goes on, until
+  none is left or one is kept. `panel_keep` gives it up, and `panel_end_window` ends a window that does not answer.
 - The header `serial` is the sender's message counter; the serials the spec puts in
   payloads (`configure`, `key`, clipboard) are separate.
 - Formats are DRM fourcc codes: `AR24` (B8G8R8A8 premultiplied) and `XR24` (B8G8R8X8).

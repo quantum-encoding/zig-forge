@@ -10,8 +10,8 @@ const std = @import("std");
 pub const version_min: u32 = 1;
 /// 2 adds `close` and `ack_close`; 3 the panel's messages; 4 the panel's
 /// `panel_launch` and `panel_menu`; 5 `launch`; 6 `describe`; 7 `theme`, `panel_shape`,
-/// `panel_program` and the flag `minimised`.
-pub const version_max: u32 = 7;
+/// `panel_program` and the flag `minimised`; 8 `close_state` and the closing of all windows.
+pub const version_max: u32 = 8;
 
 pub const max_damage_rects = 64;
 pub const max_mime_types = 16;
@@ -59,6 +59,10 @@ pub const RequestOp = enum(u16) {
     panel_launch = 0x0014,
     launch = 0x0015,
     panel_shape = 0x0016,
+    close_state = 0x0017,
+    panel_close_all = 0x0018,
+    panel_keep = 0x0019,
+    panel_end_window = 0x001A,
 };
 
 pub const EventOp = enum(u16) {
@@ -84,18 +88,19 @@ pub const EventOp = enum(u16) {
     describe = 0x8014,
     theme = 0x8015,
     panel_program = 0x8016,
+    panel_closing = 0x8017,
 };
 
 pub fn requestOp(v: u16) ?RequestOp {
     return switch (v) {
-        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.panel_shape) => @enumFromInt(v),
+        @intFromEnum(RequestOp.hello)...@intFromEnum(RequestOp.panel_end_window) => @enumFromInt(v),
         else => null,
     };
 }
 
 pub fn eventOp(v: u16) ?EventOp {
     return switch (v) {
-        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.panel_program) => @enumFromInt(v),
+        @intFromEnum(EventOp.welcome)...@intFromEnum(EventOp.panel_closing) => @enumFromInt(v),
         else => null,
     };
 }
@@ -108,6 +113,7 @@ pub fn requestSince(op: RequestOp) u32 {
         .panel_launch => 4,
         .launch => 5,
         .panel_shape => 7,
+        .close_state, .panel_close_all, .panel_keep, .panel_end_window => 8,
         else => 1,
     };
 }
@@ -119,6 +125,7 @@ pub fn eventSince(op: EventOp) u32 {
         .panel_menu => 4,
         .describe => 6,
         .theme, .panel_program => 7,
+        .panel_closing => 8,
         else => 1,
     };
 }
@@ -141,15 +148,15 @@ pub fn eventFds(op: EventOp) u16 {
 /// The kind of object a request's header `object_id` must name. Id 0 is the connection.
 pub fn requestTarget(op: RequestOp) ObjectKind {
     return switch (op) {
-        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate, .panel_launch, .launch => .connection,
+        .hello, .window_create, .buffer_create, .clipboard_offer, .clipboard_request, .set_cursor, .panel_activate, .panel_launch, .launch, .panel_close_all, .panel_keep, .panel_end_window => .connection,
         .buffer_destroy => .buffer,
-        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock, .panel_shape => .window,
+        .window_destroy, .set_title, .set_min_size, .set_max_size, .attach, .damage, .commit, .ack_configure, .request_raise, .ack_close, .panel_dock, .panel_shape, .close_state => .window,
     };
 }
 
 pub fn eventTarget(op: EventOp) ObjectKind {
     return switch (op) {
-        .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone, .panel_menu, .theme, .panel_program => .connection,
+        .welcome, .clipboard_send, .selection, .protocol_error, .panel_window, .panel_window_gone, .panel_menu, .theme, .panel_program, .panel_closing => .connection,
         .buffer_release => .buffer,
         .configure, .frame_done, .focus_in, .focus_out, .key, .pointer_enter, .pointer_leave, .pointer_motion, .pointer_button, .pointer_axis, .close, .describe => .window,
     };
@@ -199,6 +206,16 @@ pub const PanelLaunch = struct { pid: u32, serial: u32 };
 /// with the input event `serial`: that child's first window may take the keyboard, unless the user
 /// does something else first. One for each key or click.
 pub const Launch = struct { pid: u32, serial: u32 };
+pub const CloseAnswer = enum(u32) {
+    /// The user has a question to answer first.
+    asking = 0,
+    /// The user was asked, and the window stays.
+    kept = 1,
+};
+/// What came of the `close` with this serial, after its `ack_close`. A window that just goes says nothing.
+pub const CloseState = struct { serial: u32, state: CloseAnswer };
+/// For a window that `panel_closing` has just called silent: its client is ended, with what is not saved in it.
+pub const PanelEndWindow = struct { window: u32, serial: u32 };
 /// `buffer` 0 hides the cursor.
 pub const SetCursor = struct { buffer: u32, hot_x: i32, hot_y: i32 };
 
@@ -227,6 +244,13 @@ pub const Request = union(RequestOp) {
     panel_launch: PanelLaunch,
     launch: Launch,
     panel_shape: PanelShape,
+    close_state: CloseState,
+    /// The user wants to leave: every window is asked to close, one after another. `serial` is that of a recent
+    /// input event the panel received. Again while that goes on, it brings forward the window that is waited for.
+    panel_close_all: Serial,
+    /// No further window is asked, and nothing more is told of it.
+    panel_keep: void,
+    panel_end_window: PanelEndWindow,
 };
 
 // ---- event payloads ----
@@ -296,6 +320,18 @@ pub const PanelWindowGone = struct { window: u32 };
 /// What the client of `window` called itself in its `hello`: its word, so good for an icon and
 /// for nothing that needs to be true. Comes before the first `panel_window` of that window.
 pub const PanelProgram = struct { window: u32, name: []const u8 };
+pub const ClosingState = enum(u32) {
+    /// None is left, and it is over. `window` is 0.
+    closed = 0,
+    /// This one has a question for the user, and was brought forward.
+    asking = 1,
+    /// This one does not answer.
+    silent = 2,
+    /// This one stays, or for 0 nobody could be asked: it is over, and the others were not asked.
+    kept = 3,
+};
+/// How `panel_close_all` goes on.
+pub const PanelClosing = struct { window: u32, state: ClosingState };
 /// How the desktop looks, by name; the colours are the toolkit's. A name that is not known changes nothing.
 pub const Theme = struct { name: []const u8 };
 
@@ -329,6 +365,7 @@ pub const Event = union(EventOp) {
     theme: Theme,
     /// To the panel alone.
     panel_program: PanelProgram,
+    panel_closing: PanelClosing,
 };
 
 test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
@@ -342,6 +379,6 @@ test "opcode ranges do not overlap and round-trip through requestOp/eventOp" {
     }
     try std.testing.expectEqual(RequestOp.hello, requestOp(1).?);
     try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0));
-    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x0017));
-    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8017));
+    try std.testing.expectEqual(@as(?RequestOp, null), requestOp(0x001B));
+    try std.testing.expectEqual(@as(?EventOp, null), eventOp(0x8018));
 }

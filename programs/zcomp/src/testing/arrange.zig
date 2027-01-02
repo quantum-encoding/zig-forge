@@ -713,6 +713,25 @@ test "a new window that is larger than the display is made to fit, and its close
     const n = a.count(.configure);
     try w.step();
     try testing.expectEqual(n, a.count(.configure));
+    try expectEqual(zr.Rect.init(0, 0, 640, 480), w.comp.chrome.outer(a.win(1).content()));
+}
+
+test "a new window that fits above the panel does not reach under it" {
+    for ([_]u32{ 300, 400, 410, 418 }) |h| {
+        var w: world.World = undefined;
+        try w.init(.{});
+        defer w.deinit();
+        const panel = try w.panelPeer();
+        try panel.hello();
+        try panel.send(0, .{ .window_create = .{ .new_id = 1 } });
+        try panel.send(1, .{ .panel_dock = .{ .reserve = 32, .height = 32 } });
+        try panel.ackCommit(1, 640, 32);
+        const a = try w.peer();
+        _ = try a.window(1, 400, h, 0xff112233);
+        const all = w.comp.chrome.outer(a.win(1).content());
+        try expectEqual(@min(24, 448 - all.h), all.y);
+        try expectEqual(@as(i32, 24), all.x);
+    }
 }
 
 test "hostile: keys, drags and clicks at random; no picture is stale and no window is lost" {
