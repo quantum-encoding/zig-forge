@@ -241,6 +241,46 @@ pub fn isName(s: []const u8) bool {
     return other;
 }
 
+/// A name for a new user or group: a letter a-z or "_" first, then those, digits and "-", at most 32 (POSIX's portable
+/// names, in small letters). Others that `isName` has may be there already, and stay.
+pub fn isNewName(s: []const u8) bool {
+    if (s.len == 0 or s.len > 32) return false;
+    for (s, 0..) |c, i| switch (c) {
+        'a'...'z', '_' => {},
+        '0'...'9', '-' => if (i == 0) return false,
+        else => return false,
+    };
+    return true;
+}
+
+/// The first line of a file of rules, as zsudo reads it, that names the user: as who may, as whom, as a group of that name,
+/// or among a command's arguments. A line that is no rule counts by the same places. From 1 on.
+pub fn ruleFor(text: []const u8, name: []const u8) ?usize {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: usize = 1;
+    while (lines.next()) |l| : (n += 1) {
+        var it = std.mem.tokenizeAny(u8, l, " \t\r");
+        const first = it.next() orelse continue;
+        if (first[0] == '#') continue;
+        // allow WHO as WHOM [with input] run PROGRAM ARGUMENT...
+        var i: usize = 1;
+        var arguments = false;
+        while (it.next()) |w| : (i += 1) {
+            if (!arguments and i > 3) {
+                if (std.mem.eql(u8, w, "run")) {
+                    arguments = true;
+                    _ = it.next();
+                }
+                continue;
+            }
+            if (i == 2) continue;
+            const who = if (i == 1 and w[0] == ':') w[1..] else w;
+            if (std.mem.eql(u8, who, name)) return n;
+        }
+    }
+    return null;
+}
+
 /// An absolute path without what has a meaning in the files, and without "..".
 pub fn isPath(s: []const u8) bool {
     if (s.len == 0 or s[0] != '/' or s.len > 4095 or !isText(s)) return false;

@@ -65,7 +65,7 @@ def main(tmp, bin):
     r = add(d, bin, "-c", "Ann Öz", password=HASH)
     check("made", r == (0, "") and there(d) == (True, True, True) and ":Ann Öz:/home/ann:" in open(d + "/etc/passwd").read(), (r, there(d)))
     check("nothing is left over", leftovers(d) == [], leftovers(d))
-    check("the home's mode", os.stat(d + "/home/ann").st_mode & 0o777 == 0o755 and os.stat(d + "/home/ann").st_uid == os.getuid())
+    check("the home's mode", os.stat(d + "/home/ann").st_mode & 0o777 == 0o700 and os.stat(d + "/home/ann").st_uid == os.getuid())
 
     for bad in ("", "a:b", "a\nb", "x" * 513):
         base(d)
@@ -197,14 +197,101 @@ def main(tmp, bin):
     open(d + "/home/ann/mine", "w").write("m")
     r = add(d, bin, password=HASH)
     check("a home that is there", r[0] == 0 and os.listdir(d + "/home/ann") == ["mine"] and leftovers(d) == [], (r, leftovers(d)))
+    # A home whose name is the other name of ann's: it is another's, and stays, whatever is done with ann and wherever that stops.
+    for other in (".ann.new", ".ann~new"):
+        def planted(with_ann):
+            base(d)
+            if with_ann:
+                add(d, bin, password=HASH)
+            with open(d + "/etc/passwd", "a") as f:
+                f.write(f"{other}:x:4242:4242::/home/{other}:/bin/sh\n")
+            os.mkdir(f"{d}/home/{other}")
+            open(f"{d}/home/{other}/diary", "w").write("mine\n")
+        mine = lambda: os.path.exists(f"{d}/home/{other}/diary") and f"\n{other}:x:4242:" in open(d + "/etc/passwd").read()
+        for what, with_ann, do in (("made", False, lambda **e: add(d, bin, password=HASH, **e)), ("removed", True, lambda **e: run(d, bin + "/zuserdel", "-r", "--whole", "ann", **e))):
+            n = 0
+            while True:
+                planted(with_ann)
+                r = do(env={"CRASH_AFTER": str(n)})
+                check(f"{other}, ann {what}, stopped after {n}: it is there", mine(), r)
+                x = run(d, bin + "/zusermod", "root")
+                check(f"{other}, ann {what}, after {n} and the next tool: it is there", x[0] == 0 and mine(), (r, x))
+                if r[0] != 99:
+                    break
+                n += 1
+            # In the way: nothing is begun, and it says so. Not in the way: done.
+            in_the_way = other == ".ann~new"
+            check(f"{other}, ann {what}: {'refused' if in_the_way else 'done'}", (r[0] != 0 and "in the way" in r[1] and there(d)[0] == with_ann) if in_the_way else r[0] == 0 and there(d)[0] != with_ann, (r, there(d)))
+
+    # A note that is not done stays the only word of its directory.
+    base(d)
+    os.makedirs(d + "/home/.mon~new/in")
+    os.chmod(d + "/home/.mon~new", 0o500)
+    note = "mon\n/home/mon\nremove\nend\n"
+    open(d + "/etc/.accounts.home", "w").write(note)
+    r = add(d, bin, password=HASH)
+    check("a directory that cannot be removed: its note is not written over", r[0] != 0 and not there(d)[0] and open(d + "/etc/.accounts.home").read() == note, r)
+    os.chmod(d + "/home/.mon~new", 0o700)
+    r = add(d, bin, password=HASH)
+    check("and then it can", r[0] == 0 and there(d) == (True, True, True) and leftovers(d) == [], (r, leftovers(d)))
+
+    # Names.
+    for bad in (".ann.new", ".ann~new", "Ann", "a.b", "9a", "-a", "a$", "a" * 33, "é", ""):
+        base(d)
+        r = [add(d, bin, name=bad), run(d, bin + "/zuseradd", "-m", "--", bad), run(d, bin + "/zgroupadd", "--", bad)]
+        add(d, bin)
+        r.append(run(d, bin + "/zusermod", "-l", bad, "ann"))
+        check(f"no account is called {bad!r}", all(x[0] for x in r) and there(d)[0] and os.listdir(d + "/home") == ["ann"] and open(d + "/etc/group").read().count("\n") == 2, r)
+    # One that is there already can go.
+    made()
+    for f in ("passwd", "shadow"):
+        t = open(f"{d}/etc/{f}").read().replace("ann", "An.n")
+        open(f"{d}/etc/{f}", "w").write(t)
+    os.rename(d + "/home/ann", d + "/home/An.n")
+    r = run(d, bin + "/zuserdel", "-r", "--whole", "An.n")
+    check("an old name can be removed", r == (0, "") and os.listdir(d + "/home") == [] and leftovers(d) == [], r)
+
+    # A rule that names the user.
+    for file, defs in (("/etc/zsudo.conf", ""), ("/etc/some/rules", "RUN_RULES /etc/some/rules\n")):
+        for rule in ("allow ann as root run any", "allow :ann as root run /bin/x", "allow bob as ann run /bin/x", "allow bob as root run /bin/passwd ann"):
+            for args in (["zuserdel", "ann"], ["zuserdel", "-f", "-r", "ann"], ["zuserdel", "-r", "--whole", "ann"], ["zusermod", "-l", "bea", "ann"]):
+                made()
+                os.makedirs(d + "/etc/some")
+                open(d + "/etc/login.defs", "w").write(defs)
+                open(d + file, "w").write("# rules\nallow annika as root run any\n" + rule + "\n")
+                r = run(d, bin + "/" + args[0], *args[1:])
+                check(f"{rule}: {' '.join(args)}", r[0] == 14 and "line 3 of" in r[1] and file in r[1] and there(d) == (True, True, True) and os.path.exists(d + "/home/ann/mine"), r)
+                open(d + file, "w").write("# ann\nallow annika as root run any\n")
+                r = run(d, bin + "/" + args[0], *args[1:])
+                check(f"without that rule: {' '.join(args)}", r[0] == 0 and not there(d)[0], r)
+    made()
+    os.mkdir(d + "/etc/zsudo.conf")
+    r = run(d, bin + "/zuserdel", "ann")
+    check("rules that cannot be read", r[0] == 14 and there(d)[0], r)
+
+    # Something mounted inside. A disk image needs no rights on macOS; on Linux a guest's test has this.
+    if sys.platform == "darwin":
+        made()
+        os.makedirs(d + "/home/ann/a/in")
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", "2m", "-fs", "HFS+", "-volname", "zwhole", tmp + "/disk.dmg"], check=True)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", d + "/home/ann/a/in", tmp + "/disk.dmg"], check=True)
+        try:
+            for args in (["-r", "--whole"], ["-r"], ["-f", "-r"]):
+                r = run(d, bin + "/zuserdel", *args, "ann")
+                check(f"mounted inside, {args}", r[0] == 13 and "/home/ann/a/in" in r[1] and there(d) == (True, True, True) and os.path.exists(d + "/home/ann/mine") and leftovers(d) == [], r)
+        finally:
+            subprocess.run(["hdiutil", "detach", "-quiet", d + "/home/ann/a/in"], check=True)
+        r = run(d, bin + "/zuserdel", "-r", "--whole", "ann")
+        check("and not any more", r == (0, "") and os.listdir(d + "/home") == [], r)
+
     # What a note can make the next tool do: nothing outside the one name beside a home.
     for note in ("", "ann\n", "ann\n/home/ann\n", "ann\n/home/ann\nmake\n", "ann\n/home/ann\nend\n", "ann\n/keep\nmove\nend\n", "ann\n/home/../keep\nremove\nend\n", "ann\n/\nremove\nend\n", "-x\n/keep\nremove\nend\n", "ann\nkeep\nremove\nend\n", "x" * 9000):
         base(d)
-        os.mkdir(d + "/home/.ann.new")
+        os.mkdir(d + "/home/.ann~new")
         os.mkdir(d + "/keep")
         open(d + "/etc/.accounts.home", "w").write(note)
         r = run(d, bin + "/zusermod", "root")
-        check(f"note {note[:20]!r}", r[0] == 0 and os.path.isdir(d + "/keep") and os.path.exists(d + "/etc/passwd") and os.path.isdir(d + "/home/.ann.new") and leftovers(d) == [".ann.new"], (r, leftovers(d)))
+        check(f"note {note[:20]!r}", r[0] == 0 and os.path.isdir(d + "/keep") and os.path.exists(d + "/etc/passwd") and os.path.isdir(d + "/home/.ann~new") and leftovers(d) == [".ann~new"], (r, leftovers(d)))
 
 
 zig = os.path.abspath(sys.argv[1])
