@@ -33,6 +33,9 @@ Recorded 25 Dec 2026 with Zig 0.17.0 (patched forge toolchain): 23 mutations, 23
 | chown-others: all files in a home get the new number | `src/common.zig` | anchors | red |  |
 | home-link: a home that is a link is filled | `src/common.zig` | anchors | red |  |
 | skel-setuid: skel's set-user-ID bits are kept | `src/common.zig` | anchors | red |  |
+| unnamed-journal: a journal that was being written stays | `src/store.zig` | whole | red | stopped after 6, then zusermod: nothing is left over; stopped after 6, then zuserdel: nothing is left over; stopped after 6, then zgroupadd: nothing is left ove… |
+| unnamed-backup: a copy of shadow that was being written stays | `src/store.zig` | whole | red | stopped after 8, then zusermod: nothing is left over; stopped after 11, then zusermod: nothing is left over; stopped after 8, then zuserdel: nothing is left ove… |
+| prepared-stays: a new shadow stays when the change cannot be finished | `src/store.zig` | whole | red | zusermod -l stopped after 4, True: nothing is left over; zusermod -l stopped after 5, True: nothing is left over; zusermod -l stopped after 6, True: nothing is … |
 | whole-late: the home gets its name before the account is there | `src/main.zig` | whole | red | stopped after 3, then zusermod: whole or not at all; stopped after 4, then zusermod: whole or not at all; stopped after 5, then zusermod: whole or not at all; s… |
 | whole-no-note: nothing says whose the new home is | `src/staged.zig` | whole | red | stopped after 2, then zusermod: nothing is left over; stopped after 3, then zusermod: nothing is left over; stopped after 4, then zusermod: nothing is left over… |
 | whole-keeps: a home without its account gets its name | `src/staged.zig` | whole | red | stopped after 2, then zusermod: whole or not at all; stopped after 3, then zusermod: whole or not at all; stopped after 4, then zusermod: whole or not at all; s… |
