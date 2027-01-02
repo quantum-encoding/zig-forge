@@ -7,7 +7,7 @@ red (at most three tests are named). Reproduce with:
 python3 -I tools/mutate.py <zig> <empty dir>
 ```
 
-Recorded with Zig 0.17.0: 47 mutations, 47 red. A mutant that does not compile is reported as invalid,
+Recorded with Zig 0.17.0: 57 mutations, 57 red. A mutant that does not compile is reported as invalid,
 never as caught.
 
 | mutation | what breaks | tests that turned red |
@@ -59,3 +59,13 @@ never as caught.
 | `search-stale` | a search goes on in a text that has changed | a long search goes by parts, and Esc ends it |
 | `search-hangs` | Esc does not end a search | a long search goes by parts, and Esc ends it |
 | `later-lost` | "Later" throws the text away | after a crash unsaved text is offered: by the file, and by an empty window |
+| `state-naming` | a text that still needs a name counts as kept | asked to close, it says whether the user has still to answer, or keeps it |
+| `state-menu` | an open menu keeps the window from asking | asked to close, it says whether the user has still to answer, or keeps it |
+| `replace-other` | what was selected by hand is replaced | replacing: one by one, all as one step, as it is typed, and not in what is read only |
+| `replace-memory` | a replacement may take any amount of memory | replacing in a large text can be stopped, and leaves it as it was; nor does it grow past the limit |
+| `replace-huge` | replacing makes a text past the limit | replacing in a large text can be stopped, and leaves it as it was; nor does it grow past the limit |
+| `replace-half` | a replacing that is stopped leaves what it did | replacing in a large text can be stopped, and leaves it as it was; nor does it grow past the limit |
+| `replace-read-only` | what is read only is replaced in | replacing: one by one, all as one step, as it is typed, and not in what is read only |
+| `view-damaged` | any size in the settings is taken | how a text is shown is remembered for the next window; a damaged file is as none |
+| `view-others` | the other lines of the settings are lost | how a text is shown is remembered for the next window; a damaged file is as none |
+| `view-silent` | a choice that is not kept is not told | how a text is shown is remembered for the next window; a damaged file is as none |

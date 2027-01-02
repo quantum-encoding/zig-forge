@@ -16,6 +16,9 @@ The `pause-`, `back-`, `away-` and `large-` rows are of 31 Dec 2026 with Zig 0.1
 survived their first run, and the tests were made to look: at a frame on its way, a cursor still to be moved, a window
 that loses the keyboard meanwhile, and the display code asked while it has no buffers.
 
+The `leave-` rows are of Zig 0.17.0: 18 mutations, 18 red. Two of them survived their first run: nothing looked whether a
+program says that it asks, or whether the bar's question goes when its program answers.
+
 Of the panel's, three survived their first run: `panel-anyone-docks` (nobody asked for the
 place where there was no panel), `panel-framed` and `bar-half-character`.
 
@@ -283,3 +286,21 @@ looked. All are red.
 | `look-back` | the background stays as it was | goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; themes: another while the session runs is in every window, the frames, the bar and the background |
 | `look-corner-solid` | the rows of the round corners hide what is below | dock: a window under it can be clicked beside it, and is not covered there; goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2; property: damage-only frames on two buffers show every window composed from scratch (+3) |
 | `look-cut-lost` | a part beside a window is not painted | Alt+Tab: a minimised window comes back, and one that goes meanwhile is not chosen; Alt+Tab: to the last one used, further with each Tab, back with Shift; Escape leaves it; a busy device: the frame and the cursor are tried again, nothing is lost (+53) |
+| `leave-all` | all windows are asked at once | leaving: a question that nobody answers does not end the session hours later; leaving: a window that asks comes forward, also one that was minimised; where it is kept the others are left alone; leaving: one that answers late goes on as any other; one that says nothing more is named, too (+2) |
+| `leave-back` | the window at the back is asked first | leaving: a pause in any part of it is a no, and nothing is asked or told after it; leaving: a program of an older version is waited for, as its question cannot be told; leaving: a program that does not answer is named, with Cancel for Enter (+9) |
+| `leave-kills` | a window that is silent is ended unasked | leaving: a pause in any part of it is a no, and nothing is asked or told after it; leaving: a program that answers while it is named takes the question away; leaving: a program that does not answer is named, with Cancel for Enter (+2) |
+| `leave-end-any` | the panel may end a window that is not silent | leaving: one that answers late goes on as any other; one that says nothing more is named, too; leaving: who does not answer is named, and ended only when the panel's user says so |
+| `leave-end-other` | the panel may end another window | leaving: who does not answer is named, and ended only when the panel's user says so |
+| `leave-anyone` | any client may have all windows closed | leaving: only the panel may ask for it, and only right after its user did something |
+| `leave-old-click` | all windows are closed without a click | leaving: only the panel may ask for it, and only right after its user did something |
+| `leave-pause` | the windows are asked on while nobody is there | leaving: a pause in any part of it is a no, and nothing is asked or told after it |
+| `leave-paused` | it begins while nobody is there | leaving: a pause in any part of it is a no, and nothing is asked or told after it |
+| `leave-hours` | a question left alone ends the session hours later | leaving: a question that nobody answers does not end the session hours later |
+| `leave-stale` | an answer to an earlier close counts | leaving: what a window says of another close, or unasked, changes nothing |
+| `leave-behind` | a window that asks stays where it is | leaving: a window that asks comes forward, also one that was minimised; where it is kept the others are left alone |
+| `leave-early` | the session ends before the windows have closed | bar: logging out asks when something is open; restarting and shutting down always do; leaving: a program that does not answer is named, with Cancel for Enter; leaving: the session ends when all is closed; a note half typed is asked about first, and Cancel keeps the session |
+| `leave-kept-goes` | the session ends though a window was kept | leaving: the session ends when all is closed; a note half typed is asked about first, and Cancel keeps the session |
+| `leave-dead-default` | Enter ends a program that does not answer | leaving: a program that does not answer is named, with Cancel for Enter |
+| `leave-dead-stays` | the question stays when its program has answered | leaving: a program that answers while it is named takes the question away |
+| `leave-start` | a program is started, and the session still ends | leaving: who starts a program meanwhile does not want to leave |
+| `leave-untold` | a program does not say that it asks | leaving: the session ends when all is closed; a note half typed is asked about first, and Cancel keeps the session |
