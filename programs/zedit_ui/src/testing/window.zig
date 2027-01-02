@@ -429,42 +429,44 @@ test "replacing in a large text can be stopped, and leaves it as it was; nor doe
     try d.init(gpa);
     defer d.deinit();
     const big = try d.arena.allocator().alloc(u8, 12 << 20);
-    @memset(big, 'x');
-    for (0..big.len / 4096) |i| big[i * 4096] = 'y';
+    @memset(big[0 .. big.len / 2], 'x');
+    @memset(big[big.len / 2 ..], 'q');
+    for (0..big.len / 256) |i| big[i * 256] = 'y';
     try d.put(path, big);
     d.win.open(path);
     d.ctrl('r');
     d.win.query.setText("y");
     d.win.with.setText("z");
+    var partly = false;
     for (0..40) |steps| {
         d.on(&d.win.every.node);
         for (0..steps) |_| if (d.win.replacer != null) d.win.tick(d.ms);
         const done = d.win.replacer == null;
+        if (!done and d.win.file.unsaved()) partly = true;
         d.press(sym.escape);
         if (done) break;
         try expect(!d.win.file.unsaved());
         try expect(std.mem.eql(u8, big, d.text()));
         try expect(d.win.find_open);
     } else return error.NeverDone;
-    try expect(d.win.file.unsaved());
+    try expect(partly and d.win.file.unsaved());
     d.ctrl('z');
     try expect(std.mem.eql(u8, big, d.text()));
-    d.ctrl('r');
-    d.win.query.setText("y");
+    // Too much by itself, and only with what stays.
     var long: [4000]u8 = undefined;
     @memset(&long, 'w');
-    d.win.with.setText(&long);
-    d.on(&d.win.every.node);
-    d.wait(1000);
-    try expect(d.win.file.unsaved());
-    d.press(sym.escape);
-    d.ctrl('z');
-    d.ctrl('r');
-    d.win.query.setText("xxxxxxxx");
-    d.on(&d.win.every.node);
-    d.wait(1000);
-    try expect(std.mem.eql(u8, big, d.text()));
-    try expect(std.mem.startsWith(u8, d.win.status.text, "The text would be too large"));
+    for ([_]usize{ 4000, 165 }) |n| {
+        d.ctrl('r');
+        d.win.query.setText("xxxxxxxxxxxxxxxx");
+        d.win.with.setText(long[0..n]);
+        d.on(&d.win.every.node);
+        d.wait(1000);
+        try expect(std.mem.eql(u8, big, d.text()));
+        try expect(std.mem.startsWith(u8, d.win.status.text, "The text would be too large"));
+        try expect(!d.win.file.unsaved());
+        d.press(sym.escape);
+    }
+    for ([_]usize{ 1, 100, 4000 }) |with| try expect(e.Window.replaceSlice(1, with) * with <= e.file.largest + with);
 }
 
 test "a long search goes by parts, and Esc ends it" {

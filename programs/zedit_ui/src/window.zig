@@ -548,13 +548,16 @@ pub const Window = struct {
         self.goOn();
     }
 
+    /// Bytes to go through at a time where `query` bytes give way to `with`: no more than makes one largest text.
+    pub fn replaceSlice(query: usize, with: usize) usize {
+        return @min(search_slice, file_mod.largest / @max(1, with) * query + 1);
+    }
+
     /// Replace some more.
     fn goOn(self: *Window) void {
         const r = &(self.replacer orelse return);
         const d = &self.file.doc;
-        // No more at a time than makes one largest text, whatever is put in for how little.
-        const slice = @min(search_slice, file_mod.largest / @max(1, self.with_len) * self.query_len + 1);
-        const done = switch (r.run(d, slice, self.area.sel) catch {
+        const done = switch (r.run(d, replaceSlice(self.query_len, self.with_len), self.area.sel) catch {
             // The text is as it was.
             r.deinit();
             self.replacer = null;
