@@ -58,6 +58,7 @@ fn execute(t: *const tools.Tool, ex: *const tools.Exec, input: Value) anyerror!t
         error.StreamTooLong => "web_page: the page is larger than 8 MiB",
         error.Timeout => "web_page: the server did not answer in time",
         error.Cancelled => "cancelled",
+        error.TlsInitializationFailed => try std.fmt.allocPrint(ar, "web_page: no secure connection to {s}{s}", .{ url, if (web.ca_pem == null) ". A system without trusted certificates of its own needs them from --ca-bundle" else "" }),
         else => try std.fmt.allocPrint(ar, "web_page: {s} could not be read: {s}", .{ url, @errorName(e) }),
     });
     return show(ar, page, offset);

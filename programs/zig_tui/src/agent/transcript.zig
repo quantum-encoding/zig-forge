@@ -33,7 +33,7 @@ pub const Tool = struct {
     input: ?[]u8 = null,
     /// `run_command`'s display string (argv / pipeline joined), once known.
     command: ?[]u8 = null,
-    /// The input's `path`, from input progress.
+    /// What the call is about: the input's `path`, `url` or `pattern`.
     path: ?[]u8 = null,
     chars: u64 = 0,
     state: ToolState = .streaming,
@@ -144,6 +144,7 @@ pub const Transcript = struct {
         }
         if (input == .object) {
             if (input.object.get("path")) |p| if (p == .string) try self.setStr(&t.path, p.string);
+            if (input.object.get("url")) |p| if (p == .string) try self.setStr(&t.path, p.string);
             if (input.object.get("pattern")) |p| if (p == .string and t.path == null) try self.setStr(&t.path, p.string);
         }
     }

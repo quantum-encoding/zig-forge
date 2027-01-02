@@ -95,3 +95,8 @@ Where the spec or the brief left a choice open: the question, the choice, why. O
 - Tried with `claude-opus-5-6`: three libraries compared by three helpers, $1.39 and 85 s. It found a real defect in
   `zig_csv2json`. Helpers cost as much as doing the work; they save time and the caller's context.
 - A host of the C interface (`zigix_agent`) has no helpers: the tool needs the command line program.
+
+## On Zigix (2 Jan 2027)
+
+- `outline`, `todo_write`, `web_page` and four helpers at once work on Zigix x86_64 (QEMU, scripted model); a helper's
+  write is refused there too. HTTPS pages need trusted certificates: the system's own, or `--ca-bundle`.

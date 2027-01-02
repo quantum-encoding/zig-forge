@@ -284,6 +284,45 @@ fn countLines(s: []const u8) usize {
     return n;
 }
 
+const Todo = struct { content: []const u8, status: []const u8 };
+
+/// The list a `todo_write` call carries, unless the call failed or never ran.
+fn todosOf(arena: std.mem.Allocator, t: *const tr.Tool) ?[]const Todo {
+    if (!std.mem.eql(u8, t.name, "todo_write")) return null;
+    switch (t.state) {
+        .executing, .done, .allowed => {},
+        else => return null,
+    }
+    const v = std.json.parseFromSliceLeaky(struct { todos: []const Todo }, arena, t.input orelse return null, .{ .ignore_unknown_fields = true }) catch return null;
+    return v.todos;
+}
+
+/// The task list: how far it is, and, for the latest list only, every task. The marks are ASCII:
+/// a console without symbols draws every other one as the same box.
+fn taskList(arena: std.mem.Allocator, out: *std.ArrayListUnmanaged(Line), cols: usize, todos: []const Todo, latest: bool) !void {
+    const sub = try spans(arena, &.{.{ .text = "        ", .style = theme.plain }});
+    var done: usize = 0;
+    for (todos) |x| {
+        if (std.mem.eql(u8, x.status, "completed")) done += 1;
+    }
+    var h = wrapper(arena, out, cols, try spans(arena, &.{.{ .text = "  \u{25CF} ", .style = theme.ok }}), sub);
+    try h.words("Tasks", theme.tool_name);
+    try h.words(try std.fmt.allocPrint(arena, " {d}/{d} done", .{ done, todos.len }), theme.dim);
+    try h.end();
+    if (!latest) return;
+    for (todos) |x| {
+        const mark: Span, const style: Style = if (std.mem.eql(u8, x.status, "completed"))
+            .{ .{ .text = "    [x] ", .style = theme.ok }, theme.dim }
+        else if (std.mem.eql(u8, x.status, "in_progress"))
+            .{ .{ .text = "    [>] ", .style = theme.running }, theme.tool_name }
+        else
+            .{ .{ .text = "    [ ] ", .style = theme.dim }, theme.plain };
+        var w = wrapper(arena, out, cols, try spans(arena, &.{mark}), sub);
+        try w.words(try expandTabs(arena, x.content), style);
+        try w.end();
+    }
+}
+
 fn toolCard(arena: std.mem.Allocator, out: *std.ArrayListUnmanaged(Line), cols: usize, t: *const tr.Tool, opts: Options) !void {
     const mark: Span = switch (t.state) {
         .streaming => .{ .text = "  \u{25CB} ", .style = theme.dim },
@@ -406,6 +445,10 @@ fn clip(s: []const u8, max: usize) []const u8 {
 pub fn layoutTranscript(arena: std.mem.Allocator, t: *const tr.Transcript, cols: usize, opts: Options) ![]Line {
     var out: std.ArrayListUnmanaged(Line) = .empty;
     var prev: ?tr.Kind = null;
+    var latest_list: ?*const tr.Tool = null;
+    for (t.entries.items) |*e| if (e.tool) |x| {
+        if (todosOf(arena, x) != null) latest_list = x;
+    };
     for (t.entries.items) |*e| {
         if (prev) |p| {
             const quiet = (p == .tool or p == .info or p == .warn or p == .err) and (e.kind == .tool or e.kind == .info or e.kind == .warn or e.kind == .err);
@@ -452,7 +495,10 @@ pub fn layoutTranscript(arena: std.mem.Allocator, t: *const tr.Transcript, cols:
                 });
                 try w.end();
             },
-            .tool => try toolCard(arena, &out, cols, e.tool.?, opts),
+            .tool => if (todosOf(arena, e.tool.?)) |todos|
+                try taskList(arena, &out, cols, todos, e.tool.? == latest_list)
+            else
+                try toolCard(arena, &out, cols, e.tool.?, opts),
         }
     }
     return out.toOwnedSlice(arena);
@@ -584,6 +630,37 @@ test "prose wraps at words, code wraps hard, wide characters do not split" {
         try texts.append(a, '|');
     }
     try std.testing.expectEqualStrings("  alpha beta|  gamma|  zig|  \u{2502} const x = |  \u{2502} 1234567890|  \u{2502} ;|  \u{2500}\u{2500}|  \u{4E2D}\u{6587}\u{4E2D}\u{6587}\u{4E2D}|", texts.items);
+}
+
+test "the latest task list is shown whole, earlier ones by their count, a failed one as its error" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var t = tr.Transcript.init(std.testing.allocator);
+    defer t.deinit();
+    const events = [_][]const u8{
+        \\{"type":"tool_executing","id":"a","name":"todo_write","input":{"todos":[{"content":"read","status":"in_progress"},{"content":"fix","status":"pending"}]}}
+        ,
+        \\{"type":"tool_result","id":"a","name":"todo_write","preview":"Updated todo list: 2 item(s)","data":{"todos":[]}}
+        ,
+        \\{"type":"tool_executing","id":"b","name":"todo_write","input":{"todos":[{"content":"read","status":"completed"},{"content":"fix the long one","status":"in_progress"},{"content":"test","status":"pending"}]}}
+        ,
+        \\{"type":"tool_result","id":"b","name":"todo_write","preview":"Updated todo list: 3 item(s)","data":{"todos":[]}}
+        ,
+        \\{"type":"tool_executing","id":"c","name":"todo_write","input":{"todos":[{"content":"","status":"pending"}]}}
+        ,
+        \\{"type":"tool_result","id":"c","name":"todo_write","preview":"item 1 has no content","data":{"error":"item 1 has no content"}}
+        ,
+    };
+    for (events) |e| try t.apply(try ev.parse(a, e));
+    var texts: std.ArrayListUnmanaged(u8) = .empty;
+    for (try layoutTranscript(a, &t, 18, .{})) |l| {
+        for (l.spans) |s| try texts.appendSlice(a, s.text);
+        try texts.append(a, '|');
+    }
+    const want = "  \u{25CF} Tasks 0/2 done|  \u{25CF} Tasks 1/3 done|    [x] read|    [>] fix the|        long one|    [ ] test|";
+    try std.testing.expectEqualStrings(want, texts.items[0..@min(want.len, texts.items.len)]);
+    try std.testing.expect(std.mem.indexOf(u8, texts.items[want.len..], "no content") != null);
 }
 
 test "digits are grouped" {
