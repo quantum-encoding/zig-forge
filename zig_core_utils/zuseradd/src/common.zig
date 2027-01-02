@@ -139,6 +139,19 @@ pub fn shellOrDie(v: []const u8) []const u8 {
     return v;
 }
 
+/// Leave if a rule about who may run what names the user: whoever gets the name next would have it. The files are zsudo's and
+/// the one that login.defs gives as RUN_RULES.
+pub fn noRules(s: *const Store, name: []const u8) void {
+    for ([_]?[]const u8{ "/etc/zsudo.conf", accounts.setting(s.defs, "RUN_RULES") }) |file| {
+        const path = s.path(file orelse continue);
+        const text = core.input.readFile(path) catch |e| {
+            if (e == error.ENOENT) continue;
+            core.dieErr(14, e, "cannot read {f}, which may name user {s}", .{ core.qa(path), name });
+        };
+        if (accounts.ruleFor(text, name)) |line| core.die(14, "line {d} of {f} names user {s}; remove that rule first", .{ line, core.qf(path), name });
+    }
+}
+
 /// A process that runs as `uid`, when the accounts are those of this system.
 pub fn inUse(s: *const Store, rooted: bool, uid: u32) ?i32 {
     if (s.prefix.len > 0 or rooted or !sys.is_linux) return null;
@@ -171,10 +184,17 @@ pub fn makeHome(s: *const Store, home: []const u8, skel: []const u8, own: Owner)
         if (st.isDir() and st.uid != own.uid) core.warn("warning: it does not belong to the user", .{});
         return st.isDir();
     } else |e| if (e != error.ENOENT) return homeFailed(e, path);
+    return newHome(s, home, skel, own);
+}
+
+/// The same where nothing may be yet.
+pub fn newHome(s: *const Store, home: []const u8, skel: []const u8, own: Owner) bool {
+    const path = s.path(home);
     var bad: []const u8 = path;
     const at = core.fs.enter(path, 0o755, null, &bad) catch |e| return homeFailed(e, bad);
     defer at.close();
     sys.mkdirAt(at.dir, at.name, 0o700) catch |e| return homeFailed(e, path);
+    store.staged.isOurs(path);
     const dir = sys.openAt(at.dir, at.name, .{ .directory = true, .nofollow = true }) catch |e| return homeFailed(e, path);
     defer sys.close(dir);
     const from = sys.open(s.path(skel), .{ .directory = true }) catch |e| blank: {
@@ -187,7 +207,8 @@ pub fn makeHome(s: *const Store, home: []const u8, skel: []const u8, own: Owner)
         ok = fill(f, dir, path, own, 0);
     }
     sys.fchown(dir, own.uid, own.gid) catch |e| return homeFailed(e, path);
-    const mode = accounts.settingNumber(s.defs, "HOME_MODE") orelse 0o777 & ~(accounts.settingNumber(s.defs, "UMASK") orelse 0o022);
+    // The user's alone, if login.defs does not say otherwise.
+    const mode = accounts.settingNumber(s.defs, "HOME_MODE") orelse 0o700;
     sys.fchmod(dir, mode & 0o7777) catch |e| return homeFailed(e, path);
     return ok;
 }

@@ -91,6 +91,16 @@ pub fn encodeRequest(buf: []u8, object_id: u32, serial: u32, req: p.Request) Enc
             try w.int(u32, m.width);
             try w.int(u32, m.height);
         },
+        .close_state => |m| {
+            try w.int(u32, m.serial);
+            try w.int(u32, @intFromEnum(m.state));
+        },
+        .panel_close_all => |m| try w.int(u32, m.serial),
+        .panel_keep => {},
+        .panel_end_window => |m| {
+            try w.int(u32, m.window);
+            try w.int(u32, m.serial);
+        },
     }
     return finish(&w, @intFromEnum(req), p.requestFds(req), object_id, serial);
 }
@@ -172,6 +182,10 @@ pub fn encodeEvent(buf: []u8, object_id: u32, serial: u32, ev: p.Event) EncodeEr
             try v.checkClientName(m.name);
             try w.int(u32, m.window);
             try w.string(m.name);
+        },
+        .panel_closing => |m| {
+            try w.int(u32, m.window);
+            try w.int(u32, @intFromEnum(m.state));
         },
     }
     return finish(&w, @intFromEnum(ev), p.eventFds(ev), object_id, serial);
@@ -280,6 +294,10 @@ pub fn decodeRequest(datagram: []const u8, fds_received: usize, scratch: *Scratc
             try v.checkPanelShape(s);
             break :blk .{ .panel_shape = s };
         },
+        .close_state => .{ .close_state = .{ .serial = try r.int(u32), .state = try readEnum(p.CloseAnswer, &r) } },
+        .panel_close_all => .{ .panel_close_all = .{ .serial = try r.int(u32) } },
+        .panel_keep => .panel_keep,
+        .panel_end_window => .{ .panel_end_window = .{ .window = try r.int(u32), .serial = try r.int(u32) } },
     };
     try r.end();
     return .{ .header = h, .body = body };
@@ -360,6 +378,7 @@ pub fn decodeEvent(datagram: []const u8, fds_received: usize, scratch: *Scratch)
             try v.checkClientName(name);
             break :blk .{ .panel_program = .{ .window = window, .name = name } };
         },
+        .panel_closing => .{ .panel_closing = .{ .window = try r.int(u32), .state = try readEnum(p.ClosingState, &r) } },
     };
     try r.end();
     return .{ .header = h, .body = body };

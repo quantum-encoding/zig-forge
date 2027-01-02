@@ -146,6 +146,41 @@ test "closing a new text with Save goes on once it has a name" {
     try eq("z", d.fs.content(desk.home ++ "/b.txt").?);
 }
 
+test "asked to close, it says whether the user has still to answer, or keeps it" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const state = d.win.options().close_state.?;
+    d.typed("x");
+    // A menu is no answer: it goes, and the question comes.
+    d.press(0xff67);
+    d.close();
+    try expect(d.asks("Save before closing?"));
+    try equal(.asking, state(&d.win));
+    try d.answer("Cancel");
+    try equal(.kept, state(&d.win));
+    // To be saved first it needs a name.
+    d.close();
+    try d.answer("Save");
+    try expect(d.win.asks_for == .place);
+    try equal(.asking, state(&d.win));
+    d.press(sym.escape);
+    try equal(.kept, state(&d.win));
+    d.close();
+    try d.answer("Save");
+    d.typed("a");
+    d.fs.fail_at = d.fs.ops;
+    d.fs.fail_on = true;
+    d.press(sym.@"return");
+    try expect(d.asks("Not saved"));
+    try equal(.asking, state(&d.win));
+    d.press(sym.@"return");
+    try equal(.kept, state(&d.win));
+    d.close();
+    try d.answer("Don't save");
+    try equal(.going, state(&d.win));
+}
+
 test "changed by somebody else: asked at saving; mine, theirs or neither" {
     var d: Desk = undefined;
     try opened(&d, "one\n");
@@ -343,6 +378,97 @@ test "finding: as it is typed, on, back and round; in any case of the letters" {
     try equal(0, d.win.area.sel.from());
 }
 
+test "replacing: one by one, all as one step, as it is typed, and not in what is read only" {
+    var d: Desk = undefined;
+    try opened(&d, "one Two\ntwo two\n");
+    defer d.deinit();
+    d.ctrl('r');
+    d.typed("two");
+    d.press(sym.tab);
+    d.press(sym.tab);
+    d.press(sym.tab);
+    d.typed("$1\\&");
+    try eq("$1\\&", d.win.with.text());
+    d.press(sym.@"return");
+    try eq("one $1\\&\ntwo two\n", d.text());
+    try eq("two", d.picked());
+    // What was selected by hand is not what was found.
+    d.press(sym.escape);
+    d.ctrl(sym.home);
+    d.shift(sym.right);
+    d.ctrl('r');
+    d.win.query.setText("two");
+    d.on(&d.win.one.node);
+    try eq("one $1\\&\ntwo two\n", d.text());
+    try eq("two", d.picked());
+    d.on(&d.win.every.node);
+    d.wait(100);
+    try eq("one $1\\&\n$1\\& $1\\&\n", d.text());
+    try eq("2 replaced.", d.win.status.text);
+    d.ctrl('a'); // of the field that has the keys, or the text
+    d.press(sym.escape);
+    d.ctrl('z');
+    try eq("one $1\\&\ntwo two\n", d.text());
+    d.ctrl('z');
+    try eq("one Two\ntwo two\n", d.text());
+    try expect(!d.win.file.unsaved());
+    d.ctrl('r');
+    d.win.query.setText("three");
+    d.on(&d.win.every.node);
+    try eq("Not found.", d.win.status.text);
+    try expect(!d.win.file.unsaved());
+    d.win.file.read_only = true;
+    d.win.query.setText("two");
+    d.on(&d.win.every.node);
+    d.on(&d.win.one.node);
+    try eq("one Two\ntwo two\n", d.text());
+}
+
+test "replacing in a large text can be stopped, and leaves it as it was; nor does it grow past the limit" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const big = try d.arena.allocator().alloc(u8, 12 << 20);
+    @memset(big[0 .. big.len / 2], 'x');
+    @memset(big[big.len / 2 ..], 'q');
+    for (0..big.len / 256) |i| big[i * 256] = 'y';
+    try d.put(path, big);
+    d.win.open(path);
+    d.ctrl('r');
+    d.win.query.setText("y");
+    d.win.with.setText("z");
+    var partly = false;
+    for (0..40) |steps| {
+        d.on(&d.win.every.node);
+        for (0..steps) |_| if (d.win.replacer != null) d.win.tick(d.ms);
+        const done = d.win.replacer == null;
+        if (!done and d.win.file.unsaved()) partly = true;
+        d.press(sym.escape);
+        if (done) break;
+        try expect(!d.win.file.unsaved());
+        try expect(std.mem.eql(u8, big, d.text()));
+        try expect(d.win.find_open);
+    } else return error.NeverDone;
+    try expect(partly and d.win.file.unsaved());
+    d.ctrl('z');
+    try expect(std.mem.eql(u8, big, d.text()));
+    // Too much by itself, and only with what stays.
+    var long: [4000]u8 = undefined;
+    @memset(&long, 'w');
+    for ([_]usize{ 4000, 165 }) |n| {
+        d.ctrl('r');
+        d.win.query.setText("xxxxxxxxxxxxxxxx");
+        d.win.with.setText(long[0..n]);
+        d.on(&d.win.every.node);
+        d.wait(1000);
+        try expect(std.mem.eql(u8, big, d.text()));
+        try expect(std.mem.startsWith(u8, d.win.status.text, "The text would be too large"));
+        try expect(!d.win.file.unsaved());
+        d.press(sym.escape);
+    }
+    for ([_]usize{ 1, 100, 4000 }) |with| try expect(e.Window.replaceSlice(1, with) * with <= e.file.largest + with);
+}
+
 test "a long search goes by parts, and Esc ends it" {
     var d: Desk = undefined;
     try d.init(gpa);
@@ -396,15 +522,50 @@ test "going to a line, other windows, sizes, and the menus by keys" {
     d.ctrl('0');
     try equal(8, d.win.area.cellW());
     d.press(0xffc7); // F10
-    try expect(d.win.menu.items.len == 12);
+    try expect(d.win.menu.items.len == 10);
     d.press(sym.escape);
+    // In the smallest window all of the menu is seen.
+    const o = d.win.options();
+    d.win.ui.resize(o.min_width, o.min_height);
+    d.on(&d.win.actions.node);
+    const menu = d.win.menu.node.bounds;
+    try expect(menu.y >= 0 and menu.bottom() <= o.min_height);
+    d.press(sym.escape);
+    d.win.ui.resize(720, 520);
     d.press(0xff67);
-    try expect(d.win.menu.items.len == 7);
+    try expect(d.win.menu.items.len == 8);
     try d.choose("Select all");
     try eq("one\ntwo\nthree\n", d.picked());
     try d.choose("Show line numbers");
     try expect(d.win.area.numbers);
     try eq("one\ntwo\nthree\n", d.text());
+}
+
+test "how a text is shown is remembered for the next window; a damaged file is as none" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const a = &d.win.area;
+    try expect(a.wrap and !a.numbers and a.size == 2);
+    d.conf = "# mine\nother = 1\n";
+    try d.choose("Show line numbers");
+    try d.choose("Don't wrap");
+    d.ctrl('+');
+    d.ctrl('+');
+    try eq("# mine\nother = 1\nwrap-lines = no\nline-numbers = yes\ntext-size = 5\n", d.conf);
+    try d.die(gpa);
+    try expect(!a.wrap and a.numbers and a.size == 4);
+    d.ctrl('0');
+    try expect(std.mem.endsWith(u8, d.conf, "text-size = 3\n"));
+    for ([_][]const u8{ "wrap-lines = perhaps\nline-numbers =\ntext-size = 9\n", "text-size = 33", "text-size = 0\nwrap-lines\n", "\xff\x00=\n\n=\n" }) |text| {
+        d.conf = text;
+        try d.die(gpa);
+        try expect(a.wrap and !a.numbers and a.size == 2);
+    }
+    d.conf_fails = true;
+    d.ctrl('+');
+    try equal(3, a.size);
+    try expect(std.mem.startsWith(u8, d.win.status.text, "This choice cannot be remembered"));
 }
 
 test "a name with what does not show is shown spelled out, and kept as it is" {

@@ -26,6 +26,7 @@ const keymap = @import("keymap.zig");
 const access = @import("access.zig");
 const arrange = @import("arrange.zig");
 const chrome_mod = @import("chrome.zig");
+const mark_mod = @import("mark/root.zig");
 const Chrome = chrome_mod.Chrome;
 const Rect = zr.Rect;
 const Region = zr.Region;
@@ -59,6 +60,12 @@ pub const Options = struct {
     repeat_interval_ns: u64 = 40 * ms,
     /// How long a client may take to answer `close` before it counts as not responding.
     close_answer_ns: u64 = 5 * std.time.ns_per_s,
+    /// As all windows are asked to close: how long one may take after it answered before it says what it waits for,
+    /// and how long the user may leave its question before the others are left alone.
+    close_busy_ns: u64 = 15 * std.time.ns_per_s,
+    close_asking_ns: u64 = 300 * std.time.ns_per_s,
+    /// A client that cannot say that it asks is taken to do so after this.
+    close_old_ns: u64 = std.time.ns_per_s,
     /// Holding the close button this long warns, then this long ends the client.
     hold_warn_ns: u64 = std.time.ns_per_s,
     hold_end_ns: u64 = 3 * std.time.ns_per_s,
@@ -73,6 +80,14 @@ pub const Options = struct {
     first_window_ns: u64 = 20 * std.time.ns_per_s,
     /// Null: "us".
     layout: ?*const keymap.Layout = null,
+    mark: Show = .none,
+    /// For who wants no movement: of the mark only its light changes.
+    less_motion: bool = false,
+    /// How large the login screen draws, which a session's user may have otherwise. 0: as the theme.
+    login_scale: u8 = 0,
+
+    /// The moving Z (`mark`): nowhere, as the login screen has it, or the end of it over a session's first frames.
+    pub const Show = union(enum) { none, login, welcome: mark_mod.Welcome };
 };
 
 /// A flip the device never reports is given up on after this long.
@@ -150,6 +165,8 @@ pub const Window = struct {
     /// The `close` sent and not acknowledged, and when; 0 for none.
     close_serial: u32 = 0,
     close_at: u64 = 0,
+    /// Of the last `close` it acknowledged: what `close_state` may speak of.
+    close_heard: u32 = 0,
     /// It did not acknowledge one in time, or its protocol version has none. The close button
     /// ends the client now.
     unresponsive: bool = false,
@@ -300,6 +317,8 @@ pub const Compositor = struct {
     gone: std.ArrayList(u32) = .empty,
     listed: usize = 0,
     next_list_at: u64 = 0,
+    /// All windows are being asked to close.
+    leaving: ?Leaving = null,
     focused: ?*Window = null,
     /// The program the panel, or the client `by`, started last: its next window to appear takes the
     /// keyboard, if the user has pressed nothing since.
@@ -340,6 +359,7 @@ pub const Compositor = struct {
     clip_mimes: [p.max_mime_types][p.max_mime_bytes]u8 = undefined,
     clip_lens: [p.max_mime_types]u8 = undefined,
     clip_n: usize = 0,
+    mark: ?mark_mod.Mark = null,
     cursor_image: backend_mod.CursorImage,
     cursor_custom: bool = false,
     cursor_hidden: bool = false,
@@ -381,7 +401,26 @@ pub const Compositor = struct {
         c.py = @intCast(s.h / 2 * 256);
         c.damage.add(c.screen());
         c.chrome.prepare(s.w, s.h);
+        c.mark = switch (opts.mark) {
+            .none => null,
+            .login => .login(allocator, opts.less_motion),
+            .welcome => |t| .welcome(allocator, opts.less_motion, t),
+        };
+        c.placeMark();
         return c;
+    }
+
+    fn placeMark(c: *Compositor) void {
+        const s = c.backend.size();
+        if (c.mark) |*m| m.place(s.w, s.h, if (c.opts.login_scale > 0) c.opts.login_scale else c.opts.theme.scale);
+    }
+
+    /// Of a login screen: a password is being checked, and it was refused. Only the mark shows it.
+    pub fn attemptBegan(c: *Compositor, now: u64) void {
+        if (c.mark) |*m| m.attempt(now);
+    }
+    pub fn attemptRefused(c: *Compositor, now: u64) void {
+        if (c.mark) |*m| m.refused(now);
     }
 
     /// Whoever names a window by its number may mean one that has ended since: no other window gets that number
@@ -429,6 +468,8 @@ pub const Compositor = struct {
     pub fn pause(c: *Compositor, now: u64) void {
         defer c.sweep();
         if (c.paused) return;
+        // Nobody can answer a window now, and nothing may end while nobody is there.
+        c.stay(if (c.leaving) |l| l.window else 0);
         _ = c.endSwitch(false);
         switch (c.grab) {
             .client => |w| {
@@ -518,6 +559,7 @@ pub const Compositor = struct {
     }
 
     pub fn deinit(c: *Compositor) void {
+        if (c.mark) |*m| m.deinit();
         for (c.clients.items) |cl| cl.doomed = true;
         c.sweep();
         while (c.popClosed()) |_| {}
@@ -683,6 +725,7 @@ pub const Compositor = struct {
                 };
                 if (c.panel == cl) {
                     c.panel = null;
+                    c.leaving = null;
                     c.gone.clearRetainingCapacity();
                     c.listed = 0;
                     for (c.stack.items) |w| w.listed = false;
@@ -868,10 +911,49 @@ pub const Compositor = struct {
                 const w = cl.windows.get(object).?;
                 if (w.close_serial == 0 or w.close_serial != m.serial) return fail(cl, .bad_close_serial);
                 w.close_serial = 0;
+                w.close_heard = m.serial;
                 if (w.unresponsive) {
                     w.unresponsive = false;
                     c.damageTitle(w);
                 }
+                if (c.leaving) |*l| if (l.window == w.number and l.state == .silent) {
+                    l.state = .asked;
+                    l.since = now;
+                };
+            },
+            .close_state => |m| {
+                const w = cl.windows.get(object).?;
+                // Of an earlier `close` it says nothing any more.
+                if (m.serial == 0 or m.serial != w.close_heard) return;
+                const l = if (c.leaving) |*l| l else return;
+                if (l.window == w.number) l.said = m.state;
+                c.leaveTick(now);
+            },
+            .panel_close_all => |m| {
+                if (!cl.panel) return fail(cl, .not_panel);
+                if (!c.acted(cl, m.serial, now)) return c.tellLeaving(0, .kept);
+                if (c.paused) return c.tellLeaving(0, .kept);
+                if (c.leaving) |l| {
+                    if (l.state == .asking) if (c.listedWindow(l.window)) |w| c.bring(w);
+                    return c.tellLeaving(l.window, switch (l.state) {
+                        .asked => return,
+                        .asking => .asking,
+                        .silent => .silent,
+                    });
+                }
+                c.leaving = .{ .since = now };
+                c.leaveTick(now);
+            },
+            .panel_keep => {
+                if (!cl.panel) return fail(cl, .not_panel);
+                c.leaving = null;
+            },
+            .panel_end_window => |m| {
+                if (!cl.panel) return fail(cl, .not_panel);
+                const l = c.leaving orelse return;
+                // What it says after it was named does not save it from the user's word.
+                if (!l.named or l.window != m.window or !c.acted(cl, m.serial, now)) return;
+                if (c.listedWindow(m.window)) |w| fail(w.client, .closed_by_user);
             },
             .request_raise => |m| {
                 const w = cl.windows.get(object).?;
@@ -1167,6 +1249,7 @@ pub const Compositor = struct {
             c.lose(w);
         }
         if (w.dock != null) c.commitDock(w, was_mapped) else if (now_mapped and !was_mapped) c.focusNew(w, now);
+        if (w.dock == null and now_mapped and !was_mapped) if (c.mark) |*m| if (!m.at.intersect(c.outer(w)).isEmpty()) m.dismiss(now);
         c.pushWant(w);
     }
 
@@ -1183,12 +1266,16 @@ pub const Compositor = struct {
             w.placed = true;
             return;
         }
-        var best: Rect = Rect.init(24 * s, 24 * s, size.w, size.h);
+        // A little in from the corner, but nearer where it would reach under the panel for that.
+        const in = 24 * s;
+        const from_x = if (size.w <= scr.w) @min(in, scr.w - size.w) else in;
+        const from_y = if (size.h <= scr.h) @min(in, scr.h - size.h) else in;
+        var best: Rect = Rect.init(from_x, from_y, size.w, size.h);
         var least: u64 = std.math.maxInt(u64);
         var y = best.y;
-        while (y == 24 * s or y + size.h <= scr.h) : (y += 48 * s) {
-            var x: i32 = 24 * s;
-            while (x == 24 * s or x + size.w <= scr.w) : (x += 48 * s) {
+        while (y == from_y or y + size.h <= scr.h) : (y += 48 * s) {
+            var x: i32 = from_x;
+            while (x == from_x or x + size.w <= scr.w) : (x += 48 * s) {
                 const at = Rect.init(x, y, size.w, size.h);
                 var covered: u64 = 0;
                 for (c.stack.items) |o| {
@@ -1632,12 +1719,16 @@ pub const Compositor = struct {
     /// one already known not to answer is ended.
     fn closeClicked(c: *Compositor, w: *Window, now: u64) void {
         if (w.unresponsive) return fail(w.client, .closed_by_user);
-        // One question at a time: more clicks do not queue more.
-        if (w.close_serial != 0) return;
         if (w.client.session.version < p.eventSince(.close)) {
             w.unresponsive = true;
             return c.damageTitle(w);
         }
+        c.askToClose(w, now);
+    }
+
+    fn askToClose(c: *Compositor, w: *Window, now: u64) void {
+        // One question at a time: more clicks do not queue more.
+        if (w.close_serial != 0) return;
         w.close_serial = c.nextSerial();
         w.close_at = now;
         c.send(w.client, w.id, .{ .close = .{ .serial = w.close_serial } });
@@ -1659,6 +1750,99 @@ pub const Compositor = struct {
                 c.damageTitle(g.win);
             }
         }
+    }
+
+    /// The window that is being asked, by its number; 0: none yet.
+    const Leaving = struct {
+        window: u32 = 0,
+        since: u64,
+        state: enum { asked, asking, silent } = .asked,
+        /// What it answered, until that is acted on.
+        said: ?p.CloseAnswer = null,
+        /// The panel was told that it is silent.
+        named: bool = false,
+    };
+
+    fn listedWindow(c: *const Compositor, number: u32) ?*Window {
+        for (c.stack.items) |w| if (w.number == number and w.dock == null and w.mapped() and !w.client.doomed) return w;
+        return null;
+    }
+
+    fn tellLeaving(c: *Compositor, number: u32, state: p.ClosingState) void {
+        const cl = c.panel orelse return;
+        if (cl.session.version >= p.eventSince(.panel_closing)) c.send(cl, 0, .{ .panel_closing = .{ .window = number, .state = state } });
+    }
+
+    /// Ask no further window.
+    fn stay(c: *Compositor, number: u32) void {
+        if (c.leaving == null) return;
+        c.leaving = null;
+        c.tellLeaving(number, .kept);
+    }
+
+    /// The window that is being asked has a question.
+    fn asks(c: *Compositor, w: *Window, now: u64) void {
+        const l = &c.leaving.?;
+        if (l.state == .asking) return;
+        l.state = .asking;
+        l.since = now;
+        c.launch = null;
+        c.bring(w);
+        c.tellLeaving(w.number, .asking);
+    }
+
+    fn silent(c: *Compositor) void {
+        const l = &c.leaving.?;
+        l.state = .silent;
+        l.named = true;
+        c.tellLeaving(l.window, .silent);
+    }
+
+    /// Ask one window after another, the front one first: where the user keeps one, those behind it were not asked.
+    fn leaveTick(c: *Compositor, now: u64) void {
+        const l = if (c.leaving) |*l| l else return;
+        if (c.listedWindow(l.window)) |w| {
+            // While the user answers the panel, no window takes the keyboard for what it says, nor ends the question.
+            if (l.said) |said| if (!c.panelHasKeys()) {
+                l.said = null;
+                if (said == .kept) return c.stay(w.number);
+                c.asks(w, now);
+            };
+            const old = w.client.session.version < p.requestSince(.close_state);
+            switch (l.state) {
+                .asked => if (w.unresponsive) c.silent() else if (w.close_serial != 0) {} else if (old and now -| l.since >= c.opts.close_old_ns) c.asks(w, now) else if (now -| l.since >= c.opts.close_busy_ns) c.silent(),
+                .asking => if (now -| l.since >= c.opts.close_asking_ns) c.stay(w.number),
+                .silent => {},
+            }
+            return;
+        }
+        var i = c.stack.items.len;
+        const next = while (i > 0) {
+            i -= 1;
+            if (c.listedWindow(c.stack.items[i].number)) |w| break w;
+        } else {
+            c.leaving = null;
+            return c.tellLeaving(0, .closed);
+        };
+        l.* = .{ .window = next.number, .since = now };
+        if (next.client.session.version < p.eventSince(.close)) next.unresponsive = true;
+        // It is not ended for that alone, as by the button: the user is asked.
+        if (next.unresponsive) {
+            c.damageTitle(next);
+            return c.silent();
+        }
+        c.askToClose(next, now);
+    }
+
+    pub fn leaveDue(c: *const Compositor) ?u64 {
+        const l = c.leaving orelse return null;
+        const w = c.listedWindow(l.window) orelse return 0;
+        if (l.said != null and !c.panelHasKeys()) return 0;
+        return switch (l.state) {
+            .asked => if (w.close_serial != 0) null else l.since + if (w.client.session.version < p.requestSince(.close_state)) c.opts.close_old_ns else c.opts.close_busy_ns,
+            .asking => l.since + c.opts.close_asking_ns,
+            .silent => null,
+        };
     }
 
     fn setCloseHover(c: *Compositor, w: ?*Window) void {
@@ -1723,6 +1907,7 @@ pub const Compositor = struct {
     pub fn input(c: *Compositor, ev: input_mod.Event, now: u64) void {
         if (c.paused) return;
         defer c.sweep();
+        if (ev == .key and ev.key.pressed) if (c.mark) |*m| m.dismiss(now);
         const s = c.screen();
         switch (ev) {
             .motion_abs => |m| c.movePointer(@intCast(@as(u64, m.x) * @as(u32, @intCast(s.w)) >> 8), @intCast(@as(u64, m.y) * @as(u32, @intCast(s.h)) >> 8), now),
@@ -2070,6 +2255,7 @@ pub const Compositor = struct {
         c.damage.add(c.screen());
         const s = c.screen();
         c.chrome.prepare(@intCast(s.w), @intCast(s.h));
+        c.placeMark();
         c.px = @min(c.px, s.w * 256 - 1);
         c.py = @min(c.py, s.h * 256 - 1);
         c.cursor_move_due = true;
@@ -2099,6 +2285,10 @@ pub const Compositor = struct {
         var at: ?u64 = null;
         const work = !c.paused and (!c.damage.isEmpty() or c.anyDue());
         if (work) at = if (c.flip_at) |f| f + flip_timeout_ns else if (c.waitsForWindow()) @max(c.next_frame_at, if (c.unseen_since) |t| t + c.opts.first_window_ns else 0) else c.next_frame_at;
+        if (!c.paused and !c.waitsForWindow()) if (c.mark) |*m| if (m.due()) |t| {
+            const from = if (c.flip_at) |f| f + flip_timeout_ns else @max(t, c.next_frame_at);
+            at = @min(at orelse from, from);
+        };
         if (!c.paused and (c.cursor_set_due or c.cursor_move_due)) at = @min(at orelse c.next_frame_at, c.next_frame_at);
         if (c.repeat) |r| at = @min(at orelse r.at, r.at);
         if (c.panelReady() != null and c.anyListDue()) at = @min(at orelse c.next_list_at, c.next_list_at);
@@ -2106,6 +2296,7 @@ pub const Compositor = struct {
             const t = w.close_at + c.opts.close_answer_ns;
             at = @min(at orelse t, t);
         };
+        if (c.leaveDue()) |t| at = @min(at orelse t, t);
         if (c.grab == .close) if (c.grab.close.since) |s| {
             const t = s + if (c.grab.close.warned) c.opts.hold_end_ns else c.opts.hold_warn_ns;
             at = @min(at orelse t, t);
@@ -2122,6 +2313,7 @@ pub const Compositor = struct {
             if (c.focused) |f| c.sendKey(f, code, .repeated, now);
         };
         c.closeTick(now);
+        c.leaveTick(now);
         c.listTick(now);
         if (c.paused) return;
         if (c.cursor_move_due) c.cursor_move_due = !c.backend.moveCursor(c.px >> 8, c.py >> 8);
@@ -2137,6 +2329,7 @@ pub const Compositor = struct {
             if (now -| c.unseen_since.? < c.opts.first_window_ns) return;
         }
         c.unseen = false;
+        if (c.mark) |*m| if (m.step(now)) |r| c.addDamage(r);
         if (c.damage.isEmpty()) {
             if (!c.anyDue()) return;
             // Commits that changed nothing visible are still paced like frames.
@@ -2230,6 +2423,7 @@ pub const Compositor = struct {
 
     /// What is over all windows for a moment.
     fn paintOver(c: *Compositor, s: zr.Surface, clip: Rect) void {
+        if (c.mark) |*m| m.paint(s, clip);
         if (c.grab == .move and c.grab.move.to != .none) c.chrome.preview(s, clip, arrange.part(c.workArea(), c.grab.move.to));
         const sw = &(c.switching orelse return);
         var titles: [arrange.Switch.max][]const u8 = @splat("");

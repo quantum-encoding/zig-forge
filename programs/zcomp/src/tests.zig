@@ -3,6 +3,7 @@
 //! fake device (`gpu_test.zig`), arranging windows (`arrange.zig`), and the demo session's golden frames (`session.zig`).
 test {
     _ = @import("testing/rules.zig");
+    _ = @import("testing/leaving.zig");
     _ = @import("testing/arrange.zig");
     _ = @import("testing/frames.zig");
     _ = @import("testing/gpu_test.zig");
@@ -10,5 +11,8 @@ test {
     _ = @import("testing/panel.zig");
     _ = @import("testing/looks.zig");
     _ = @import("testing/pause.zig");
+    _ = @import("testing/mark.zig");
     _ = @import("testing/question.zig");
+    _ = @import("testing/account.zig");
+    _ = @import("testing/approval.zig");
 }

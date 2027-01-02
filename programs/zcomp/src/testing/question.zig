@@ -12,6 +12,39 @@ const sym = zui.event.sym;
 
 const zone: Facts = .{ .kind = .time_zone, .from = "UTC", .to = "Berlin, Madrid, Paris, Rome", .program = "/bin/zsettings", .process = 412, .user = "anna", .password_of = "root" };
 
+pub fn removal(a: std.mem.Allocator, s: zr.Surface) anyerror!void {
+    var q: Question = undefined;
+    var x: Asked = .{};
+    try q.init(a, .{ .kind = .remove_account, .from = "bea", .to = "", .program = "/bin/zsettings", .process = 412, .user = "anna", .password_of = "root" }, &x, Asked.submit, Asked.cancel);
+    defer q.deinit();
+    q.ui.resize(Question.width, Question.height);
+    q.begin();
+    q.ui.paintAll(s);
+}
+
+test "question: of an account it says which, and what becomes of the home folder" {
+    var x: Asked = .{};
+    for ([_]login.question.Kind{ .remove_account, .add_account, .password }, [_]usize{ 7, 5, 5 }, [_][]const u8{ "Remove account", "Continue", "Continue" }) |kind, lines, word| {
+        var q: Question = undefined;
+        var f = zone;
+        f.kind = kind;
+        f.from = if (kind == .remove_account) "bea" else "";
+        f.to = "";
+        try q.init(testing.allocator, f, &x, Asked.submit, Asked.cancel);
+        defer q.deinit();
+        q.ui.resize(Question.width, Question.height);
+        // Without the second line of the program's file.
+        try testing.expectEqual(lines - 1 + 5, q.root.kids.len);
+        try testing.expectEqualStrings(word, q.allow.label);
+        if (kind == .remove_account) {
+            try testing.expectEqualStrings("bea", q.values[0].text);
+            try testing.expectEqualStrings("Deleted, with all files in it", q.values[1].text);
+        }
+        const last = q.sign.node.bounds;
+        try expect(last.h >= 16 and last.y + last.h <= Question.height and q.password.node.bounds.h == 34 and q.allow.node.bounds.h == 34);
+    }
+}
+
 pub fn scene(comptime scale: u16, comptime wrong: bool) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
         fn render(a: std.mem.Allocator, s: zr.Surface) anyerror!void {

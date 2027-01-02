@@ -32,6 +32,7 @@ theme; the demos' widgets) by path.
 | `keymap` | the "us" layout: key code and modifiers to XKB keysym and text; `Options.layout` takes another from whoever runs zcomp |
 | `access` | who may connect: the runtime directory's type, owner and mode; the peer's uid |
 | `chrome` | the ground, borders, title bars, the list for Alt+Tab |
+| `mark` | the Zigix Z beside the login box, which turns while a password is checked, and the end of that over a session's first frames; `mark/mark.zig` names the one of its ways to move that is used |
 | `arrange` | where a maximised window or one in a half goes, and the order of Alt+Tab |
 
 Four more modules for clients: `zcomp_client` (`client.zig`: one zui window over zwp, with the
@@ -75,6 +76,12 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
   answer takes that back. Nothing is ever ended by time alone. Holding the button for 3 seconds
   ends any client, answered or not, with a warning after the first. Ending a client closes its
   connection, so all its windows go.
+- The panel can have all windows closed, for a session that is to end (`panel_close_all`). One after another gets `close`,
+  the front one first, and the next only when that one is gone: where the user keeps one, those behind it were not asked. A
+  window with a question comes forward and is waited for, 5 minutes at most. One that does not answer in 5 seconds, or says
+  nothing more in 15, is told to the panel, and ended only if its user then says so. Asked for again meanwhile, the question
+  comes forward again, and nothing else. What a window says while the panel has the keyboard waits until the panel gives it
+  back: no window can take it from the bar's question. `pause` is a no.
 - The panel is whoever has the connection the process gave to `addPanel`; the protocol has no way
   to ask for it, and its requests from anyone else end that client. Its window lies along the
   bottom, over the others, which are kept clear of it. A click on it leaves the keyboard where it

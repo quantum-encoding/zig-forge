@@ -1,4 +1,4 @@
-//! What the seat asks a person before a program of theirs changes a setting of the machine. Like the login screen it
+//! What the seat asks a person before a program of theirs changes a setting of the machine, or an account. Like the login screen it
 //! only shows and asks: the service that checks the password and makes the change is in zigix-os.
 //!
 //! All of what is asked can be read, or there is no question: a text that does not fit is an error, never cut.
@@ -10,11 +10,19 @@ const w = zui.widgets;
 const Widget = zui.Widget;
 const sym = zui.event.sym;
 
-pub const Kind = enum { time_zone, keyboard };
+pub const Kind = enum {
+    time_zone,
+    keyboard,
+    /// What follows a right password is another page (account.zig): who it is for, or the new password.
+    add_account,
+    password,
+    /// `from` is the account.
+    remove_account,
+};
 
 pub const Facts = struct {
     kind: Kind,
-    /// The setting as it is, and as it would be.
+    /// The setting as it is, and as it would be. Empty where there is none.
     from: []const u8,
     to: []const u8,
     /// The file of the program that asks, as the kernel names it. Nothing that the program says of itself.
@@ -43,6 +51,7 @@ pub const Question = struct {
     buttons: w.Box = .{ .dir = .horizontal, .constraints = &.{ .{ .flex = 1 }, .{ .flex = 1 } } },
     root: w.Box = .{ .padding = padding },
     kids: [rows + 5]Widget = undefined,
+    sizes: [rows + 5]zui.layout.Constraint = @splat(.{ .fixed = 22 }),
     process: [16]u8 = undefined,
     text: [48]u8 = undefined,
     /// Nothing is taken: before `begin`, while a password is checked, and after "no".
@@ -59,15 +68,6 @@ pub const Question = struct {
     /// The program's file has two.
     const rows = 7;
 
-    fn heights(comptime n: usize) [n + 5]zui.layout.Constraint {
-        var h: [n + 5]zui.layout.Constraint = @splat(.{ .fixed = 22 });
-        h[0] = .{ .fixed = 36 };
-        h[n + 1] = .{ .fixed = 34 };
-        h[n + 3] = .{ .fixed = 34 };
-        h[n + 4] = .{ .flex = 1 };
-        return h;
-    }
-
     /// `self` stays where it is afterwards, and so do the texts of `f`. It takes nothing until `begin`.
     pub fn init(self: *Question, allocator: std.mem.Allocator, f: Facts, ctx: *anyopaque, on_submit: *const fn (*anyopaque, []const u8) void, on_cancel: *const fn (*anyopaque) void) !void {
         self.* = .{ .ctx = ctx, .on_submit = on_submit, .on_cancel = on_cancel };
@@ -78,12 +78,23 @@ pub const Question = struct {
         self.title.text = switch (f.kind) {
             .time_zone => "Change time zone",
             .keyboard => "Change keyboard",
+            .add_account => "Add account",
+            .password => "Change password",
+            .remove_account => "Remove account",
         };
-        self.allow.label = self.title.text;
+        self.allow.label = switch (f.kind) {
+            .add_account, .password => "Continue",
+            else => self.title.text,
+        };
+        const first: [2][2][]const u8 = switch (f.kind) {
+            .time_zone, .keyboard => .{ .{ "Current", f.from }, .{ "New", f.to } },
+            .remove_account => .{ .{ "Account", f.from }, .{ "Home folder", "Deleted, with all files in it" } },
+            .add_account, .password => .{ .{ "", "" }, .{ "", "" } },
+        };
         const cut = self.fits(f.program);
         const shown = [rows][2][]const u8{
-            .{ "Current", f.from },
-            .{ "New", f.to },
+            first[0],
+            first[1],
             .{ "User", f.user },
             .{ "Requested by", f.program[0..cut] },
             .{ "", f.program[cut..] },
@@ -113,7 +124,11 @@ pub const Question = struct {
         self.kids[n..][0..4].* = .{ self.password.widget(), self.message.widget(), self.buttons.widget(), self.sign.widget() };
         self.root.background = .card;
         self.root.kids = self.kids[0 .. n + 4];
-        self.root.constraints = if (n == rows + 1) &comptime heights(rows) else &comptime heights(rows - 1);
+        self.sizes[0] = .{ .fixed = 36 };
+        self.sizes[n] = .{ .fixed = 34 };
+        self.sizes[n + 2] = .{ .fixed = 34 };
+        self.sizes[n + 3] = .{ .flex = 1 };
+        self.root.constraints = self.sizes[0 .. n + 4];
         self.ui.relayout();
         self.ui.setFocus(self.password.widget());
     }

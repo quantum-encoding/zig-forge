@@ -4,6 +4,7 @@
 //! device's numbers to pixels is the one zigix runs.
 
 const std = @import("std");
+const account = @import("account.zig");
 const zcomp = @import("zcomp");
 const zr = @import("zraster");
 const harness = @import("zraster_testing");
@@ -44,7 +45,7 @@ const Player = struct {
     scale: u32,
 
     fn init(s: *Player, scale: u16, kiosk: bool, plain: bool) !void {
-        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name, .plain = plain });
+        try s.w.init(.{ .w = out_w * @as(u32, scale), .h = out_h * @as(u32, scale), .scale = scale, .kiosk = kiosk, .theme = zui.theme.default.name, .plain = plain, .mark = if (kiosk) .login else .none });
         s.scale = scale;
         s.tablet = .{ .range_x = .{ .max = 32767 }, .range_y = .{ .max = 32767 } };
         s.keyboard = .{};
@@ -184,6 +185,7 @@ const Login = struct {
         try l.p.init(l.scale, true, l.plain);
         try l.greeter.init(testing.allocator, l, submitted);
         l.greeter.offerText(wantsText);
+        l.greeter.offerCreate(wantsText);
         _ = try l.p.w.launch(&l.greeter.ui, l.greeter.options(), &l.never);
         l.in_session = false;
     }
@@ -233,6 +235,10 @@ const Login = struct {
                     l.end();
                     try l.toSession();
                 } else {
+                    // The Z turns meanwhile, and is at rest again in the next picture.
+                    l.p.w.comp.attemptBegan(l.p.w.now);
+                    for (0..50) |_| try l.p.w.step();
+                    l.p.w.comp.attemptRefused(l.p.w.now);
                     l.greeter.refused();
                     try l.p.w.run();
                 }
@@ -703,8 +709,13 @@ test "the login screen says the keyboard's layout, also while a password is type
     try testing.expectEqualStrings("Repair", g.title.text);
 }
 
+fn accountScene(comptime name: []const u8, comptime what: account.What, comptime scale: u16) harness.Scene {
+    const size = account.size(what);
+    return .{ .name = name, .width = size[0] * scale, .height = size[1] * scale, .render = account.scene(what, scale) };
+}
+
 test "goldens: two clients draw, take focus, move, resize and close, at scales 1 and 2" {
-    var scenes: [scales.len * (shots + login_shots + 1) + 21]harness.Scene = undefined;
+    var scenes: [scales.len * (shots + login_shots + 1) + 30]harness.Scene = undefined;
     var names: [2 * (shots + login_shots)][64]u8 = undefined;
     defer for (&taken) |*t| {
         t.deinit();
@@ -728,7 +739,7 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .height = 300 * scale,
         .render = chromeScene(scale),
     };
-    scenes[scenes.len - 21 ..].* = .{
+    scenes[scenes.len - 30 ..].* = .{
         .{ .name = "chrome-dark@1x", .width = 320, .height = 440, .render = chromeIn("dark", 1) },
         .{ .name = "chrome-dark@2x", .width = 640, .height = 880, .render = chromeIn("dark", 2) },
         .{ .name = "chrome-light@1x", .width = 320, .height = 440, .render = chromeIn("light", 1) },
@@ -750,6 +761,15 @@ test "goldens: two clients draw, take focus, move, resize and close, at scales 1
         .{ .name = "question@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, false) },
         .{ .name = "question@2x", .width = 960, .height = 880, .render = @import("question.zig").scene(2, false) },
         .{ .name = "question-wrong@1x", .width = 480, .height = 440, .render = @import("question.zig").scene(1, true) },
+        .{ .name = "approval@1x", .width = 760, .height = 592, .render = @import("approval.zig").scene(.plain) },
+        .{ .name = "approval-long@1x", .width = 760, .height = 592, .render = @import("approval.zig").scene(.long) },
+        accountScene("account-permission@1x", .permission, 1),
+        accountScene("account-first@1x", .first, 1),
+        accountScene("account-first@2x", .first, 2),
+        accountScene("account-filled@1x", .filled, 1),
+        accountScene("account-problems@1x", .problems, 1),
+        accountScene("account-password@1x", .password, 1),
+        .{ .name = "question-remove@1x", .width = 480, .height = 440, .render = @import("question.zig").removal },
     };
     try harness.check(testing.allocator, &scenes, goldens.manifest, build_options.update_goldens, "goldens");
 }

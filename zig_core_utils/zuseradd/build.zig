@@ -48,6 +48,13 @@ pub fn build(b: *std.Build) void {
     c.addArg(b.graph.zig_exe);
     c.has_side_effects = true;
     anchors.dependOn(&c.step);
+
+    const whole = b.step("whole", "Stop zuseradd --whole at every step; needs python3");
+    const w = b.addSystemCommand(&.{ "python3", "-I" });
+    w.addFileArg(b.path("test/whole.py"));
+    w.addArg(b.graph.zig_exe);
+    w.has_side_effects = true;
+    whole.dependOn(&w.step);
 }
 
 const Parts = struct {

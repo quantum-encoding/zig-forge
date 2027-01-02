@@ -65,7 +65,7 @@ enter
 shot unknown
 # root, with root's own password (the test image's), and an account that is locked. That the
 # screen shows the name proves what was asked.
-to 640 329
+to 640 317
 down
 up
 clear
@@ -74,7 +74,7 @@ enter
 type test-only-root-93ab
 enter
 shot root
-to 640 329
+to 640 317
 down
 up
 clear

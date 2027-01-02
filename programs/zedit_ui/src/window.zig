@@ -12,6 +12,7 @@ const area_mod = @import("area.zig");
 const Area = area_mod.Area;
 const file_mod = @import("file.zig");
 const File = file_mod.File;
+const View = @import("view.zig").View;
 const w = zui.widgets;
 const sym = zui.event.sym;
 
@@ -22,15 +23,20 @@ pub const Host = struct {
     pub const VTable = struct {
         /// Another window with an empty text. False: there is none.
         another: *const fn (*anyopaque) bool,
+        /// The user's `view.path`; empty without it.
+        remembered: *const fn (*anyopaque, buf: *[view_max]u8) []const u8,
+        /// Write it anew. False: it could not be written.
+        remember: *const fn (*anyopaque, text: []const u8) bool,
         /// Milliseconds, from anywhere.
         now: *const fn (*anyopaque) u64,
     };
 };
 
-const Act = enum { save, save_as, another, reload, undo, redo, cut, copy, paste, all, find, go_to, wrap, numbers, larger, smaller, close };
+const Act = enum { save, save_as, another, reload, undo, redo, cut, copy, paste, all, find, replace, go_to, wrap, numbers, larger, smaller, usual, close };
 /// Bytes searched between two looks at the keyboard.
 const search_slice = 4 << 20;
 const ending = ".txt";
+pub const view_max = @import("view.zig").max;
 
 pub const Window = struct {
     ui: zui.Ui = undefined,
@@ -58,15 +64,25 @@ pub const Window = struct {
     asking_sizes: [2]zui.layout.Constraint = .{ .{ .fixed = 0 }, .{ .flex = 1 } },
     asking_kids: [2]zui.Widget = undefined,
     asks_for: enum { nothing, place, line } = .nothing,
+    /// What is typed to replace with, as zedit has it.
+    template: std.heap.ArenaAllocator,
     finding: w.Box = .{ .dir = .horizontal },
     query: w.TextField = .{ .placeholder = "Find" },
     previous: w.Button = .{ .label = "Previous" },
     next: w.Button = .{ .label = "Next" },
     find_open: bool = false,
+    replacing: w.Box = .{ .dir = .horizontal },
+    with: w.TextField = .{ .placeholder = "Replace with" },
+    one: w.Button = .{ .label = "Replace" },
+    every: w.Button = .{ .label = "Replace all" },
+    /// Only while `find_open`.
+    replace_open: bool = false,
+    with_kids: [3]zui.Widget = undefined,
     bar_kids: [4]zui.Widget = undefined,
     foot_kids: [2]zui.Widget = undefined,
     find_kids: [3]zui.Widget = undefined,
-    kids: [4]zui.Widget = undefined,
+    kids: [5]zui.Widget = undefined,
+    heights: [5]zui.layout.Constraint = undefined,
 
     menu: w.Menu = .{ .items = &.{} },
     items: [16]w.MenuItem = undefined,
@@ -80,6 +96,12 @@ pub const Window = struct {
 
     regex: ?core.regex.Regex = null,
     finder: ?core.search.Finder = null,
+    replacer: ?core.search.Replacer = null,
+    /// Lengths of what is replaced, and with what.
+    query_len: usize = 0,
+    with_len: usize = 0,
+    /// What `find` found last, for as long as nothing else is selected.
+    match: ?core.Selection = null,
     /// Where a search for what is being typed begins.
     find_from: u64 = 0,
 
@@ -97,10 +119,10 @@ pub const Window = struct {
 
     /// `self` stays where it is afterwards, and so does `home`.
     pub fn init(self: *Window, gpa: std.mem.Allocator, host: Host, env: file_mod.Env, home: []const u8) !void {
-        self.* = .{ .gpa = gpa, .host = host, .home = home, .area = .{ .doc = &self.file.doc, .gpa = gpa, .ctx = self, .cb = &area_callbacks, .limit = file_mod.largest } };
+        self.* = .{ .gpa = gpa, .host = host, .home = home, .template = .init(gpa), .area = .{ .doc = &self.file.doc, .gpa = gpa, .ctx = self, .cb = &area_callbacks, .limit = file_mod.largest } };
         try self.file.init(gpa, env);
         errdefer self.file.deinit();
-        inline for (.{ &self.save_button, &self.find_button, &self.actions, &self.previous, &self.next }, .{ saveClicked, findClicked, actionsClicked, previousClicked, nextClicked }) |b, f| b.on_click = .{ .ctx = self, .f = f };
+        inline for (.{ &self.save_button, &self.find_button, &self.actions, &self.previous, &self.next, &self.one, &self.every }, .{ saveClicked, findClicked, actionsClicked, previousClicked, nextClicked, oneClicked, everyClicked }) |b, f| b.on_click = .{ .ctx = self, .f = f };
         self.menu.on_activate = .{ .ctx = self, .f = chosen };
         self.dialog.on_result = .{ .ctx = self, .f = answered };
         self.field.on_submit = .{ .ctx = self, .f = typed };
@@ -116,35 +138,54 @@ pub const Window = struct {
         self.find_kids = .{ self.query.widget(), self.previous.widget(), self.next.widget() };
         self.finding.kids = &self.find_kids;
         self.finding.constraints = &.{ .{ .flex = 1 }, .{ .fixed = 84 }, .{ .fixed = 60 } };
+        self.with_kids = .{ self.with.widget(), self.one.widget(), self.every.widget() };
+        self.replacing.kids = &self.with_kids;
+        self.replacing.constraints = &.{ .{ .flex = 1 }, .{ .fixed = 84 }, .{ .fixed = 100 } };
         self.arrange();
         try self.ui.init(gpa, try zui.Theme.standard(gpa), self.root.widget());
         self.ui.setFocus(self.area.widget());
+        var b: [view_max]u8 = undefined;
+        const view = View.of(host.vt.remembered(host.ctx, &b));
+        self.area.wrap = view.wrap;
+        self.area.numbers = view.numbers;
+        self.area.size = view.size;
         self.area.reset();
         self.relabel();
+    }
+
+    /// What the user chose holds for the next windows, too.
+    fn remember(self: *Window) void {
+        var b: [view_max]u8 = undefined;
+        const a = &self.area;
+        const text = (View{ .wrap = a.wrap, .numbers = a.numbers, .size = a.size }).in(self.gpa, self.host.vt.remembered(self.host.ctx, &b)) catch return;
+        defer self.gpa.free(text);
+        if (!self.host.vt.remember(self.host.ctx, text)) self.say("This choice cannot be remembered: its file could not be written.", .{});
     }
 
     pub fn deinit(self: *Window) void {
         self.endFind();
         self.dropTarget();
+        self.template.deinit();
         self.area.deinit();
         self.file.deinit();
         self.ui.deinit();
     }
 
     pub fn options(self: *Window) client.Options {
-        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 380, .on_key = key, .on_close = closing, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
+        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 280, .on_key = key, .on_close = closing, .close_state = closeState, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
     }
 
     /// The parts of the window, from the top.
     fn arrange(self: *Window) void {
         var n: usize = 0;
         const last = if (self.asks_for != .nothing) self.asking_row.widget() else self.foot.widget();
-        for ([_]?zui.Widget{ self.bar.widget(), self.area.widget(), if (self.find_open) self.finding.widget() else null, last }) |k| if (k) |x| {
+        for ([_]?zui.Widget{ self.bar.widget(), self.area.widget(), if (self.find_open) self.finding.widget() else null, if (self.find_open and self.replace_open) self.replacing.widget() else null, last }) |k| if (k) |x| {
             self.kids[n] = x;
+            self.heights[n] = if (n == 1) .{ .flex = 1 } else .{ .fixed = 32 };
             n += 1;
         };
         self.root.kids = self.kids[0..n];
-        self.root.constraints = if (self.find_open) &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 32 }, .{ .fixed = 32 } } else &.{ .{ .fixed = 32 }, .{ .flex = 1 }, .{ .fixed = 32 } };
+        self.root.constraints = self.heights[0..n];
     }
 
     fn rearrange(self: *Window, keys: zui.Widget) void {
@@ -314,6 +355,7 @@ pub const Window = struct {
     }
 
     fn close(self: *Window) void {
+        if (self.ui.isOpen(self.menu.widget())) self.menu.close(&self.ui);
         if (self.ui.n_overlays > 0) return;
         if (!self.file.unsaved()) {
             self.file.forget();
@@ -414,10 +456,17 @@ pub const Window = struct {
     fn closeFind(self: *Window) void {
         self.endFind();
         self.find_open = false;
+        self.replace_open = false;
         self.rearrange(self.area.widget());
     }
 
     fn endFind(self: *Window) void {
+        if (self.replacer) |*r| {
+            // What was replaced so far is put back.
+            r.cancel(&self.file.doc);
+            r.deinit();
+        }
+        self.replacer = null;
         if (self.finder) |*f| f.deinit();
         self.finder = null;
         if (self.regex) |*r| r.deinit();
@@ -450,6 +499,7 @@ pub const Window = struct {
                 const forward = f.direction == .forward;
                 self.endFind();
                 self.area.select(.{ .anchor = m.start, .head = m.end });
+                self.match = self.area.sel;
                 self.find_from = m.start;
                 if (round) self.say("{s}", .{if (forward) "From the beginning again." else "From the end again."});
             },
@@ -461,17 +511,89 @@ pub const Window = struct {
         self.find(if (direction == .forward) self.area.sel.to() else self.area.sel.from(), direction);
     }
 
+    fn openReplace(self: *Window) void {
+        if (self.file.read_only) return refused(self, .read_only);
+        self.replace_open = true;
+        self.openFind();
+    }
+
+    /// What was found gives way to what is typed for it, and the next is found. Nothing found yet: that first.
+    fn replaceOne(self: *Window) void {
+        if (self.file.read_only) return refused(self, .read_only);
+        const found = if (self.match) |m| std.meta.eql(m, self.area.sel) and !m.isEmpty() else false;
+        if (found) {
+            self.file.doc.closeGroup();
+            self.area.insert(self.with.text(), .other);
+            self.file.doc.closeGroup();
+            // It was refused, and that is said.
+            if (self.said) return;
+        }
+        self.findNext(.forward);
+    }
+
+    fn replaceEvery(self: *Window) void {
+        if (self.file.read_only) return refused(self, .read_only);
+        self.endFind();
+        self.said = false;
+        if (self.query.text().len == 0) return;
+        self.regex = core.regex.Regex.compile(self.gpa, self.query.text(), .{ .literal = true, .ignore_case = true }) catch return self.say("That cannot be searched for.", .{});
+        // As it is typed: nothing in it stands for anything else.
+        _ = self.template.reset(.retain_capacity);
+        // A copy, for the field can be typed in meanwhile.
+        const with = self.template.allocator().dupe(u8, self.with.text()) catch return refused(self, .no_memory);
+        const template = core.regex.Template.parse(self.template.allocator(), with, true, self.regex.?.groups) catch return refused(self, .no_memory);
+        self.replacer = core.search.Replacer.init(self.gpa, &self.regex.?, template) catch return refused(self, .no_memory);
+        self.with_len = with.len;
+        self.query_len = self.query.text().len;
+        self.goOn();
+    }
+
+    /// Bytes to go through at a time where `query` bytes give way to `with`: no more than makes one largest text.
+    pub fn replaceSlice(query: usize, with: usize) usize {
+        return @min(search_slice, file_mod.largest / @max(1, with) * query + 1);
+    }
+
+    /// Replace some more.
+    fn goOn(self: *Window) void {
+        const r = &(self.replacer orelse return);
+        const d = &self.file.doc;
+        const done = switch (r.run(d, replaceSlice(self.query_len, self.with_len), self.area.sel) catch {
+            // The text is as it was.
+            r.deinit();
+            self.replacer = null;
+            self.endFind();
+            return refused(self, .no_memory);
+        }) {
+            .working => if (r.bytes.items.len > file_mod.largest) {
+                self.endFind();
+                self.area.moved();
+                return refused(self, .too_large);
+            } else return if (!self.said) self.say("Replacing\u{2026} Esc stops.", .{}),
+            .done => |n| n,
+        };
+        r.deinit();
+        self.replacer = null;
+        if (d.len() > file_mod.largest) {
+            _ = d.undo() catch {};
+            self.area.moved();
+            return refused(self, .too_large);
+        }
+        self.area.moved();
+        if (done == 0) self.say("Not found.", .{}) else self.say("{d} replaced.", .{done});
+    }
+
     // ---- time ------------------------------------------------------------------------------
 
     /// Milliseconds until `tick` has something to do; null: nothing is waiting.
     pub fn wait(self: *const Window, now: u64) ?u64 {
-        if (self.finder != null) return 0;
+        if (self.finder != null or self.replacer != null) return 0;
         const due = self.file.due(now);
         return if (self.area.pulls()) @min(due orelse area_mod.drag_ms, area_mod.drag_ms) else due;
     }
 
     pub fn tick(self: *Window, now: u64) void {
         if (self.finder != null) self.search();
+        if (self.replacer != null) self.goOn();
         if (self.area.pulls()) self.area.pull();
         if (self.file.due(now) != 0) return;
         const failed = self.file.journal.failure != null;
@@ -496,17 +618,26 @@ pub const Window = struct {
             .paste => a.want_paste = true,
             .all => a.all(),
             .find => self.openFind(),
+            .replace => self.openReplace(),
             .go_to => self.askLine(),
             .wrap => {
                 a.wrap = !a.wrap;
                 a.relaid();
+                self.remember();
             },
             .numbers => {
                 a.numbers = !a.numbers;
                 a.relaid();
+                self.remember();
             },
-            .larger => a.resizeText(a.size + 1),
-            .smaller => a.resizeText(a.size -| 1),
+            .larger, .smaller, .usual => {
+                a.resizeText(switch (act) {
+                    .larger => a.size + 1,
+                    .smaller => a.size -| 1,
+                    else => area_mod.usual_size,
+                });
+                self.remember();
+            },
             .close => self.close(),
         }
     }
@@ -523,7 +654,6 @@ pub const Window = struct {
     }
 
     fn allActions(self: *Window) void {
-        const d = &self.file.doc;
         const a = &self.area;
         const r = self.actions.node.bounds;
         const can = !self.file.read_only;
@@ -532,8 +662,6 @@ pub const Window = struct {
             .{ .save_as, "Save as\u{2026}", true },
             .{ .reload, "Load from the disk", self.file.path != null },
             .{ .another, "New window", true },
-            .{ .undo, "Undo", can and d.canUndo() },
-            .{ .redo, "Redo", can and d.canRedo() },
             .{ .go_to, "Go to line\u{2026}", true },
             .{ .wrap, if (a.wrap) "Don't wrap lines" else "Wrap lines", true },
             .{ .numbers, if (a.numbers) "Hide line numbers" else "Show line numbers", true },
@@ -557,6 +685,7 @@ pub const Window = struct {
             .{ .paste, "Paste", can },
             .{ .all, "Select all", d.len() > self.area.origin },
             .{ .find, "Find\u{2026}", true },
+            .{ .replace, "Replace\u{2026}", can },
         });
     }
 
@@ -570,7 +699,8 @@ pub const Window = struct {
 
     fn typingIn(self: *Window) ?*w.TextField {
         if (self.asks_for != .nothing and self.field.node.focused) return &self.field;
-        return if (self.find_open and self.query.node.focused) &self.query else null;
+        if (!self.find_open) return null;
+        return if (self.query.node.focused) &self.query else if (self.replace_open and self.with.node.focused) &self.with else null;
     }
 
     // ---- events ----------------------------------------------------------------------------
@@ -617,6 +747,12 @@ pub const Window = struct {
     fn findClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         const self = of(ctx.?);
         if (self.find_open) self.closeFind() else self.openFind();
+    }
+    fn oneClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).replaceOne();
+    }
+    fn everyClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        of(ctx.?).replaceEvery();
     }
     fn actionsClicked(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         const self = of(ctx.?);
@@ -685,6 +821,14 @@ pub const Window = struct {
         of(ctx).close();
     }
 
+    fn closeState(ctx: *anyopaque) client.CloseState {
+        const self = of(ctx);
+        if (self.quit) return .going;
+        // A new text that is to be saved first waits for its name.
+        const naming = self.closes and self.asks_for == .place;
+        return if (self.ui.n_overlays > 0 or naming) .asking else .kept;
+    }
+
     fn focus(ctx: *anyopaque, on: bool) void {
         const self = of(ctx);
         self.area.active = on;
@@ -700,8 +844,9 @@ pub const Window = struct {
         if (self.asks_for != .nothing and !self.field.node.focused) self.endField();
         if (k.sym == sym.escape) {
             self.closes = false;
-            if (self.finder != null) {
+            if (self.finder != null or self.replacer != null) {
                 self.endFind();
+                self.area.moved();
                 self.say("Stopped.", .{});
             } else if (self.asks_for != .nothing) self.endField() else if (self.find_open) self.closeFind();
             return true;
@@ -726,15 +871,13 @@ pub const Window = struct {
         const act: Act = switch (letter) {
             's' => if (k.mods.shift) .save_as else .save,
             'f' => .find,
+            'r', 'h' => .replace,
             'g' => .go_to,
             'n' => .another,
             'w' => .close,
             '+', '=' => .larger,
             '-' => .smaller,
-            '0' => {
-                self.area.resizeText(area_mod.usual_size);
-                return true;
-            },
+            '0' => .usual,
             else => switch (k.sym) {
                 keypad_plus => .larger,
                 keypad_minus => .smaller,
@@ -766,6 +909,10 @@ pub const Window = struct {
                 'x', 'y', 'z' => {},
                 else => return false,
             }
+            return true;
+        }
+        if (f == &self.with and (k.sym == sym.@"return" or k.sym == sym.kp_enter)) {
+            self.replaceOne();
             return true;
         }
         if (f != &self.query) return false;

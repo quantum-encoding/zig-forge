@@ -73,7 +73,7 @@ fn run(args: []const []const u8) u8 {
     if (p.operands.items.len != 1) core.usageErr(2, "one name is needed", .{});
     if (non_unique and wanted == null) core.usageErr(2, "-o flag is only allowed with the -g flag", .{});
     const name = p.operands.items[0];
-    if (!accounts.isName(name)) core.die(3, "'{s}' is not a valid group name", .{name});
+    if (!accounts.isNewName(name)) core.die(3, "'{s}' is not a valid group name", .{name});
 
     var s = c.store.open(c.enter(root, prefix));
     if (c.find(&s, .group, name) != null) {

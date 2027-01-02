@@ -6,7 +6,7 @@ itself, writes the user's file, and asks the system for what is the machine's.
 
 ```zig
 var win: zsettings_ui.Window = undefined;
-try win.init(allocator, host);          // Host: look, room, save, ask
+try win.init(allocator, host);          // Host: look, room, save, ask, account
 // client.App.init(..., &win.ui, win.options()). After every event win.turn(), every second win.tick().
 ```
 
@@ -29,6 +29,8 @@ python3 -I tools/mutate.py <zig> <empty dir>   # MUTATIONS.md
 - **Network**: each card's address, or that it is not connected; the gateway and the DNS server.
   A machine without a card is told apart from a system that does not say.
 - **Disks**: each one that is mounted, how much is free, and a bar that is red from nine tenths on.
+- **Users**: who has an account. One can be added or removed, and the user's own password changed: for all three the page only asks the
+  system, which wants a password on a screen of its own. Removing asks first and says that the home folder goes, too.
 - **About**: version, architecture, processor, memory, uptime.
 
 What cannot be read is left out; a network card or its address is said to be unavailable.

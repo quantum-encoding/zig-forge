@@ -10,6 +10,7 @@ zig build demo                        # three toys on a board: point, click, dra
 zig build demo -- --png out.png       # one frame, no window; --soft for the software renderer
 zig build view -- model.glb           # look at a model: drag, scroll, space for the next clip
 zig-out/bin/zplay-crowd 400           # what a frame can hold, after zig build
+zig build logo logo-cost              # examples/logo: the moving Z of a login screen, by the engine and without
 zig build test                        # units, and the two renderers against each other
 ```
 
@@ -54,6 +55,13 @@ the picture's lie on the surface. PNG and JPEG decoding is zbrowse's.
 Shading is the engine's own, not a physically based one: roughness becomes gloss, and metal takes
 its highlight and some sky from its colour. Clips and skins are tested against three.js on
 Khronos' sample models, credited in `testdata/glb`.
+
+## examples/logo
+
+Three pieces that move while a password is checked, and say yes or no. What they are and how they move is
+zcomp's (`programs/zcomp/src/mark`), which shows them at its login screen with zraster's polygons. `main.zig` draws
+the same with the engine, to PNGs, sheets and raw frames, and with `--flat` as zcomp does; `zig-out/bin/logo-cost`
+measures that. Six ideas are there to compare: `wheel`, `coin`, `orbit`, `layers`, `light`, `clockwork`.
 
 ## Rules
 

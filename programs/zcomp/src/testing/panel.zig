@@ -148,9 +148,9 @@ fn leave(style: *const bar.Style, end: Panel.End, open: bool) !Panel.Choice {
     defer panel.deinit();
     const done = false;
     const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
-    if (open) {
-        const c = try w.peer();
-        _ = try c.window(1, 100, 100, zr.color.rgb(0xff0000));
+    const c = if (open) try w.peer() else null;
+    if (c) |x| {
+        _ = try x.window(1, 100, 100, zr.color.rgb(0xff0000));
         for (0..8) |_| try w.run();
     }
     const asks = open or end != .log_out;
@@ -169,6 +169,14 @@ fn leave(style: *const bar.Style, end: Panel.End, open: bool) !Panel.Choice {
         try w.run();
         try expect(!g.app.expanded and panel.ui.height == style.height);
         if (answer.len == 1) try expect(panel.choice == null);
+        const x = c orelse continue;
+        try expectEqual(answer.len - 1, x.count(.close));
+        if (answer.len == 1) continue;
+        // Not before its window is closed.
+        try expect(panel.choice == null);
+        try x.send(1, .{ .ack_close = .{ .serial = (try x.last(.close)).serial } });
+        try x.send(1, .window_destroy);
+        try w.run();
     }
     return panel.choice orelse error.NothingChosen;
 }
@@ -263,6 +271,39 @@ fn byKey(style: *const bar.Style) !void {
     try w.tap(meta);
     try w.run();
     try expect(panel.ui.isOpen(panel.ask.widget()) and !panel.ui.isOpen(panel.menu.widget()) and panel.choice == null);
+}
+
+test "bar: asked from elsewhere, it asks its user whether to shut down, and once" {
+    for (styles) |style| for ([_]bool{ false, true }) |with_menu| {
+        var w: World = undefined;
+        try w.init(.{ .w = 1280, .h = 800 });
+        defer w.deinit();
+        var panel: Panel = undefined;
+        try panel.init(testing.allocator, &.{.{ .name = "One" }}, style);
+        defer panel.deinit();
+        const done = false;
+        const g = try w.launchWith(&panel.ui, panel.options(), &done, .{ .ctx = &panel, .f = step });
+        if (with_menu) try w.tap(@import("zcomp").keymap.key.left_meta);
+        try w.run();
+        try expectEqual(with_menu, panel.ui.isOpen(panel.menu.widget()));
+        for (0..2) |_| {
+            panel.askFor(.shut_down);
+            _ = try panel.step(&g.app);
+            try w.run();
+            try expect(panel.ui.isOpen(panel.ask.widget()) and panel.ui.n_overlays == 1 and panel.choice == null);
+        }
+        // Enter is Cancel: nothing happens by a press and a key.
+        try w.tap(28);
+        try w.run();
+        try expect(!panel.ui.isOpen(panel.ask.widget()) and panel.choice == null);
+        panel.askFor(.shut_down);
+        _ = try panel.step(&g.app);
+        try w.run();
+        try w.tap(105); // left, to Shut down
+        try w.tap(28);
+        try w.run();
+        try expectEqual(Panel.Choice{ .end = .shut_down }, panel.choice.?);
+    };
 }
 
 /// The bar in a session, taken one message's way at a time.

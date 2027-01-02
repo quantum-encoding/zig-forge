@@ -10,6 +10,9 @@ const sym = zui.event.sym;
 
 pub const Question = @import("question.zig").Question;
 pub const question = @import("question.zig");
+pub const account = @import("account.zig");
+pub const Approval = @import("approval.zig").Approval;
+pub const ApprovalCommand = @import("approval.zig").Command;
 
 /// For any field that takes a password (`TextField.setNote`).
 pub const caps_note = "Caps Lock is on";
@@ -30,8 +33,11 @@ pub const Greeter = struct {
     below: w.Box = .{ .spacing = 0, .constraints = &.{ .{ .fixed = 20 }, .{ .fixed = 20 } } },
     /// Below all, if there is a text console to go to (`offerText`). It says the keys, too, which a program cannot press.
     to_text: w.Button = .{ .label = "Command line (Ctrl+Alt+F2)" },
+    /// Above that one, if an account can be made here (`offerCreate`).
+    new_account: w.Button = .{ .label = "Create account" },
     root: w.Box = .{ .padding = 24, .spacing = 12 },
-    kids: [6]Widget = undefined,
+    kids: [7]Widget = undefined,
+    sizes: [7]zui.layout.Constraint = undefined,
     text: [80]u8 = undefined,
     /// The title, if it says the keyboard's layout.
     heading: [48]u8 = undefined,
@@ -49,6 +55,8 @@ pub const Greeter = struct {
     /// Somebody wants the text console. Whether they get it is the service's to say: this screen is ended then, or
     /// stays as it is.
     on_text: ?*const fn (*anyopaque) void = null,
+    /// Somebody wants an account. The service decides, as for the text console.
+    on_create: ?*const fn (*anyopaque) void = null,
     explain: w.Label = .{ .text = "Root's password opens a shell as root." },
     ctx: *anyopaque = undefined,
 
@@ -57,15 +65,17 @@ pub const Greeter = struct {
         self.* = .{ .ctx = ctx, .on_submit = on_submit };
         self.message.ink = .ink2;
         self.root.background = .card;
-        self.kids = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.below.widget(), self.to_text.widget() };
+        self.kids[0..5].* = .{ self.title.widget(), self.name.widget(), self.password.widget(), self.sign_in.widget(), self.below.widget() };
         self.words = .{ self.message.widget(), self.more.widget() };
         self.below.kids = &self.words;
+        self.sizes = .{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 }, .{ .fixed = 34 }, .{ .fixed = 34 } };
         self.root.kids = self.kids[0..5];
-        self.root.constraints = &.{ .{ .fixed = 36 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .fixed = 34 }, .{ .flex = 1 }, .{ .fixed = 34 } };
+        self.root.constraints = &self.sizes;
         self.name.on_submit = .{ .ctx = self, .f = nameEntered };
         self.password.on_submit = .{ .ctx = self, .f = submit };
         self.sign_in.on_click = .{ .ctx = self, .f = submit };
         self.to_text.on_click = .{ .ctx = self, .f = wantText };
+        self.new_account.on_click = .{ .ctx = self, .f = wantAccount };
         try self.ui.init(allocator, try zui.Theme.standard(allocator), self.root.widget());
         self.ui.setFocus(self.name.widget());
     }
@@ -73,8 +83,30 @@ pub const Greeter = struct {
     /// The button for the text console. Before `options`, which then has room for it; not with `forRescue`.
     pub fn offerText(self: *Greeter, on_text: *const fn (*anyopaque) void) void {
         self.on_text = on_text;
-        self.root.kids = &self.kids;
+        self.buttons();
+    }
+
+    /// The button for a new account, with the same conditions.
+    pub fn offerCreate(self: *Greeter, on_create: *const fn (*anyopaque) void) void {
+        self.on_create = on_create;
+        self.buttons();
+    }
+
+    fn buttons(self: *Greeter) void {
+        var n: usize = 5;
+        for ([_]bool{ self.on_create != null, self.on_text != null }, [_]Widget{ self.new_account.widget(), self.to_text.widget() }) |there, b| if (there) {
+            self.kids[n] = b;
+            n += 1;
+        };
+        self.root.kids = self.kids[0..n];
         self.ui.relayout();
+    }
+
+    /// An account was made for `name`, whose turn it is. The text lives as long as this.
+    pub fn welcome(self: *Greeter, name: []const u8) void {
+        self.name.setText(name);
+        self.say("The account was created.", .ink2);
+        self.ui.setFocus(self.password.widget());
     }
 
     /// Ask for root's password alone. What is submitted has `rescue_name` for the name.
@@ -105,7 +137,7 @@ pub const Greeter = struct {
     }
 
     pub fn options(self: *Greeter) client.Options {
-        return .{ .title = "Sign in", .name = "zgreeter", .width = 360, .height = if (self.on_text == null) 270 else 320, .on_key = key, .on_close = ignoreClose, .ctx = self };
+        return .{ .title = "Sign in", .name = "zgreeter", .width = 360, .height = 270 + 46 * @as(u32, @intCast(self.root.kids.len - 5)) + if (self.on_text == null) @as(u32, 0) else 4, .on_key = key, .on_close = ignoreClose, .ctx = self };
     }
 
     fn nameEntered(ctx: ?*anyopaque, ui: *zui.Ui, _: usize) void {
@@ -158,6 +190,14 @@ pub const Greeter = struct {
     fn wantText(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
         const self: *Greeter = @ptrCast(@alignCast(ctx.?));
         if (self.on_text) |f| f(self.ctx);
+    }
+
+    /// Not while a password is checked: that is somebody else's.
+    fn wantAccount(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {
+        const self: *Greeter = @ptrCast(@alignCast(ctx.?));
+        if (self.busy) return;
+        self.password.setText("");
+        if (self.on_create) |f| f(self.ctx);
     }
 
     fn say(self: *Greeter, words: []const u8, ink: zui.theme.Tone) void {

@@ -87,6 +87,24 @@ test "names and paths" {
     for ([_][]const u8{ "", "home", "/a/../b", "/a:b", "/a\n" }) |s| try t.expect(!accounts.isPath(s));
 }
 
+test "names for new accounts" {
+    for ([_][]const u8{ "a", "_x", "ann", "a-b_c9", "abcdefghijklmnopqrstuvwxyz123456" }) |s| try t.expect(accounts.isNewName(s) and accounts.isName(s));
+    for ([_][]const u8{ "", ".ann.new", ".ann~new", "a.b", "Alice", "aB", "9ab", "-a", "pc$", "a~", "a b", "a/b", "a:b", "é", "a\n", "abcdefghijklmnopqrstuvwxyz1234567" }) |s| try t.expect(!accounts.isNewName(s));
+}
+
+test "the rule that names a user" {
+    const rules = "# allow ann as root run any\n\nallow bob as root run any\n  allow :ops as\tcarl with input run /bin/x a\n" ++
+        "allow bob as root run /bin/passwd dan\nallow eve\n";
+    for ([_]struct { []const u8, ?usize }{
+        .{ "ann", null }, .{ "bob", 3 }, .{ "ops", 4 }, .{ "carl", 4 }, .{ "a", 4 }, .{ "dan", 5 }, .{ "eve", 6 }, .{ "bo", null }, .{ "bobby", null },
+        // The words of the form itself, and the program.
+        .{ "allow", null }, .{ "as", null }, .{ "with", null }, .{ "input", null }, .{ "run", null }, .{ "any", null }, .{ "/bin/passwd", null },
+    }) |c| try t.expectEqual(c[1], accounts.ruleFor(rules, c[0]));
+    try t.expectEqual(1, accounts.ruleFor("allow bob as root run any", "bob"));
+    try t.expectEqual(1, accounts.ruleFor("allow bob as root run any\r\n", "root"));
+    try t.expectEqual(null, accounts.ruleFor("", "bob"));
+}
+
 test "dates" {
     var a = arena();
     defer a.deinit();
