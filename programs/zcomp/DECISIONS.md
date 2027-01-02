@@ -111,5 +111,6 @@ the pointer could press it. Its label names the key, which the system sees befor
 
 **A session's windows are asked one after another.** All at once would be quicker, and would leave the user with a question in
 each window after the first Cancel. The bar ends the session only when zcomp has said that none is left. So no click can end it
-over a question: a second "Log out" shows that question again. What does end it at once are the key for that, Ctrl+Alt+Backspace,
+over a question: a second "Log out" shows that question again, and offers "End all" beside it, with Cancel for Enter. So a
+program that always asks, always says no or opens window after window cannot keep the session. What does end it at once are the key for that, Ctrl+Alt+Backspace,
 and the machine's own button; a program that can lose something keeps it for these.

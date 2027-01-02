@@ -132,9 +132,6 @@ test "leaving: one that answers late goes on as any other; one that says nothing
     try later(&t, 6 * s);
     try expectTold(&t, 1, b, .silent);
     try answer(t.b, null);
-    // It can no longer be ended.
-    try t.panel.send(0, .{ .panel_end_window = .{ .window = b, .serial = try t.clickBar() } });
-    try expect(!t.b.closed);
     try later(&t, 14 * s);
     try expectEqual(1, t.panel.count(.panel_closing));
     try later(&t, 2 * s);
@@ -142,6 +139,9 @@ test "leaving: one that answers late goes on as any other; one that says nothing
     const serial = (try t.b.last(.close)).serial;
     try t.b.send(1, .{ .close_state = .{ .serial = serial, .state = .asking } });
     try expectTold(&t, 3, b, .asking);
+    // The user who was told that it is silent may still end it.
+    try t.panel.send(0, .{ .panel_end_window = .{ .window = b, .serial = try t.clickBar() } });
+    try expect(t.b.closed and !t.a.closed);
 }
 
 test "leaving: a question that nobody answers does not end the session hours later" {
@@ -310,10 +310,16 @@ test "leaving: the session ends when all is closed; a note half typed is asked a
         try expect(t.notes.ui.isOpen(t.notes.ask.widget()));
         try expect(t.panel.choice == null and !t.counter.quit);
         try expectEqual(.asking, t.w.comp.leaving.?.state);
-        // Once more, as one does who thinks that nothing happened: no question, and no harm.
-        try t.leave(up, false);
-        try expect(t.panel.ui.n_overlays == 0 and t.panel.choice == null);
-        try expect(t.notes.ui.isOpen(t.notes.ask.widget()) and !t.counter.quit);
+        // Once more, as one does who thinks that nothing happened: Enter does no harm, nor does the same answer.
+        for (0..2) |same| {
+            try t.leave(up, false);
+            try expectEqual(3, t.panel.ask.buttons.len);
+            if (same == 1) try t.w.tap(15);
+            try t.w.tap(28);
+            for (0..8) |_| try t.w.run();
+            try expect(t.panel.ui.n_overlays == 0 and t.panel.choice == null);
+            try expect(t.notes.ui.isOpen(t.notes.ask.widget()) and !t.counter.quit);
+        }
         // The question has the keyboard, and Enter is Cancel there.
         try t.w.tap(28);
         try t.w.run();
@@ -344,6 +350,76 @@ test "leaving: who starts a program meanwhile does not want to leave" {
     try expect(!t.counter.quit and t.panel.choice == null);
 }
 
+test "leaving: whatever the windows say, the user can end the session" {
+    for ([_]enum { says_kept, asks, new_ones }{ .says_kept, .asks, .new_ones }) |trick| {
+        var t: Session = undefined;
+        try t.init();
+        defer t.deinit();
+        const bad = try t.w.peer();
+        const win = try bad.window(1, 200, 100, 0xff112233);
+        try t.w.click(win.x + 5, win.y + 5);
+        for (0..8) |_| try t.w.run();
+        try t.leave(3, true);
+        for (0..5) |i| {
+            const serial = (try bad.last(.close)).serial;
+            const id: u32 = if (trick == .new_ones) @intCast(1 + i) else 1;
+            try bad.send(id, .{ .ack_close = .{ .serial = serial } });
+            if (trick == .new_ones) {
+                // In front, as the one before had the keyboard.
+                _ = try bad.window(id + 1, 200, 100, 0xff112233);
+                try bad.send(id, .window_destroy);
+            } else try bad.send(1, .{ .close_state = .{ .serial = serial, .state = if (trick == .asks) .asking else .kept } });
+            for (0..8) |_| try t.w.run();
+            if (trick != .new_ones) break;
+        }
+        try expect(t.panel.choice == null and !t.counter.quit);
+        try t.leave(3, false);
+        // While the question is there, what it says takes neither that nor the keyboard.
+        const keys = t.w.comp.focused.?;
+        for ([_]p.CloseAnswer{ .asking, .kept, .asking }) |x| {
+            const id: u32 = if (trick == .new_ones) 6 else 1;
+            const serial = (try bad.last(.close)).serial;
+            if (bad.win(id).close_serial != 0) try bad.send(id, .{ .ack_close = .{ .serial = serial } });
+            try bad.send(id, .{ .close_state = .{ .serial = serial, .state = x } });
+            for (0..3) |_| try t.w.run();
+        }
+        try expect(t.w.comp.focused.? == keys and keys.dock != null and t.panel.ui.isOpen(t.panel.ask.widget()));
+        try t.w.tap(15);
+        try t.w.tap(15);
+        try t.w.tap(28);
+        try t.w.run();
+        try expectEqual(bar.Panel.Choice{ .end = .log_out }, t.panel.choice.?);
+    }
+}
+
+test "leaving: many windows without a question are closed at once" {
+    var t: Desk = undefined;
+    try t.init();
+    defer t.w.deinit();
+    for (0..30) |i| {
+        const c = try t.w.peer();
+        _ = try c.window(1, 50, 50, 0xff112233);
+        _ = i;
+    }
+    try begin(&t);
+    const from = t.w.now;
+    // Each goes as soon as it is asked; no wait is between them.
+    while (t.w.comp.leaving != null) {
+        const c = for (t.w.peers.items) |c| {
+            if (c != t.panel and c.client.?.windows.count() > 0 and c.win(1).close_serial != 0) break c;
+        } else return error.NobodyAsked;
+        try answer(c, null);
+        try c.send(1, .window_destroy);
+        if (t.w.comp.leaveDue()) |at| {
+            try expectEqual(0, at);
+            t.w.comp.tick(t.w.now);
+            try t.w.settle();
+        }
+    }
+    try expectEqual(from, t.w.now);
+    try expectTold(&t, 1, 0, .closed);
+}
+
 test "leaving: a program that does not answer is named, with Cancel for Enter" {
     for ([_]bool{ false, true }) |ends| {
         var t: Session = undefined;
@@ -370,7 +446,7 @@ test "leaving: a program that does not answer is named, with Cancel for Enter" {
     }
 }
 
-test "leaving: a program that answers while it is named takes the question away" {
+test "leaving: a program that answers while it is named leaves the question; Wait shows what it asks" {
     var t: Session = undefined;
     try t.init();
     defer t.deinit();
@@ -385,6 +461,11 @@ test "leaving: a program that answers while it is named takes the question away"
     const serial = (try slow.last(.close)).serial;
     try slow.send(1, .{ .ack_close = .{ .serial = serial } });
     try slow.send(1, .{ .close_state = .{ .serial = serial, .state = .asking } });
+    for (0..8) |_| try t.w.run();
+    try expect(t.panel.ui.isOpen(t.panel.dead.widget()) and t.w.comp.focused.?.dock != null);
+    try t.w.tap(15);
+    try t.w.tap(15);
+    try t.w.tap(28);
     for (0..8) |_| try t.w.run();
     try expectEqual(0, t.panel.ui.n_overlays);
     try expectEqual(slow.win(1), t.w.comp.focused.?);

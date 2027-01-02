@@ -35,13 +35,16 @@ pub const Panel = struct {
     /// Cancel is the default, whatever is asked.
     ask: w.Dialog = .{ .title = "", .message = "", .buttons = &.{}, .default = 1 },
     ask_text: [128]u8 = undefined,
+    again_text: [256]u8 = undefined,
     asked: End = .log_out,
     /// A window that was asked to close and does not answer.
-    dead: w.Dialog = .{ .title = "A program does not answer", .message = "", .buttons = &.{ "End it", "Cancel" }, .default = 1 },
+    dead: w.Dialog = .{ .title = "A program does not answer", .message = "", .buttons = &.{ "End it", "Wait", "Cancel" }, .default = 2 },
     dead_text: [p.max_title_bytes + 160]u8 = undefined,
     silent: u32 = 0,
     /// What is done once every window has closed; the windows are being asked.
     leaving: ?End = null,
+    /// A window kept the session, or still may: the next question has a way that asks no window.
+    held: bool = false,
     /// What zcomp is to be told about that, in the next `step`.
     tell: union(enum) { nothing, close_all, keep, end: u32 } = .nothing,
     /// To be opened as soon as the window has room for it.
@@ -174,8 +177,10 @@ pub const Panel = struct {
                 const way = &model.ways[@intFromEnum(end)];
                 self.asked = end;
                 self.ask.title = way.title;
-                self.ask.buttons = way.buttons;
+                self.ask.buttons = if (self.held) way.again else way.buttons;
+                self.ask.default = self.ask.buttons.len - 1;
                 self.ask.message = self.warning(end);
+                if (self.held) self.ask.message = std.fmt.bufPrint(&self.again_text, "{s} \"End all\" does not ask them: what is not saved can be lost.", .{self.ask.message}) catch self.ask.message;
                 self.ask.open(&self.ui);
             },
             .dead => {
@@ -189,7 +194,11 @@ pub const Panel = struct {
     fn deadAnswered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
         if (self.leaving == null) return;
-        if (button == 0) self.tell = .{ .end = self.silent } else self.stay();
+        switch (button) {
+            0 => self.tell = .{ .end = self.silent },
+            1 => {},
+            else => self.stay(),
+        }
     }
 
     /// The session goes on, and no further window is asked.
@@ -208,21 +217,26 @@ pub const Panel = struct {
         const self: *Panel = @ptrCast(@alignCast(ctx));
         // It was given up here while this was on its way.
         const end = self.leaving orelse return;
-        self.endDead();
         switch (state) {
             .closed => {
+                self.endDead();
                 self.leaving = null;
+                self.held = false;
                 self.choice = .{ .end = end };
             },
             .asking => {},
             .silent => {
+                self.endDead();
                 self.silent = window;
                 if (self.ui.n_overlays == 0) self.want = .dead else if (self.ui.isOpen(self.menu.widget())) {
                     self.menu.close(&self.ui);
                     self.want = .dead;
                 }
             },
-            .kept => self.leaving = null,
+            .kept => {
+                self.endDead();
+                self.leaving = null;
+            },
         }
     }
 
@@ -252,11 +266,6 @@ pub const Panel = struct {
             return;
         }
         const end: End = @enumFromInt(i - programs);
-        // It is under way: the window that it waits for comes forward again.
-        if (self.leaving == end) {
-            self.tell = .close_all;
-            return;
-        }
         // Logging out with nothing open loses nothing. The other two are always asked.
         if (end == .log_out and self.model.windows.items.len == 0) {
             self.choice = .{ .end = .log_out };
@@ -265,7 +274,14 @@ pub const Panel = struct {
 
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
-        if (button != 0) return;
+        // Cancel is the last; what is under way goes on.
+        if (button + 1 == self.ask.buttons.len) return;
+        if (button == 1) {
+            self.leaving = null;
+            self.choice = .{ .end = self.asked };
+            return;
+        }
+        self.held = true;
         self.leaving = self.asked;
         self.tell = .close_all;
     }

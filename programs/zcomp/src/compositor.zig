@@ -926,9 +926,8 @@ pub const Compositor = struct {
                 // Of an earlier `close` it says nothing any more.
                 if (m.serial == 0 or m.serial != w.close_heard) return;
                 const l = if (c.leaving) |*l| l else return;
-                if (l.window != w.number) return;
-                if (m.state == .kept) return c.stay(w.number);
-                c.asks(w, now);
+                if (l.window == w.number) l.said = m.state;
+                c.leaveTick(now);
             },
             .panel_close_all => |m| {
                 if (!cl.panel) return fail(cl, .not_panel);
@@ -952,7 +951,8 @@ pub const Compositor = struct {
             .panel_end_window => |m| {
                 if (!cl.panel) return fail(cl, .not_panel);
                 const l = c.leaving orelse return;
-                if (l.state != .silent or l.window != m.window or !c.acted(cl, m.serial, now)) return;
+                // What it says after it was named does not save it from the user's word.
+                if (!l.named or l.window != m.window or !c.acted(cl, m.serial, now)) return;
                 if (c.listedWindow(m.window)) |w| fail(w.client, .closed_by_user);
             },
             .request_raise => |m| {
@@ -1757,6 +1757,10 @@ pub const Compositor = struct {
         window: u32 = 0,
         since: u64,
         state: enum { asked, asking, silent } = .asked,
+        /// What it answered, until that is acted on.
+        said: ?p.CloseAnswer = null,
+        /// The panel was told that it is silent.
+        named: bool = false,
     };
 
     fn listedWindow(c: *const Compositor, number: u32) ?*Window {
@@ -1790,6 +1794,7 @@ pub const Compositor = struct {
     fn silent(c: *Compositor) void {
         const l = &c.leaving.?;
         l.state = .silent;
+        l.named = true;
         c.tellLeaving(l.window, .silent);
     }
 
@@ -1797,6 +1802,12 @@ pub const Compositor = struct {
     fn leaveTick(c: *Compositor, now: u64) void {
         const l = if (c.leaving) |*l| l else return;
         if (c.listedWindow(l.window)) |w| {
+            // While the user answers the panel, no window takes the keyboard for what it says, nor ends the question.
+            if (l.said) |said| if (!c.panelHasKeys()) {
+                l.said = null;
+                if (said == .kept) return c.stay(w.number);
+                c.asks(w, now);
+            };
             const old = w.client.session.version < p.requestSince(.close_state);
             switch (l.state) {
                 .asked => if (w.unresponsive) c.silent() else if (w.close_serial != 0) {} else if (old and now -| l.since >= c.opts.close_old_ns) c.asks(w, now) else if (now -| l.since >= c.opts.close_busy_ns) c.silent(),
@@ -1823,9 +1834,10 @@ pub const Compositor = struct {
         c.askToClose(next, now);
     }
 
-    fn leaveDue(c: *const Compositor) ?u64 {
+    pub fn leaveDue(c: *const Compositor) ?u64 {
         const l = c.leaving orelse return null;
         const w = c.listedWindow(l.window) orelse return 0;
+        if (l.said != null and !c.panelHasKeys()) return 0;
         return switch (l.state) {
             .asked => if (w.close_serial != 0) null else l.since + if (w.client.session.version < p.requestSince(.close_state)) c.opts.close_old_ns else c.opts.close_busy_ns,
             .asking => l.since + c.opts.close_asking_ns,

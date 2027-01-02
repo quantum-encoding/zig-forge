@@ -80,7 +80,8 @@ The process calls `addClient` (and `addPanel`, for the one connection that is th
   the front one first, and the next only when that one is gone: where the user keeps one, those behind it were not asked. A
   window with a question comes forward and is waited for, 5 minutes at most. One that does not answer in 5 seconds, or says
   nothing more in 15, is told to the panel, and ended only if its user then says so. Asked for again meanwhile, the question
-  comes forward again, and nothing else. `pause` is a no.
+  comes forward again, and nothing else. What a window says while the panel has the keyboard waits until the panel gives it
+  back: no window can take it from the bar's question. `pause` is a no.
 - The panel is whoever has the connection the process gave to `addPanel`; the protocol has no way
   to ask for it, and its requests from anyone else end that client. Its window lies along the
   bottom, over the others, which are kept clear of it. A click on it leaves the keyboard where it
