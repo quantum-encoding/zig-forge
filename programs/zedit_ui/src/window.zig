@@ -172,7 +172,7 @@ pub const Window = struct {
     }
 
     pub fn options(self: *Window) client.Options {
-        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 280, .on_key = key, .on_close = closing, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
+        return .{ .title = "Text editor", .name = "text", .width = 720, .height = 520, .min_width = 420, .min_height = 280, .on_key = key, .on_close = closing, .close_state = closeState, .on_focus = focus, .on_copy = self.on_copy, .ctx = self };
     }
 
     /// The parts of the window, from the top.
@@ -355,6 +355,7 @@ pub const Window = struct {
     }
 
     fn close(self: *Window) void {
+        if (self.ui.isOpen(self.menu.widget())) self.menu.close(&self.ui);
         if (self.ui.n_overlays > 0) return;
         if (!self.file.unsaved()) {
             self.file.forget();
@@ -815,6 +816,14 @@ pub const Window = struct {
 
     fn closing(ctx: *anyopaque) void {
         of(ctx).close();
+    }
+
+    fn closeState(ctx: *anyopaque) client.CloseState {
+        const self = of(ctx);
+        if (self.quit) return .going;
+        // A new text that is to be saved first waits for its name.
+        const naming = self.closes and self.asks_for == .place;
+        return if (self.ui.n_overlays > 0 or naming) .asking else .kept;
     }
 
     fn focus(ctx: *anyopaque, on: bool) void {

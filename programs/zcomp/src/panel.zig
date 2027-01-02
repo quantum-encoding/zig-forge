@@ -36,8 +36,16 @@ pub const Panel = struct {
     ask: w.Dialog = .{ .title = "", .message = "", .buttons = &.{}, .default = 1 },
     ask_text: [128]u8 = undefined,
     asked: End = .log_out,
+    /// A window that was asked to close and does not answer.
+    dead: w.Dialog = .{ .title = "A program does not answer", .message = "", .buttons = &.{ "End it", "Cancel" }, .default = 1 },
+    dead_text: [p.max_title_bytes + 160]u8 = undefined,
+    silent: u32 = 0,
+    /// What is done once every window has closed; the windows are being asked.
+    leaving: ?End = null,
+    /// What zcomp is to be told about that, in the next `step`.
+    tell: union(enum) { nothing, close_all, keep, end: u32 } = .nothing,
     /// To be opened as soon as the window has room for it.
-    want: union(enum) { none, menu, ask: End } = .none,
+    want: union(enum) { none, menu, ask: End, dead } = .none,
     /// A window to bring forward.
     activate: ?u32 = null,
     choice: ?Choice = null,
@@ -62,6 +70,7 @@ pub const Panel = struct {
         self.menu.items = self.items[0 .. launchers.len + model.ways.len];
         self.menu.on_activate = .{ .ctx = self, .f = chosen };
         self.ask.on_result = .{ .ctx = self, .f = answered };
+        self.dead.on_result = .{ .ctx = self, .f = deadAnswered };
         self.bar.panel = self;
         self.bar.style = style;
         try self.ui.init(allocator, try zui.Theme.standard(allocator), self.bar.widget());
@@ -73,7 +82,7 @@ pub const Panel = struct {
     }
 
     pub fn options(self: *Panel) client.Options {
-        return .{ .title = "Panel", .name = "panel", .width = 0, .height = self.bar.style.height, .panel = true, .on_window = onWindow, .on_program = onProgram, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .on_size = onSize, .shape = shape, .ctx = self };
+        return .{ .title = "Panel", .name = "panel", .width = 0, .height = self.bar.style.height, .panel = true, .on_window = onWindow, .on_program = onProgram, .on_closing = onClosing, .on_menu = onMenu, .on_focus = onFocus, .on_close = ignoreClose, .on_size = onSize, .shape = shape, .ctx = self };
     }
 
     /// The time to show, at most 16 bytes.
@@ -107,6 +116,18 @@ pub const Panel = struct {
         if (self.activate) |number| {
             self.activate = null;
             try app.activate(number);
+        }
+        const tell = self.tell;
+        self.tell = .nothing;
+        switch (tell) {
+            .nothing => {},
+            .close_all => if (!try app.closeAll()) {
+                // Nobody there asks the windows: they are closed with the session.
+                self.choice = .{ .end = self.leaving.? };
+                self.leaving = null;
+            },
+            .keep => try app.keepAll(),
+            .end => |number| try app.endWindow(number),
         }
         if (self.want == .none) {
             if (self.ui.n_overlays > 0) return false;
@@ -157,6 +178,51 @@ pub const Panel = struct {
                 self.ask.message = self.warning(end);
                 self.ask.open(&self.ui);
             },
+            .dead => {
+                const i = self.model.find(self.silent) orelse return;
+                self.dead.message = std.fmt.bufPrint(&self.dead_text, "{s}\nIt was asked to close. If it is ended, what is not saved in it can be lost.", .{self.model.windows.items[i].title()}) catch "";
+                self.dead.open(&self.ui);
+            },
+        }
+    }
+
+    fn deadAnswered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx.?));
+        if (self.leaving == null) return;
+        if (button == 0) self.tell = .{ .end = self.silent } else self.stay();
+    }
+
+    /// The session goes on, and no further window is asked.
+    fn stay(self: *Panel) void {
+        if (self.leaving == null) return;
+        self.leaving = null;
+        self.tell = .keep;
+    }
+
+    fn endDead(self: *Panel) void {
+        if (self.want == .dead) self.want = .none;
+        if (self.ui.isOpen(self.dead.widget())) self.ui.popOverlay(self.dead.widget());
+    }
+
+    fn onClosing(ctx: *anyopaque, window: u32, state: p.ClosingState) void {
+        const self: *Panel = @ptrCast(@alignCast(ctx));
+        // It was given up here while this was on its way.
+        const end = self.leaving orelse return;
+        self.endDead();
+        switch (state) {
+            .closed => {
+                self.leaving = null;
+                self.choice = .{ .end = end };
+            },
+            .asking => {},
+            .silent => {
+                self.silent = window;
+                if (self.ui.n_overlays == 0) self.want = .dead else if (self.ui.isOpen(self.menu.widget())) {
+                    self.menu.close(&self.ui);
+                    self.want = .dead;
+                }
+            },
+            .kept => self.leaving = null,
         }
     }
 
@@ -168,7 +234,10 @@ pub const Panel = struct {
     fn clicked(self: *Panel, item: model.Item) void {
         switch (self.model.click(item) orelse return) {
             .menu => self.want = .menu,
-            .start => |i| self.choice = .{ .start = i },
+            .start => |i| {
+                self.stay();
+                self.choice = .{ .start = i };
+            },
             .activate => |number| self.activate = number,
         }
     }
@@ -177,10 +246,17 @@ pub const Panel = struct {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
         const programs = self.model.launchers.len;
         if (i < programs) {
+            // Who starts something does not want to leave.
+            self.stay();
             self.choice = .{ .start = i };
             return;
         }
         const end: End = @enumFromInt(i - programs);
+        // It is under way: the window that it waits for comes forward again.
+        if (self.leaving == end) {
+            self.tell = .close_all;
+            return;
+        }
         // Logging out with nothing open loses nothing. The other two are always asked.
         if (end == .log_out and self.model.windows.items.len == 0) {
             self.choice = .{ .end = .log_out };
@@ -189,7 +265,9 @@ pub const Panel = struct {
 
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {
         const self: *Panel = @ptrCast(@alignCast(ctx.?));
-        if (button == 0) self.choice = .{ .end = self.asked };
+        if (button != 0) return;
+        self.leaving = self.asked;
+        self.tell = .close_all;
     }
 
     fn onProgram(ctx: *anyopaque, number: u32, name: []const u8) void {
@@ -202,6 +280,7 @@ pub const Panel = struct {
         const self: *Panel = @ptrCast(@alignCast(ctx));
         if (title) |t| self.model.setWindow(number, flags, t) else {
             self.model.removeWindow(number);
+            if (number == self.silent) self.endDead();
             // The others moved: a press that began on one is no click on another.
             self.bar.hand.pressed = null;
         }

@@ -146,6 +146,41 @@ test "closing a new text with Save goes on once it has a name" {
     try eq("z", d.fs.content(desk.home ++ "/b.txt").?);
 }
 
+test "asked to close, it says whether the user has still to answer, or keeps it" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const state = d.win.options().close_state.?;
+    d.typed("x");
+    // A menu is no answer: it goes, and the question comes.
+    d.press(0xff67);
+    d.close();
+    try expect(d.asks("Save before closing?"));
+    try equal(.asking, state(&d.win));
+    try d.answer("Cancel");
+    try equal(.kept, state(&d.win));
+    // To be saved first it needs a name.
+    d.close();
+    try d.answer("Save");
+    try expect(d.win.asks_for == .place);
+    try equal(.asking, state(&d.win));
+    d.press(sym.escape);
+    try equal(.kept, state(&d.win));
+    d.close();
+    try d.answer("Save");
+    d.typed("a");
+    d.fs.fail_at = d.fs.ops;
+    d.fs.fail_on = true;
+    d.press(sym.@"return");
+    try expect(d.asks("Not saved"));
+    try equal(.asking, state(&d.win));
+    d.press(sym.@"return");
+    try equal(.kept, state(&d.win));
+    d.close();
+    try d.answer("Don't save");
+    try equal(.going, state(&d.win));
+}
+
 test "changed by somebody else: asked at saving; mine, theirs or neither" {
     var d: Desk = undefined;
     try opened(&d, "one\n");

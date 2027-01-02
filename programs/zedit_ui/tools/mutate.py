@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEPS = ["zedit_ui", "zedit", "zfiles_ui", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
+DEPS = ["zedit_ui", "zsettings_ui", "zedit", "zfiles_ui", "zcomp", "zwp", "zraster", "zfont", "zui", "zig_toml", "zig_tui", "zig-qrcode"]
 L, A, F, W = ("src/%s.zig" % n for n in ("lines", "area", "file", "window"))
 
 
@@ -72,6 +72,16 @@ MUTATIONS = [
     m("title-raw", "the title has a name with what is in it", W, "names.safe(&b, self.called()), if", "std.fmt.bufPrint(&b, \"{s}\", .{self.called()}) catch \"\", if"),
     m("search-stale", "a search goes on in a text that has changed", W, "        // A search goes by a text that stays as it is.\n        self.endFind();\n"),
     m("search-hangs", "Esc does not end a search", W, "            if (self.finder != null) {\n                self.endFind();\n                self.say(\"Stopped.\", .{});\n            } else if", "            if"),
+    m("state-naming", "a text that still needs a name counts as kept", W, "self.ui.n_overlays > 0 or naming) .asking", "self.ui.n_overlays > 0) .asking"),
+    m("state-menu", "an open menu keeps the window from asking", W, "        if (self.ui.isOpen(self.menu.widget())) self.menu.close(&self.ui);\n        if (self.ui.n_overlays > 0) return;\n", "        if (self.ui.n_overlays > 0) return;\n"),
+    m("replace-other", "what was selected by hand is replaced", W, "std.meta.eql(m, self.area.sel) and !m.isEmpty()", "!self.area.sel.isEmpty()"),
+    m("replace-memory", "a replacement may take any amount of memory", W, "const slice = @min(search_slice, file_mod.largest / @max(1, self.with_len) * self.query_len + 1);", "const slice = search_slice;"),
+    m("replace-huge", "replacing makes a text past the limit", W, "        if (d.len() > file_mod.largest) {\n", "        if (d.len() > 64 * file_mod.largest) {\n"),
+    m("replace-half", "a replacing that is stopped leaves what it did", W, "            r.cancel(&self.file.doc);\n"),
+    m("replace-read-only", "what is read only is replaced in", W, "    fn replaceEvery(self: *Window) void {\n        if (self.file.read_only) return refused(self, .read_only);\n", "    fn replaceEvery(self: *Window) void {\n"),
+    m("view-damaged", "any size in the settings is taken", "src/view.zig", "size[0] < '1' + sizes.len", "size[0] < 255"),
+    m("view-others", "the other lines of the settings are lost", "src/view.zig", "const one = try prefs.withValue(a, text, ", "const one = try prefs.withValue(a, \"\", "),
+    m("view-silent", "a choice that is not kept is not told", W, "if (!self.host.vt.remember(self.host.ctx, text)) self.say", "if (!self.host.vt.remember(self.host.ctx, text) and self.quit) self.say"),
     m("later-lost", "\"Later\" throws the text away", W, "                        self.file.leave();\n", "                        self.file.discard();\n"),
 ]
 

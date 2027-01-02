@@ -52,7 +52,13 @@ pub const Notes = struct {
     }
 
     pub fn options(self: *Notes) client.Options {
-        return .{ .title = "Notes", .name = "zdemo-notes", .width = 360, .height = 260, .min_width = 240, .min_height = 160, .on_focus = focus, .on_key = key, .on_close = close, .ctx = self };
+        return .{ .title = "Notes", .name = "zdemo-notes", .width = 360, .height = 260, .min_width = 240, .min_height = 160, .on_focus = focus, .on_key = key, .on_close = close, .close_state = closeState, .ctx = self };
+    }
+
+    fn closeState(ctx: *anyopaque) client.CloseState {
+        const self: *Notes = @ptrCast(@alignCast(ctx));
+        if (self.quit) return .going;
+        return if (self.ui.isOpen(self.ask.widget())) .asking else .kept;
     }
 
     fn submit(ctx: ?*anyopaque, _: *zui.Ui, _: usize) void {

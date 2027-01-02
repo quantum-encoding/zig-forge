@@ -123,6 +123,10 @@ fn randomRequest(rng: std.Random, st: *Store, op: p.RequestOp) p.Request {
         .panel_launch => .{ .panel_launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
         .launch => .{ .launch = .{ .pid = rng.int(u32), .serial = rng.int(u32) } },
         .panel_shape => .{ .panel_shape = .{ .x = rng.uintAtMost(u32, p.max_dimension), .y = rng.uintAtMost(u32, p.max_dimension), .width = rng.uintAtMost(u32, p.max_dimension), .height = rng.uintAtMost(u32, p.max_dimension) } },
+        .close_state => .{ .close_state = .{ .serial = rng.int(u32), .state = rng.enumValue(p.CloseAnswer) } },
+        .panel_close_all => .{ .panel_close_all = .{ .serial = rng.int(u32) } },
+        .panel_keep => .panel_keep,
+        .panel_end_window => .{ .panel_end_window = .{ .window = rng.int(u32), .serial = rng.int(u32) } },
     };
 }
 
@@ -166,15 +170,16 @@ fn randomEvent(rng: std.Random, st: *Store, op: p.EventOp) p.Event {
         .describe => .describe,
         .theme => .{ .theme = .{ .name = randomAscii(rng, &st.strings[0], 1, p.max_name_bytes, name_chars) } },
         .panel_program => .{ .panel_program = .{ .window = rng.int(u32), .name = randomName(rng, &st.strings[0]) } },
+        .panel_closing => .{ .panel_closing = .{ .window = rng.int(u32), .state = rng.enumValue(p.ClosingState) } },
     };
 }
 
 fn anyRequestOp(rng: std.Random) p.RequestOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_shape)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.RequestOp.hello), @intFromEnum(p.RequestOp.panel_end_window)));
 }
 
 fn anyEventOp(rng: std.Random) p.EventOp {
-    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_program)));
+    return @enumFromInt(rng.intRangeAtMost(u16, @intFromEnum(p.EventOp.welcome), @intFromEnum(p.EventOp.panel_closing)));
 }
 
 // ---- property: round trip ----

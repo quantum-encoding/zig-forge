@@ -46,7 +46,7 @@ pub const Window = struct {
     pub fn options(self: *Window) client.Options {
         const s = view.sizeFor(80, 24);
         const least = view.sizeFor(20, 4);
-        return .{ .title = "Terminal", .name = "terminal", .width = s.w, .height = s.h, .min_width = least.w, .min_height = least.h, .on_focus = focus, .on_close = close, .on_copy = self.on_copy, .ctx = self };
+        return .{ .title = "Terminal", .name = "terminal", .width = s.w, .height = s.h, .min_width = least.w, .min_height = least.h, .on_focus = focus, .on_close = close, .close_state = closeState, .on_copy = self.on_copy, .ctx = self };
     }
 
     /// What the user pasted has come. Several lines for a program that would take each as entered
@@ -103,6 +103,12 @@ pub const Window = struct {
         const self: *Window = @ptrCast(@alignCast(ctx));
         if (self.ui.n_overlays > 0) return;
         if (self.busy(self.ctx)) self.ask.open(&self.ui) else self.quit = true;
+    }
+
+    fn closeState(ctx: *anyopaque) client.CloseState {
+        const self: *Window = @ptrCast(@alignCast(ctx));
+        if (self.quit) return .going;
+        return if (self.ui.n_overlays > 0) .asking else .kept;
     }
 
     fn answered(ctx: ?*anyopaque, _: *zui.Ui, button: usize) void {

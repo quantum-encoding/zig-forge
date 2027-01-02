@@ -362,6 +362,25 @@ MUTATIONS = [
     m("look-cycle", "the icon brings the window in use", "src/bar/model.zig", "all[(now + k) % all.len]", "all[(now + k - 1) % all.len]"),
     m("look-start", "the icon starts a second one", "src/bar/model.zig", "            if (last) |w| return .{ .activate = w.number };\n", "            if (last) |w| if (item == .program) return .{ .activate = w.number };\n"),
     m("look-dots", "a dot is the whole program's", "src/bar/dock.zig", "        dots(m, item, at, out);\n", ""),
+    # ---- leaving ----
+    m("leave-all", "all windows are asked at once", C, "            return;\n        }\n        var i = c.stack.items.len;\n        const next", "            if (l.state == .silent) return;\n        }\n        var i = c.stack.items.len;\n        const next"),
+    m("leave-back", "the window at the back is asked first", C, "            i -= 1;\n            if (c.listedWindow(c.stack.items[i].number)) |w| break w;", "            i -= 1;\n            if (c.listedWindow(c.stack.items[c.stack.items.len - 1 - i].number)) |w| break w;"),
+    m("leave-kills", "a window that is silent is ended unasked", C, "        l.state = .silent;\n        c.tellLeaving(l.window, .silent);\n", "        l.state = .silent;\n        c.tellLeaving(l.window, .silent);\n        if (c.listedWindow(l.window)) |w| fail(w.client, .closed_by_user);\n"),
+    m("leave-end-any", "the panel may end a window that is not silent", C, "if (l.state != .silent or l.window != m.window or", "if (l.window != m.window or"),
+    m("leave-end-other", "the panel may end another window", C, "if (l.state != .silent or l.window != m.window or", "if (l.state != .silent or"),
+    m("leave-anyone", "any client may have all windows closed", C, "                if (!cl.panel) return fail(cl, .not_panel);\n                if (!c.acted(cl, m.serial, now)) return c.tellLeaving", "                if (!c.acted(cl, m.serial, now)) return c.tellLeaving"),
+    m("leave-old-click", "all windows are closed without a click", C, "                if (!c.acted(cl, m.serial, now)) return c.tellLeaving(0, .kept);\n"),
+    m("leave-pause", "the windows are asked on while nobody is there", C, "        c.stay(if (c.leaving) |l| l.window else 0);\n"),
+    m("leave-paused", "it begins while nobody is there", C, "                if (c.paused) return c.tellLeaving(0, .kept);\n"),
+    m("leave-hours", "a question left alone ends the session hours later", C, "if (now -| l.since >= c.opts.close_asking_ns) c.stay(w.number)", "if (now -| l.since >= 100 * c.opts.close_asking_ns) c.stay(w.number)"),
+    m("leave-stale", "an answer to an earlier close counts", C, "                if (m.serial == 0 or m.serial != w.close_heard) return;\n"),
+    m("leave-behind", "a window that asks stays where it is", C, "        c.launch = null;\n        c.bring(w);\n        c.tellLeaving(w.number, .asking);", "        c.launch = null;\n        c.tellLeaving(w.number, .asking);"),
+    m("leave-early", "the session ends before the windows have closed", P, "        self.leaving = self.asked;\n        self.tell = .close_all;\n", "        self.leaving = self.asked;\n        self.tell = .close_all;\n        self.choice = .{ .end = self.asked };\n"),
+    m("leave-kept-goes", "the session ends though a window was kept", P, "            .kept => self.leaving = null,", "            .kept => self.choice = .{ .end = end },"),
+    m("leave-dead-default", "Enter ends a program that does not answer", P, "\"End it\", \"Cancel\" }, .default = 1", "\"End it\", \"Cancel\" }, .default = 0"),
+    m("leave-dead-stays", "the question stays when its program has answered", P, "        self.endDead();\n        switch (state) {", "        switch (state) {"),
+    m("leave-start", "a program is started, and the session still ends", P, "            self.stay();\n            self.choice = .{ .start = i };\n            return;", "            self.choice = .{ .start = i };\n            return;"),
+    m("leave-untold", "a program does not say that it asks", "src/client.zig", "        if (state == .going or (state == .asking and a.close_asking)) return;", "        if (state != .kept) return;"),
 ]
 
 

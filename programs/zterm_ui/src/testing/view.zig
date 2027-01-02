@@ -300,10 +300,13 @@ test "closing asks while a program runs in it" {
     t.running = true;
     o.on_close.?(o.ctx);
     try expect(!t.win.quit and t.win.ui.isOpen(t.win.ask.widget()));
+    const state = t.win.options().close_state.?;
+    try testing.expectEqual(.asking, state(&t.win));
     // Enter keeps it, and neither it nor what follows reaches the program meanwhile.
     t.key(.{ .sym = 'a', .text = "a" });
     t.key(.{ .sym = sym.@"return", .text = "\r" });
     try expect(!t.win.quit and !t.win.ui.isOpen(t.win.ask.widget()));
+    try testing.expectEqual(.kept, state(&t.win));
     try testing.expectEqualStrings("", t.sent());
     t.key(.{ .sym = 'b', .text = "b" });
     try testing.expectEqualStrings("b", t.sent());
