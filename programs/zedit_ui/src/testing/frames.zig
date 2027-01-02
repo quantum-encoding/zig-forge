@@ -19,7 +19,7 @@ const text =
     "A colour: \x1b[31mred\x1b[0m. Turned round: \u{202e}abc\u{202c}. Put together: e\u{301} a\u{308}. Wide: \u{6f22}\u{5b57}.\n" ++
     "\n{\n    \"name\": \"value\",\n    \"list\": [1, 2, 3]\n}\n";
 
-const What = enum { text, selected, name, long, sideways, menu, actions, find, place, close, theirs, restore, read_only, new, small, refused };
+const What = enum { text, selected, name, long, sideways, menu, actions, find, replace, place, close, theirs, restore, read_only, new, small, refused };
 
 fn scene(comptime scale: u16, comptime theme: []const u8, comptime what: What) *const fn (std.mem.Allocator, zr.Surface) anyerror!void {
     return struct {
@@ -69,6 +69,11 @@ fn scene(comptime scale: u16, comptime theme: []const u8, comptime what: What) *
                     d.ctrl('f');
                     d.typed("plant");
                 },
+                .replace => {
+                    d.ctrl('r');
+                    d.typed("plant");
+                    d.win.with.setText("flower");
+                },
                 .place => {
                     d.ctrl('n');
                     d.ctrlShift('S');
@@ -117,6 +122,7 @@ test "goldens: a text, its menus, and the questions" {
         .{ .name = "menu@1x", .width = w, .height = h, .render = scene(1, "dark", .menu) },
         .{ .name = "actions-light@1x", .width = w, .height = h, .render = scene(1, "light", .actions) },
         .{ .name = "find@1x", .width = w, .height = h, .render = scene(1, "dark", .find) },
+        .{ .name = "replace-light@1x", .width = w, .height = h, .render = scene(1, "light", .replace) },
         .{ .name = "place@1x", .width = w, .height = h, .render = scene(1, "dark", .place) },
         .{ .name = "name@1x", .width = w, .height = h, .render = scene(1, "dark", .name) },
         .{ .name = "close@1x", .width = w, .height = h, .render = scene(1, "dark", .close) },

@@ -343,6 +343,95 @@ test "finding: as it is typed, on, back and round; in any case of the letters" {
     try equal(0, d.win.area.sel.from());
 }
 
+test "replacing: one by one, all as one step, as it is typed, and not in what is read only" {
+    var d: Desk = undefined;
+    try opened(&d, "one Two\ntwo two\n");
+    defer d.deinit();
+    d.ctrl('r');
+    d.typed("two");
+    d.press(sym.tab);
+    d.press(sym.tab);
+    d.press(sym.tab);
+    d.typed("$1\\&");
+    try eq("$1\\&", d.win.with.text());
+    d.press(sym.@"return");
+    try eq("one $1\\&\ntwo two\n", d.text());
+    try eq("two", d.picked());
+    // What was selected by hand is not what was found.
+    d.press(sym.escape);
+    d.ctrl(sym.home);
+    d.shift(sym.right);
+    d.ctrl('r');
+    d.win.query.setText("two");
+    d.on(&d.win.one.node);
+    try eq("one $1\\&\ntwo two\n", d.text());
+    try eq("two", d.picked());
+    d.on(&d.win.every.node);
+    d.wait(100);
+    try eq("one $1\\&\n$1\\& $1\\&\n", d.text());
+    try eq("2 replaced.", d.win.status.text);
+    d.ctrl('a'); // of the field that has the keys, or the text
+    d.press(sym.escape);
+    d.ctrl('z');
+    try eq("one $1\\&\ntwo two\n", d.text());
+    d.ctrl('z');
+    try eq("one Two\ntwo two\n", d.text());
+    try expect(!d.win.file.unsaved());
+    d.ctrl('r');
+    d.win.query.setText("three");
+    d.on(&d.win.every.node);
+    try eq("Not found.", d.win.status.text);
+    try expect(!d.win.file.unsaved());
+    d.win.file.read_only = true;
+    d.win.query.setText("two");
+    d.on(&d.win.every.node);
+    d.on(&d.win.one.node);
+    try eq("one Two\ntwo two\n", d.text());
+}
+
+test "replacing in a large text can be stopped, and leaves it as it was; nor does it grow past the limit" {
+    var d: Desk = undefined;
+    try d.init(gpa);
+    defer d.deinit();
+    const big = try d.arena.allocator().alloc(u8, 12 << 20);
+    @memset(big, 'x');
+    for (0..big.len / 4096) |i| big[i * 4096] = 'y';
+    try d.put(path, big);
+    d.win.open(path);
+    d.ctrl('r');
+    d.win.query.setText("y");
+    d.win.with.setText("z");
+    for (0..40) |steps| {
+        d.on(&d.win.every.node);
+        for (0..steps) |_| if (d.win.replacer != null) d.win.tick(d.ms);
+        const done = d.win.replacer == null;
+        d.press(sym.escape);
+        if (done) break;
+        try expect(!d.win.file.unsaved());
+        try expect(std.mem.eql(u8, big, d.text()));
+        try expect(d.win.find_open);
+    } else return error.NeverDone;
+    try expect(d.win.file.unsaved());
+    d.ctrl('z');
+    try expect(std.mem.eql(u8, big, d.text()));
+    d.ctrl('r');
+    d.win.query.setText("y");
+    var long: [4000]u8 = undefined;
+    @memset(&long, 'w');
+    d.win.with.setText(&long);
+    d.on(&d.win.every.node);
+    d.wait(1000);
+    try expect(d.win.file.unsaved());
+    d.press(sym.escape);
+    d.ctrl('z');
+    d.ctrl('r');
+    d.win.query.setText("xxxxxxxx");
+    d.on(&d.win.every.node);
+    d.wait(1000);
+    try expect(std.mem.eql(u8, big, d.text()));
+    try expect(std.mem.startsWith(u8, d.win.status.text, "The text would be too large"));
+}
+
 test "a long search goes by parts, and Esc ends it" {
     var d: Desk = undefined;
     try d.init(gpa);
@@ -407,7 +496,7 @@ test "going to a line, other windows, sizes, and the menus by keys" {
     d.press(sym.escape);
     d.win.ui.resize(720, 520);
     d.press(0xff67);
-    try expect(d.win.menu.items.len == 7);
+    try expect(d.win.menu.items.len == 8);
     try d.choose("Select all");
     try eq("one\ntwo\nthree\n", d.picked());
     try d.choose("Show line numbers");
